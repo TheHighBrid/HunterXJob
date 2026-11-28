@@ -121,6 +121,15 @@ def _cmd_vault_set(args: argparse.Namespace) -> int:
             confidence=args.confidence,
             sensitive=args.sensitive,
             note=args.note,
+            # --- v7 fields ---
+            version=getattr(args, "version", None),
+            verification_date=getattr(args, "verification_date", None),
+            expires_at=getattr(args, "expires_at", None),
+            sensitivity_level=getattr(args, "sensitivity_level", None),
+            source_fact_ids=getattr(args, "source_fact_ids", None),
+            en_label=getattr(args, "en_label", None),
+            fr_label=getattr(args, "fr_label", None),
+            value_type=getattr(args, "value_type", None),
         )
         print(f"Saved: {row.scope}:{row.key} = {row.value}")
     return 0
@@ -157,4 +166,13 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p_set.add_argument("--confidence", type=float, default=1.0, help="confidence (default: 1.0)")
     p_set.add_argument("--sensitive", action="store_true", help="mark answer as sensitive")
     p_set.add_argument("--note", default="", help="context note")
+    # --- v7 fields ---
+    p_set.add_argument("--version", type=int, default=None, help="schema/rule version of this answer")
+    p_set.add_argument("--verification-date", default=None, help="date last verified (ISO-8601)")
+    p_set.add_argument("--expires-at", default=None, help="expiry date (ISO-8601)")
+    p_set.add_argument("--sensitivity-level", default=None, help="low|medium|high|critical")
+    p_set.add_argument("--source-fact-ids", default=None, help="comma-separated source fact IDs")
+    p_set.add_argument("--en-label", default=None, help="English display label")
+    p_set.add_argument("--fr-label", default=None, help="French display label")
+    p_set.add_argument("--value-type", default=None, help="text|boolean|number|date|file|enum|multiselect")
     p_set.set_defaults(handler=_cmd_vault_set)

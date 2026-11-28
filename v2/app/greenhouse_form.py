@@ -512,6 +512,12 @@ def _control_from_field(
         section=section,
         vault_keys=vault_keys,
         option_values=option_values,
+        # --- v7: form control normalization ---
+        accessible_label=" ".join(label.split()),
+        locale=None,
+        help_text="",
+        option_ids={label: str(opt_id) for opt_id, label in option_values.items()} if option_values else {},
+        constraints={"required": required} if required else {},
     )
 
 
@@ -566,6 +572,12 @@ def _demographic_controls(block: dict[str, Any] | None) -> list[FormControl]:
             section="demographic",
             vault_keys=[key, canonical] if canonical else [key],
             option_values=option_values,
+            # --- v7: form control normalization ---
+            accessible_label=label,
+            locale=None,
+            help_text="",
+            option_ids={label: str(opt_id) for opt_id, label in option_values.items()} if option_values else {},
+            constraints={"required": bool(question.get("required"))},
         ))
     return controls
 
@@ -597,6 +609,12 @@ def _data_compliance_controls(entries: Iterable[dict[str, Any]] | None, has_demo
                 legal=True,
                 section="data_compliance",
                 vault_keys=[name],
+                # --- v7: form control normalization ---
+                accessible_label=label,
+                locale=None,
+                help_text="",
+                option_ids={},
+                constraints={"required": True},
             ))
     return controls
 

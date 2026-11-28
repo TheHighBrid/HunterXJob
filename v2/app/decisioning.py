@@ -5,6 +5,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 
+from app.evidence_index import EvidenceIndex
+from app.targeting import Priority, TargetingDecision
+
 
 class Decision(str, Enum):
     REJECT = "reject"
@@ -392,3 +395,195 @@ def evaluate_job(job: JobFacts, context: DecisionContext) -> DecisionReport:
         matched_keywords=matched_keywords,
         review_flags=tuple(review_flags),
     )
+
+
+# ------------------------------------------------------------------ Phase 3 fit rubric
+
+_FIT_RUBRIC = (
+    ("relevant_duties", 35, "Duties match verified role experience"),
+    ("verified_qualifications", 25, "Qualifications verified in profile facts"),
+    ("domain", 20, "Domain experience (fraud, collections, AML, etc.)"),
+    ("seniority", 10, "Seniority matches verified level"),
+    ("preferences", 10, "Preferences supported by the posting"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FitScore:
+    """100-point fit score from the Phase 3 rubric.
+
+    Never presented as an interview probability — only alignment with
+    verified experience.
+    """
+    total: float
+    breakdown: dict[str, float]
+    ready: bool          # 80+ and all policy gates pass
+    review: bool         # 65-79
+    archive: bool        # below 65
+    vetoes: tuple[str, ...]
+    flags: tuple[str, ...]
+    evidence_note: str
+
+
+_FIT_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "you", "your",
+    "are", "our", "will", "all", "have", "has", "not", "can", "into",
+})
+
+
+def compute_fit_score(
+    job: JobFacts,
+    context: DecisionContext,
+    report: DecisionReport,
+    targeting: TargetingDecision,
+    evidence: EvidenceIndex,
+) -> FitScore:
+    """Compute the 100-point fit score from the Phase 3 rubric.
+
+    Uses the deterministic evaluation report, targeting decision, and
+    evidence index. Hard vetoes from targeting or the deterministic gate
+    result in a score of 0 with ready=False.
+    """
+    breakdown: dict[str, float] = {}
+    vetoes: list[str] = list(dict.fromkeys([*report.vetoes, *targeting.vetoes]))
+    flags: list[str] = list(targeting.flags)
+
+    # Hard vetoes override everything.
+    if targeting.priority in {Priority.EXCLUDED}:
+        return FitScore(
+            total=0.0,
+            breakdown={k: 0.0 for k, _, _ in _FIT_RUBRIC},
+            ready=False,
+            review=False,
+            archive=True,
+            vetoes=tuple(vetoes),
+            flags=tuple(flags),
+            evidence_note=targeting.reason,
+        )
+    if targeting.priority is Priority.REVIEW_ONLY:
+        return FitScore(
+            total=min(targeting.match_score, 64.0),
+            breakdown={k: 0.0 for k, _, _ in _FIT_RUBRIC},
+            ready=False,
+            review=True,
+            archive=False,
+            vetoes=tuple(vetoes),
+            flags=tuple(flags),
+            evidence_note=targeting.reason,
+        )
+
+    # 1. Relevant duties (35 points): duties match verified role experience.
+    duty_score = 0.0
+    combined = f"{job.title or ''}\n{job.description or ''}".lower()
+    role_evidence_text = " ".join(
+        f"{r.title} {' '.join(r.achievements)} {' '.join(r.skills)}"
+        for r in evidence.roles
+    ).lower()
+    duty_terms = {t for t in re.findall(r"[a-z]{3,}", combined) if t not in _FIT_STOP_WORDS}
+    evidence_terms = {t for t in re.findall(r"[a-z]{3,}", role_evidence_text) if t not in _FIT_STOP_WORDS}
+    overlap = duty_terms & evidence_terms
+    if overlap:
+        duty_score = min(35.0, 10.0 + len(overlap) * 1.5)
+    breakdown["relevant_duties"] = round(duty_score, 1)
+
+    # 2. Verified qualifications (25 points): qualifications in profile facts.
+    qual_score = 0.0
+    # Language match
+    if evidence.languages:
+        qual_score += 8.0
+    # Certification match
+    if evidence.certifications:
+        qual_score += 8.0
+    # Skills match
+    combined_skills = set(s.lower() for s in evidence.skills)
+    job_skills = set(_WORD_RE.findall(combined.lower())) & combined_skills
+    if job_skills:
+        qual_score += min(9.0, len(job_skills) * 1.5)
+    breakdown["verified_qualifications"] = round(qual_score, 1)
+
+    # 3. Domain (20 points): domain experience from evidence index.
+    domain_score = 0.0
+    domain_terms = ("fraud", "dispute", "chargeback", "collections", "aml", "kyc",
+                    "payments", "banking", "risk", "compliance", "investigation",
+                    "underwriting", "credit", "operations")
+    domain_years = evidence.years_in_domain(tuple(domain_terms))
+    if domain_years >= 3:
+        domain_score = 20.0
+    elif domain_years >= 1:
+        domain_score = 12.0
+    elif domain_years > 0:
+        domain_score = 6.0
+    breakdown["domain"] = round(domain_score, 1)
+
+    # 4. Seniority (10 points): matches verified level.
+    seniority_score = 0.0
+    if evidence.seniority_level == "senior" and any(
+        t in combined for t in ("senior", "lead", "manager", "director")
+    ):
+        seniority_score = 10.0
+    elif evidence.seniority_level == "mid_senior" and any(
+        t in combined for t in ("senior", "lead", "manager", "analyst", "specialist")
+    ):
+        seniority_score = 10.0
+    elif evidence.seniority_level == "mid" and any(
+        t in combined for t in ("analyst", "specialist", "associate", "coordinator")
+    ):
+        seniority_score = 10.0
+    elif evidence.seniority_level == "junior":
+        seniority_score = 8.0
+    breakdown["seniority"] = round(seniority_score, 1)
+
+    # 5. Preferences (10 points): preferences supported by the posting.
+    pref_score = 0.0
+    if targeting.priority is Priority.A:
+        pref_score += 5.0
+    if targeting.priority in {Priority.A, Priority.B}:
+        pref_score += 3.0
+    if "ottawa_ncr_priority" in targeting.flags:
+        pref_score += 2.0
+    breakdown["preferences"] = round(pref_score, 1)
+
+    total = round(sum(breakdown.values()), 1)
+
+    # Determine readiness bands.
+    ready = total >= 80.0 and not vetoes
+    review = 65.0 <= total < 80.0
+    archive = total < 65.0
+
+    # Apply targeting vetoes to readiness.
+    if targeting.vetoes:
+        ready = False
+        if total >= 80.0:
+            review = True
+            archive = False
+
+    evidence_note = (
+        f"{targeting.reason}; "
+        f"domain_years={domain_years}; "
+        f"verified_roles={len(evidence.roles)}; "
+        f"total_years={evidence.total_verified_years}"
+    )
+
+    return FitScore(
+        total=total,
+        breakdown=breakdown,
+        ready=ready,
+        review=review,
+        archive=archive,
+        vetoes=tuple(vetoes),
+        flags=tuple(flags),
+        evidence_note=evidence_note,
+    )
+
+
+__all__ = [
+    "Decision",
+    "JobFacts",
+    "DecisionContext",
+    "DimensionScore",
+    "DecisionReport",
+    "FitScore",
+    "evaluate_job",
+    "compute_fit_score",
+]
+
