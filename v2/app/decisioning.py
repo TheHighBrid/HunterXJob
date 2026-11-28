@@ -94,10 +94,11 @@ def _bounded_score(value: float) -> float:
 
 
 _OTTAWA_NCR_TERMS = (
-    "ottawa", "gatineau", "national capital region", "kanata", "nepean", "gloucester", "hull", "orleans"
+    "ottawa", "gatineau", "national capital region", "région de la capitale nationale",
+    "outaouais", "kanata", "nepean", "gloucester", "hull", "orleans", "orléans",
 )
-_REMOTE_TERMS = ("remote", "telework", "work from home", "wfh", "anywhere")
-_HYBRID_ON_SITE_TERMS = ("hybrid", "on-site", "onsite", "in-person", "in office", "office-based")
+_REMOTE_TERMS = ("remote", "telework", "télétravail", "travail à distance", "à distance", "work from home", "wfh", "anywhere")
+_HYBRID_ON_SITE_TERMS = ("hybrid", "hybride", "on-site", "onsite", "sur place", "en présentiel", "in-person", "in office", "office-based")
 
 _CANADA_GEO_RE = re.compile(
     r"\b(?:canada|ontario|quebec|québec|british\s+columbia|alberta|manitoba|saskatchewan|"
@@ -136,6 +137,14 @@ _NON_TARGET_ROLE_PATTERNS = (
         re.I,
     ),
     re.compile(
+        r"\b(?:chef|gestionnaire|directeur|responsable)\s+de\s+produit\b|\bstratégie\s+produit\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:développeur|ingénieur|architecte)\s+(?:logiciel|full.?stack|front.?end|back.?end|web|mobile|cloud|infonuagique)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(?:product|ux|ui|graphic|visual|brand|motion|web)\s+(?:designer|design|researcher)\b",
         re.I,
     ),
@@ -169,32 +178,67 @@ _NON_TARGET_ROLE_PATTERNS = (
 )
 
 _TITLE_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "fraud": ("fincrime", "financial crime", "fraud", "scam", "trust & safety", "trust and safety"),
-    "aml": ("kyc", "kyb", "edd", "cdd", "sanctions", "fintrac", "anti-money laundering", "financial crime", "fincrime"),
-    "kyc": ("aml", "kyb", "edd", "cdd", "onboarding", "verification", "compliance"),
-    "compliance": ("aml", "kyc", "regulatory", "fintrac", "sanctions", "governance", "risk"),
-    "collections": ("collection", "recovery", "accounts receivable", "default", "delinquency", "past due"),
-    "credit": ("lending", "underwriting", "adjudication", "loan", "collections", "risk"),
-    "loan": ("lending", "credit", "underwriting", "mortgage", "adjudication", "collections"),
-    "disputes": ("dispute", "chargeback", "chargebacks", "claims", "escalation", "resolution"),
-    "chargeback": ("disputes", "dispute", "claims", "fraud"),
-    "risk": ("fraud", "aml", "kyc", "compliance", "credit", "trust"),
-    "customer support": ("customer care", "customer experience", "customer service", "client support", "client care", "member support", "member experience"),
-    "customer service": ("customer care", "customer experience", "customer support", "client service", "client care"),
-    "customer operations": ("client operations", "member operations", "banking operations", "payment operations", "operations associate", "operations specialist"),
-    "bilingual": ("french", "français", "fr/en", "en/fr"),
-    "french": ("bilingual", "français", "fr/en", "en/fr"),
+    "fraud": ("fincrime", "financial crime", "fraud", "fraude", "criminalité financière", "crime financier", "enquête financière", "enquêtes financières", "scam", "trust & safety", "trust and safety"),
+    "fraude": ("fraud", "fincrime", "financial crime", "fraude", "rétrofacturation", "contestation"),
+    "aml": ("kyc", "kyb", "edd", "cdd", "sanctions", "fintrac", "anti-money laundering", "financial crime", "fincrime", "lba", "lcb", "blanchiment"),
+    "kyc": ("aml", "kyb", "edd", "cdd", "onboarding", "verification", "compliance", "connaissance du client"),
+    "compliance": ("aml", "kyc", "regulatory", "fintrac", "sanctions", "governance", "risk", "risque", "conformité", "lba", "lcb"),
+    "conformité": ("compliance", "aml", "kyc", "réglementaire", "risque", "lba", "lcb"),
+    "collections": ("collection", "recovery", "accounts receivable", "default", "delinquency", "past due", "recouvrement"),
+    "recouvrement": ("collections", "collection", "recovery", "crédit", "credit"),
+    "credit": ("lending", "underwriting", "adjudication", "loan", "collections", "risk", "crédit", "prêt", "souscription"),
+    "loan": ("lending", "credit", "underwriting", "mortgage", "adjudication", "collections", "prêt", "crédit"),
+    "disputes": ("dispute", "chargeback", "chargebacks", "claims", "escalation", "resolution", "rétrofacturation", "contestation", "litiges"),
+    "chargeback": ("disputes", "dispute", "claims", "fraud", "rétrofacturation", "contestation", "fraude"),
+    "risk": ("fraud", "aml", "kyc", "compliance", "credit", "trust", "risque", "fraude", "conformité"),
+    "customer support": ("customer care", "customer experience", "customer service", "client support", "client care", "member support", "member experience", "service à la clientèle"),
+    "customer service": ("customer care", "customer experience", "customer support", "client service", "client care", "service à la clientèle"),
+    "customer operations": ("client operations", "member operations", "banking operations", "payment operations", "operations associate", "operations specialist", "opérations bancaires"),
+    "bilingual": ("french", "français", "bilingue", "fr/en", "en/fr"),
+    "french": ("bilingual", "français", "bilingue", "fr/en", "en/fr"),
+    "bilingue": ("bilingual", "french", "français", "fr/en", "en/fr"),
 }
 
-_MANDATORY_CPA_PATTERNS = (
-    re.compile(r"\bcpa\s+(?:designation\s+)?(?:is\s+)?required\b", re.I),
-    re.compile(r"\b(?:must|should)\s+(?:hold|have|possess)\s+(?:an?\s+)?(?:active\s+)?cpa\b", re.I),
-    re.compile(r"\bactive\s+cpa\b", re.I),
-    re.compile(r"\bholding\s+(?:a\s+)?cpa\b", re.I),
-    re.compile(r"\bdesignated\s+cpa\b", re.I),
-    re.compile(r"\bcpa\s+(?:or\s+equivalent)\s+required\b", re.I),
-    re.compile(r"\bcpa\s+designation\s+\(or\s+equivalent\)\b", re.I),
-)
+_MANDATORY_CREDENTIAL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "CPA": (
+        re.compile(r"\bcpa\s+(?:designation\s+)?(?:is\s+)?required\b", re.IGNORECASE),
+        re.compile(r"\b(?:must|should)\s+(?:hold|have|possess)\s+(?:an?\s+)?(?:active\s+)?cpa\b", re.IGNORECASE),
+        re.compile(r"\bactive\s+cpa\b", re.IGNORECASE),
+        re.compile(r"\bholding\s+(?:a\s+)?cpa\b", re.IGNORECASE),
+        re.compile(r"\bdesignated\s+cpa\b", re.IGNORECASE),
+        re.compile(r"\bcpa\s+(?:or\s+equivalent)\s+required\b", re.IGNORECASE),
+        re.compile(r"\bcpa\s+designation\s+\(or\s+equivalent\)\b", re.IGNORECASE),
+        re.compile(r"\btitre\s+(?:de\s+)?cpa\s+(?:exigé|requis)\b", re.IGNORECASE),
+    ),
+    "CFA": (
+        re.compile(r"\bcfa\s+(?:(?:charter|charterholder|designation)\s+)?(?:is\s+)?required\b", re.IGNORECASE),
+        re.compile(r"\b(?:must|should)\s+(?:hold|have|possess)\s+(?:an?\s+)?cfa\b", re.IGNORECASE),
+    ),
+    "P.Eng": (
+        re.compile(r"\bp\.?\s*eng\.?\s+(?:(?:license|licence|designation)\s+)?(?:is\s+)?required\b", re.IGNORECASE),
+        re.compile(r"\b(?:must|should)\s+(?:hold|be\s+a)\s+(?:licensed\s+)?p\.?\s*eng\b", re.IGNORECASE),
+    ),
+    "Bar": (
+        re.compile(r"\b(?:active\s+)?(?:bar\s+admission|member\s+of\s+the\s+bar|law\s+society|barreau)\s+(?:is\s+)?(?:required|exigé)\b", re.IGNORECASE),
+    ),
+    "Top Secret": (
+        re.compile(r"\b(?:active\s+)?top\s+secret\s+(?:security\s+)?clearance\s+(?:is\s+)?(?:required|mandatory)\b", re.IGNORECASE),
+        re.compile(r"\bmust\s+(?:currently\s+)?hold\s+(?:an?\s+)?(?:active\s+)?(?:top\s+secret|secret)\s+(?:security\s+)?clearance\b", re.IGNORECASE),
+        re.compile(r"\bcote\s+(?:de\s+sécurité\s+)?(?:très\s+secret|secret)\s+(?:active\s+)?(?:exigée|requise)\b", re.IGNORECASE),
+    ),
+}
+_MANDATORY_CPA_PATTERNS = _MANDATORY_CREDENTIAL_PATTERNS["CPA"]
+
+
+def detect_required_credentials(text: str) -> tuple[str, ...]:
+    """Return canonical credential names explicitly required in job text."""
+    if not text:
+        return ()
+    found: list[str] = []
+    for cred, patterns in _MANDATORY_CREDENTIAL_PATTERNS.items():
+        if any(pat.search(text) for pat in patterns):
+            found.append(cred)
+    return tuple(found)
 
 
 def _title_alignment_matches(title: str, target_keywords: tuple[str, ...]) -> tuple[str, ...]:
@@ -237,12 +281,14 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
 
     # 1. Truth Guard Veto: Mandatory qualifications not held in profile (e.g. CPA required)
     desc_full = (job.description or "").lower()
-    if any(p.search(desc_full) for p in _MANDATORY_CPA_PATTERNS) or (
+    required_creds = detect_required_credentials(desc_full)
+    if required_creds or (
         "cpa" in norm_title and any(w in norm_title for w in ("manager", "accountant", "controller", "internal controls", "audit"))
     ):
+        cred_label = required_creds[0] if required_creds else "CPA"
         return DecisionReport(
             Decision.REJECT,
-            "mandatory CPA designation required but not verified in candidate profile",
+            f"mandatory {cred_label} designation required but not verified in candidate profile",
             0.0,
             vetoes=("unverified_mandatory_credential",),
         ), False
@@ -256,7 +302,16 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
         or "100% remote" in desc_sample
         or "fully remote" in desc_sample
     )
-    target_location = _contains_any(location, context.target_locations) or (explicit_canada and is_remote)
+    is_ottawa_ncr = any(term in norm_location for term in _OTTAWA_NCR_TERMS)
+    ncr_targeted = any(
+        _normalize(t) in {"ottawa", "gatineau", "national capital region", "région de la capitale nationale", "outaouais"}
+        for t in context.target_locations
+    )
+    target_location = (
+        _contains_any(location, context.target_locations)
+        or (explicit_canada and is_remote)
+        or (is_ottawa_ncr and ncr_targeted)
+    )
     if excluded_location and not target_location:
         return DecisionReport(Decision.REJECT, "excluded location", 0.0, vetoes=("excluded_location",)), target_location
 
@@ -269,7 +324,6 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
             vetoes=("international_non_canada",),
         ), False
 
-    is_ottawa_ncr = any(term in norm_location for term in _OTTAWA_NCR_TERMS)
     location_hybrid = any(term in norm_location or term in norm_title for term in _HYBRID_ON_SITE_TERMS)
     desc_hybrid = any(term in desc_sample[:300] for term in _HYBRID_ON_SITE_TERMS) and not is_remote
     is_explicit_hybrid_or_onsite = location_hybrid or desc_hybrid
@@ -299,15 +353,24 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
     return None, target_location
 
 
-_SECTOR_TERMS = ("bank", "banking", "financial", "fintech", "payments", "credit", "fraud", "aml", "kyc", "compliance")
-_LANGUAGE_TERMS = ("bilingual", "french", "français", "english and french", "fr/en", "en/fr")
-_IC_TITLE_TERMS = ("analyst", "officer", "specialist", "associate", "coordinator", "representative", "advisor", "investigator")
+_SECTOR_TERMS = (
+    "bank", "banking", "financial", "fintech", "payments", "credit", "fraud", "aml", "kyc", "compliance",
+    "banque", "bancaire", "financier", "financière", "paiements", "crédit", "fraude", "conformité", "lba", "lcb",
+)
+_LANGUAGE_TERMS = (
+    "bilingual", "french", "français", "english and french", "fr/en", "en/fr",
+    "bilingue", "anglais et français", "français et anglais",
+)
+_IC_TITLE_TERMS = (
+    "analyst", "officer", "specialist", "associate", "coordinator", "representative", "advisor", "investigator",
+    "analyste", "agent", "spécialiste", "conseiller", "enquêteur",
+)
 
 
 def _seniority(title: str) -> tuple[float, list[str]]:
-    if _contains_any(title, ("director", "vice president", "vp", "head of", "principal")):
+    if _contains_any(title, ("director", "directeur", "vice president", "vp", "head of", "chef de service", "principal")):
         return 1.5, ["seniority may exceed target level"]
-    if _contains_any(title, ("manager", "lead")) and not _contains_any(title, _IC_TITLE_TERMS):
+    if _contains_any(title, ("manager", "gestionnaire", "lead", "chef d équipe")) and not _contains_any(title, _IC_TITLE_TERMS):
         return 2.5, []
     return 4.5, []
 
@@ -428,7 +491,122 @@ class FitScore:
 _FIT_STOP_WORDS = frozenset({
     "the", "and", "for", "with", "that", "this", "from", "you", "your",
     "are", "our", "will", "all", "have", "has", "not", "can", "into",
+    "les", "des", "une", "pour", "avec", "dans", "sur", "par", "est", "sont",
+    "vous", "votre", "nos", "notre", "qui", "que", "aux", "pas", "plus",
 })
+
+_BILINGUAL_CONCEPT_MAP: dict[str, str] = {
+    # French -> canonical English concept
+    "fraude": "fraud",
+    "fraudes": "fraud",
+    "rétrofacturation": "chargeback",
+    "rétrofacturations": "chargeback",
+    "contestation": "dispute",
+    "contestations": "dispute",
+    "litige": "dispute",
+    "litiges": "dispute",
+    "recouvrement": "collections",
+    "crédit": "credit",
+    "prêt": "lending",
+    "prêts": "lending",
+    "souscription": "underwriting",
+    "conformité": "compliance",
+    "réglementaire": "regulatory",
+    "enquête": "investigation",
+    "enquêtes": "investigation",
+    "enquêteur": "investigation",
+    "paiement": "payments",
+    "paiements": "payments",
+    "carte": "card",
+    "cartes": "card",
+    "banque": "banking",
+    "bancaire": "banking",
+    "bancaires": "banking",
+    "financier": "financial",
+    "financière": "financial",
+    "risque": "risk",
+    "risques": "risk",
+    "client": "customer",
+    "clients": "customer",
+    "clientèle": "customer",
+    "bilingue": "bilingual",
+    "français": "french",
+    "française": "french",
+    "anglais": "english",
+    "données": "data",
+    "analyse": "analysis",
+    "analyste": "analyst",
+    "analyser": "analysis",
+    "opérations": "operations",
+    "gestion": "management",
+    "gérer": "management",
+    "contrôle": "control",
+    "contrôles": "control",
+    "alerte": "alert",
+    "alertes": "alert",
+    "surveillance": "monitoring",
+    "surveiller": "monitoring",
+    "blanchiment": "aml",
+    "lba": "aml",
+    "lcb": "aml",
+    "sécurité": "security",
+    "réclamation": "claims",
+    "réclamations": "claims",
+    "procédure": "procedure",
+    "procédures": "procedure",
+    "documenter": "documentation",
+    "preuve": "evidence",
+    "preuves": "evidence",
+    "équipe": "team",
+    "traiter": "resolution",
+    "résoudre": "resolution",
+    "soutenir": "support",
+    "collaborer": "collaboration",
+    # English inflection normalization
+    "chargebacks": "chargeback",
+    "disputes": "dispute",
+    "investigate": "investigation",
+    "investigated": "investigation",
+    "investigating": "investigation",
+    "investigations": "investigation",
+    "investigator": "investigation",
+    "payment": "payments",
+    "transactions": "transaction",
+    "controls": "control",
+    "alerts": "alert",
+    "monitor": "monitoring",
+    "monitored": "monitoring",
+    "manage": "management",
+    "managed": "management",
+    "managing": "management",
+    "analyze": "analysis",
+    "analyzed": "analysis",
+    "resolve": "resolution",
+    "resolved": "resolution",
+    "resolving": "resolution",
+    "document": "documentation",
+    "documented": "documentation",
+    "escalations": "escalation",
+    "procedures": "procedure",
+    "supported": "support",
+    "supporting": "support",
+    "bank": "banking",
+    "cards": "card",
+    "customers": "customer",
+    "cardholders": "cardholder",
+    "cardholder": "cardholder",
+    "reviews": "review",
+    "reviewing": "review",
+}
+
+
+def _canonical_terms(text: str) -> set[str]:
+    terms: set[str] = set()
+    for raw in _WORD_RE.findall((text or "").lower()):
+        if len(raw) < 3 or raw in _FIT_STOP_WORDS:
+            continue
+        terms.add(_BILINGUAL_CONCEPT_MAP.get(raw, raw))
+    return terms
 
 
 def compute_fit_score(
@@ -441,15 +619,31 @@ def compute_fit_score(
     """Compute the 100-point fit score from the Phase 3 rubric.
 
     Uses the deterministic evaluation report, targeting decision, and
-    evidence index. Hard vetoes from targeting or the deterministic gate
-    result in a score of 0 with ready=False.
+    evidence index. Hard vetoes from targeting, mandatory unverified
+    credentials, or the deterministic gate result in ready=False.
     """
     breakdown: dict[str, float] = {}
     vetoes: list[str] = list(dict.fromkeys([*report.vetoes, *targeting.vetoes]))
     flags: list[str] = list(targeting.flags)
+    combined = f"{job.title or ''}\n{job.description or ''}".lower()
+
+    # Verify any mandatory credentials required by the posting against EvidenceIndex.
+    required_creds = detect_required_credentials(combined)
+    unverified_creds = [cred for cred in required_creds if not evidence.has_verified_credential(cred)]
+    if unverified_creds:
+        if "unverified_mandatory_credential" not in vetoes:
+            vetoes.append("unverified_mandatory_credential")
+    elif required_creds and "unverified_mandatory_credential" in vetoes:
+        vetoes = [v for v in vetoes if v != "unverified_mandatory_credential"]
 
     # Hard vetoes override everything.
-    if targeting.priority in {Priority.EXCLUDED}:
+    hard_reject_vetoes = {
+        "excluded_title",
+        "blacklisted_company",
+        "unverified_mandatory_credential",
+        "compensation_below_floor",
+    }
+    if targeting.priority is Priority.EXCLUDED or any(v in hard_reject_vetoes for v in vetoes):
         return FitScore(
             total=0.0,
             breakdown={k: 0.0 for k, _, _ in _FIT_RUBRIC},
@@ -460,7 +654,10 @@ def compute_fit_score(
             flags=tuple(flags),
             evidence_note=targeting.reason,
         )
-    if targeting.priority is Priority.REVIEW_ONLY:
+    if targeting.priority is Priority.REVIEW_ONLY or any(
+        v in {"international_non_canada", "excluded_location", "non_remote_outside_ottawa", "location_not_eligible"}
+        for v in vetoes
+    ):
         return FitScore(
             total=min(targeting.match_score, 64.0),
             breakdown={k: 0.0 for k, _, _ in _FIT_RUBRIC},
@@ -469,44 +666,54 @@ def compute_fit_score(
             archive=False,
             vetoes=tuple(vetoes),
             flags=tuple(flags),
-            evidence_note=targeting.reason,
+            evidence_note=targeting.reason or report.reason,
         )
 
-    # 1. Relevant duties (35 points): duties match verified role experience.
+    # 1. Relevant duties (35 points): duties match verified role experience (EN/FR).
     duty_score = 0.0
-    combined = f"{job.title or ''}\n{job.description or ''}".lower()
     role_evidence_text = " ".join(
         f"{r.title} {' '.join(r.achievements)} {' '.join(r.skills)}"
         for r in evidence.roles
-    ).lower()
-    duty_terms = {t for t in re.findall(r"[a-z]{3,}", combined) if t not in _FIT_STOP_WORDS}
-    evidence_terms = {t for t in re.findall(r"[a-z]{3,}", role_evidence_text) if t not in _FIT_STOP_WORDS}
+    )
+    duty_terms = _canonical_terms(combined)
+    evidence_terms = _canonical_terms(role_evidence_text)
     overlap = duty_terms & evidence_terms
     if overlap:
-        duty_score = min(35.0, 10.0 + len(overlap) * 1.5)
+        duty_score = min(35.0, 12.0 + len(overlap) * 2.2)
     breakdown["relevant_duties"] = round(duty_score, 1)
 
     # 2. Verified qualifications (25 points): qualifications in profile facts.
     qual_score = 0.0
     # Language match
-    if evidence.languages:
+    needs_french = any(t in combined for t in ("bilingual", "bilingue", "french", "français", "fr/en", "en/fr"))
+    has_french = bool(evidence.language_proficiency("french") or evidence.language_proficiency("français"))
+    if needs_french:
+        if has_french:
+            qual_score += 8.0
+        else:
+            flags.append("missing_required_language")
+    elif evidence.languages:
         qual_score += 8.0
     # Certification match
     if evidence.certifications:
         qual_score += 8.0
-    # Skills match
-    combined_skills = set(s.lower() for s in evidence.skills)
-    job_skills = set(_WORD_RE.findall(combined.lower())) & combined_skills
+    # Skills match (including EN/FR canonical terms)
+    combined_skills = _canonical_terms(" ".join(evidence.skills))
+    job_skills = duty_terms & combined_skills
     if job_skills:
         qual_score += min(9.0, len(job_skills) * 1.5)
     breakdown["verified_qualifications"] = round(qual_score, 1)
 
     # 3. Domain (20 points): domain experience from evidence index.
     domain_score = 0.0
-    domain_terms = ("fraud", "dispute", "chargeback", "collections", "aml", "kyc",
-                    "payments", "banking", "risk", "compliance", "investigation",
-                    "underwriting", "credit", "operations")
-    domain_years = evidence.years_in_domain(tuple(domain_terms))
+    domain_terms = (
+        "fraud", "fraude", "dispute", "chargeback", "rétrofacturation", "contestation",
+        "collections", "recouvrement", "aml", "kyc", "lba", "lcb",
+        "payments", "paiements", "banking", "banque", "risk", "risque",
+        "compliance", "conformité", "investigation", "enquête",
+        "underwriting", "souscription", "credit", "crédit", "operations", "opérations",
+    )
+    domain_years = evidence.years_in_domain(domain_terms)
     if domain_years >= 3:
         domain_score = 20.0
     elif domain_years >= 1:
@@ -515,18 +722,24 @@ def compute_fit_score(
         domain_score = 6.0
     breakdown["domain"] = round(domain_score, 1)
 
-    # 4. Seniority (10 points): matches verified level.
+    # 4. Seniority (10 points): matches verified level (EN/FR).
     seniority_score = 0.0
     if evidence.seniority_level == "senior" and any(
-        t in combined for t in ("senior", "lead", "manager", "director")
+        t in combined for t in ("senior", "principal", "lead", "manager", "director", "chef", "gestionnaire", "directeur")
     ):
         seniority_score = 10.0
     elif evidence.seniority_level == "mid_senior" and any(
-        t in combined for t in ("senior", "lead", "manager", "analyst", "specialist")
+        t in combined for t in (
+            "senior", "lead", "manager", "supervisor", "analyst", "specialist", "investigator", "associate", "officer",
+            "principal", "chef", "gestionnaire", "superviseur", "analyste", "spécialiste", "enquêteur", "agent", "conseiller",
+        )
     ):
         seniority_score = 10.0
     elif evidence.seniority_level == "mid" and any(
-        t in combined for t in ("analyst", "specialist", "associate", "coordinator")
+        t in combined for t in (
+            "analyst", "specialist", "associate", "coordinator", "investigator", "officer",
+            "analyste", "spécialiste", "agent", "conseiller", "enquêteur",
+        )
     ):
         seniority_score = 10.0
     elif evidence.seniority_level == "junior":
@@ -539,7 +752,9 @@ def compute_fit_score(
         pref_score += 5.0
     if targeting.priority in {Priority.A, Priority.B}:
         pref_score += 3.0
-    if "ottawa_ncr_priority" in targeting.flags:
+    if "ottawa_ncr_priority" in targeting.flags or (
+        "remote_eligibility_unknown" not in targeting.flags and "canada" in (job.location or "").lower()
+    ):
         pref_score += 2.0
     breakdown["preferences"] = round(pref_score, 1)
 
@@ -557,11 +772,13 @@ def compute_fit_score(
             review = True
             archive = False
 
+    verified_fact_sample = ",".join(evidence.source_fact_ids[:5])
     evidence_note = (
         f"{targeting.reason}; "
         f"domain_years={domain_years}; "
         f"verified_roles={len(evidence.roles)}; "
-        f"total_years={evidence.total_verified_years}"
+        f"total_years={evidence.total_verified_years}; "
+        f"fact_ids=[{verified_fact_sample}]"
     )
 
     return FitScore(
@@ -583,6 +800,7 @@ __all__ = [
     "DimensionScore",
     "DecisionReport",
     "FitScore",
+    "detect_required_credentials",
     "evaluate_job",
     "compute_fit_score",
 ]

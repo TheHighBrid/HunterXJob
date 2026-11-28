@@ -44,7 +44,7 @@ class TargetingDecision:
 _PRIORITY_A_TERMS = (
     # Fraud prevention / detection / investigations
     "fraud analyst", "fraud investigator", "fraud operations", "fraud prevention",
-    "fraud detection", "fraud investigations", "card fraud", "fraud operations",
+    "fraud detection", "fraud investigations", "card fraud",
     "fraud team", "fraud lead", "fraud manager", "fraud operations analyst",
     "financial crime", "fincrime", "trust & safety", "trust and safety",
     # Disputes and chargebacks
@@ -54,6 +54,14 @@ _PRIORITY_A_TERMS = (
     "payments risk", "card fraud operations", "payment fraud", "transaction risk",
     # Fraud team leadership
     "fraud team leadership", "head of fraud", "fraud operations manager",
+    # French Priority A terms
+    "analyste en fraude", "analyste fraude", "enquêteur en fraude", "enquêteur fraude",
+    "prévention de la fraude", "détection de la fraude", "fraude bancaire", "fraude aux cartes",
+    "fraude paiement", "fraude produit", "opérations de fraude", "équipe fraude",
+    "gestionnaire de fraude", "chef d'équipe fraude", "chef d\u2019équipe fraude",
+    "rétrofacturation", "rétrofacturations", "contestation de transactions",
+    "contestations", "litiges", "analyste litiges", "gestion des litiges",
+    "crime financier", "criminalité financière", "risque transactionnel", "risque paiement",
 )
 
 _PRIORITY_B_TERMS = (
@@ -62,12 +70,23 @@ _PRIORITY_B_TERMS = (
     "credit analyst", "lending operations", "credit and collections",
     "financial investigations", "risk operations", "risk analyst",
     "operational risk", "financial risk",
+    # French Priority B terms
+    "recouvrement", "superviseur recouvrement", "gestionnaire recouvrement",
+    "opérations de crédit", "analyste de crédit", "analyste crédit",
+    "opérations de prêt", "souscription", "enquêtes financières", "enquête financière",
+    "opérations de risque", "risque opérationnel", "analyste de risque", "analyste risque",
+    "gestion des risques",
 )
 
 _PRIORITY_C_TERMS = (
     "aml", "kyc", "anti-money laundering", "sanctions", "regulatory",
     "compliance analyst", "regulatory compliance", "security clearance",
     "security analyst", "infosec", "information security",
+    # French Priority C terms
+    "lba", "lcb", "lutte contre le blanchiment", "blanchiment d'argent",
+    "blanchiment d\u2019argent", "connaissance du client", "conformité réglementaire",
+    "analyste conformité", "analyste lba", "analyste kyc", "analyste aml",
+    "cote de sécurité", "habilitation de sécurité", "analyste en sécurité",
 )
 
 _EXCLUDED_TITLE_PATTERNS = (
@@ -76,22 +95,49 @@ _EXCLUDED_TITLE_PATTERNS = (
     re.compile(r"\broadmap\s+owner\b", re.I),
     re.compile(r"\bproduct\s+strategy\b", re.I),
     re.compile(r"\btechnical\s+product\s+(?:manager|lead)\b", re.I),
+    # French product / roadmap roles
+    re.compile(r"\b(?:chef|gestionnaire|directeur|responsable)\s+de\s+produit\b", re.IGNORECASE),
+    re.compile(r"\b(?:propriétaire|responsable)\s+(?:de\s+la\s+)?feuille\s+de\s+route\b", re.IGNORECASE),
+    re.compile(r"\bstratégie\s+produit\b", re.IGNORECASE),
     # General software engineering (not fraud operations)
-    re.compile(r"\bsoftware\s+(?:engineer|developer|architect)\b", re.I),
-    re.compile(r"\bfull.?stack\s+developer\b", re.I),
+    re.compile(
+        r"\b(?:software|full[- ]?stack|front[- ]?end|back[- ]?end|mobile|cloud|devops|sre|platform)\s+"
+        r"(?:engineer|developer|architect)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bfull.?stack\s+developer\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:développeur|ingénieur|architecte)\s+"
+        r"(?:logiciel|full.?stack|front.?end|back.?end|web|mobile|infonuagique|cloud)\b",
+        re.IGNORECASE,
+    ),
 )
 
 # "Product Fraud" analyst roles ARE relevant if fraud operations are the actual job
-_PRODUCT_FRAUD_RE = re.compile(r"\bproduct\s+fraud\b", re.I)
+_PRODUCT_FRAUD_RE = re.compile(r"\b(?:product\s+fraud|fraude\s+produit)\b", re.IGNORECASE)
 
 _FRAUD_OPERATIONS_RE = re.compile(
-    r"\b(fraud|financial crime|fincrime|chargeback|dispute|payment risk|card fraud|trust & safety)\b",
-    re.I,
+    r"\b(fraud|fraude|financial crime|crime financier|criminalité financière|fincrime|"
+    r"chargeback|rétrofacturation|dispute|contestation|litige|payment risk|risque paiement|"
+    r"card fraud|fraude aux cartes|trust & safety)\b",
+    re.IGNORECASE,
 )
 
 _COMPENSATION_RE = re.compile(
-    r"(?:CAD|\$|USD|\$?\s*\d[\d,]*(?:\.\d{2})?)\s*(?:-|to|–|—)\s*(?:CAD|\$|USD|\$?\s*\d[\d,]*(?:\.\d{2})?)",
-    re.I,
+    r"(?:(?:CAD|USD)\s*\$?\s*\d[\d,\s]*(?:\.\d{2})?\s*[kK]?"
+    r"|\$\s*\d[\d,\s]*(?:\.\d{2})?\s*[kK]?"
+    r"|\d[\d,\s]{2,}(?:\.\d{2})?\s*[kK]?\s*\$)"
+    r"(?:\s*(?:-|to|à|\u2013|\u2014)\s*"
+    r"(?:(?:CAD|USD)\s*\$?\s*\d[\d,\s]*(?:\.\d{2})?\s*[kK]?"
+    r"|\$\s*\d[\d,\s]*(?:\.\d{2})?\s*[kK]?"
+    r"|\d[\d,\s]{2,}(?:\.\d{2})?\s*[kK]?\s*\$?))?"
+    r"(?:\s*(?:CAD|USD|/\s*(?:hr|hour|heure|h|yr|year|an)|per\s+(?:year|hour)|par\s+(?:an|année|heure)|annually))?",
+    re.IGNORECASE,
+)
+_HOURLY_RATE_RE = re.compile(r"(?:/\s*(?:hr|hour|heure|h)\b|\b(?:per\s+hour|par\s+heure|hourly)\b)", re.IGNORECASE)
+_SALARY_CONTEXT_RE = re.compile(
+    r"(?:CAD|USD|/|\b(?:salary|compensation|pay|wage|salaire|rémunération|annually|per\s+year|par\s+(?:an|année)|hour|heure)\b|[kK]\b)",
+    re.IGNORECASE,
 )
 _SALARY_FLOOR_CAD = 60000
 
@@ -114,24 +160,42 @@ SEED_QUERIES_FR = (
 # --- Location rules ---------------------------------------------------------
 
 _OTTAWA_GATINEAU_TERMS = (
-    "ottawa", "gatineau", "national capital region", "kanata", "nepean",
-    "gloucester", "hull", "orléans", "orleans",
+    "ottawa", "gatineau", "national capital region", "région de la capitale nationale",
+    "outaouais", "kanata", "nepean", "gloucester", "hull", "orléans", "orleans",
+)
+
+_EXPLICIT_CANADA_REMOTE_RE = re.compile(
+    r"\b(?:remote[\s,/-]+canada|canada[\s-]*wide|across\s+canada|anywhere\s+in\s+canada|"
+    r"partout\s+au\s+canada|télétravail\s+(?:au\s+)?canada)\b",
+    re.IGNORECASE,
 )
 
 _FOREIGN_LOCATION_RE = re.compile(
-    r"\b(?:united states|u\.s\.a?\.?|usa|california|texas|new york|seattle|chicago|"
-    r"boston|austin|denver|atlanta|miami|los angeles|united kingdom|london|"
-    r"ireland|dublin|germany|berlin|france|paris|singapore|india|bangalore|bengaluru|"
-    r"australia|sydney|melbourne|ontario, california)\b",
-    re.I,
+    r"\b(?:united states|états-unis|u\.s\.a?\.?|usa|california|texas|new york|seattle|chicago|"
+    r"boston|austin|denver|atlanta|miami|los angeles|united kingdom|royaume-uni|angleterre|london|londres|"
+    r"ireland|dublin|germany|allemagne|berlin|france|paris|singapore|india|bangalore|bengaluru|"
+    r"australia|sydney|melbourne|ontario, california)\b"
+    r"|(?:^|[,\s(-])U\.?S\.?(?:$|[,\s)-])",
+    re.IGNORECASE,
 )
 
 _CANADA_LOCATION_RE = re.compile(
-    r"\b(?:canada|ontario|quebec|québec|british columbia|alberta|manitoba|"
-    r"saskatchewan|nova scotia|new brunswick|newfoundland|prince edward island|"
-    r"ottawa|gatineau|toronto|montreal|montréal|vancouver|calgary|edmonton|"
-    r"winnipeg|waterloo|kitchener|mississauga|brampton|halifax|victoria)\b",
-    re.I,
+    r"\b(?:canada|ontario|quebec|québec|british columbia|colombie-britannique|alberta|manitoba|"
+    r"saskatchewan|nova scotia|nouvelle-écosse|new brunswick|nouveau-brunswick|newfoundland|prince edward island|"
+    r"ottawa|gatineau|outaouais|région de la capitale nationale|toronto|montreal|montréal|lévis|laval|"
+    r"vancouver|calgary|edmonton|winnipeg|waterloo|kitchener|mississauga|brampton|halifax|victoria)\b",
+    re.IGNORECASE,
+)
+
+
+_HYBRID_ONSITE_RE = re.compile(
+    r"\b(?:hybrid|hybride|on[- ]?site|onsite|sur\s+place|en\s+présentiel|in[- ]person|in[- ]office)\b",
+    re.IGNORECASE,
+)
+
+_REMOTE_LOC_TERMS = (
+    "remote", "telework", "télétravail", "travail à distance", "à distance",
+    "work from home", "wfh", "anywhere", "100% remote", "fully remote", "100% télétravail",
 )
 
 
@@ -165,7 +229,7 @@ def classify_role(
     # 1. Excluded title patterns (roadmap ownership, product strategy, PM)
     for pat in _EXCLUDED_TITLE_PATTERNS:
         if pat.search(title_lower):
-            # Exception: "Product Fraud" analyst roles are relevant
+            # Exception: "Product Fraud" / "Fraude produit" analyst roles are relevant
             if _PRODUCT_FRAUD_RE.search(title_lower) and _FRAUD_OPERATIONS_RE.search(combined):
                 break  # fall through to priority classification
             return TargetingDecision(
@@ -198,16 +262,19 @@ def classify_role(
         )
 
     # 5. Location filtering
-    is_remote = remote or any(term in location_lower or term in title_lower for term in (
-        "remote", "telework", "work from home", "wfh", "anywhere", "100% remote", "fully remote"
-    ))
+    is_remote = remote or any(term in location_lower or term in title_lower for term in _REMOTE_LOC_TERMS)
+    if _HYBRID_ONSITE_RE.search(location_lower) or (
+        _HYBRID_ONSITE_RE.search(desc_lower[:300]) and not any(t in desc_lower[:300] for t in ("100% remote", "fully remote", "100% télétravail"))
+    ):
+        is_remote = False
+
     explicit_foreign = bool(_FOREIGN_LOCATION_RE.search(location_lower)) and not bool(
         _CANADA_LOCATION_RE.search(location_lower)
     )
     is_ottawa_ncr = any(term in location_lower for term in _OTTAWA_GATINEAU_TERMS)
 
     if explicit_foreign:
-        # US roles: exceptional, review-only
+        # US / international roles: exceptional, review-only
         return TargetingDecision(
             priority=Priority.REVIEW_ONLY,
             reason=f"non-Canadian location: {location} — US roles are exceptional and review-only",
@@ -226,8 +293,11 @@ def classify_role(
             match_score=match_score,
         )
 
-    if is_remote and not explicit_remote_allowed and location_lower and not any(
-        term in location_lower for term in ("canada", "remote", "anywhere")
+    canada_remote_explicit = explicit_remote_allowed or bool(
+        _EXPLICIT_CANADA_REMOTE_RE.search(f"{location}\n{description}")
+    )
+    if is_remote and not canada_remote_explicit and location_lower and not any(
+        term in location_lower for term in ("canada", "remote", "anywhere", "télétravail")
     ):
         # Remote but doesn't explicitly allow candidate's location
         flags.append("remote_eligibility_unknown")
@@ -236,6 +306,13 @@ def classify_role(
         flags.append("ottawa_ncr_priority")
 
     # 6. Compensation gating (CAD 60,000+ target)
+    if salary_min is None and salary_max is None and (description or title):
+        parsed_min, parsed_max, parsed_currency = parse_salary(f"{title}\n{description}")
+        if parsed_min is not None or parsed_max is not None:
+            salary_min, salary_max = parsed_min, parsed_max
+            if parsed_currency:
+                salary_currency = parsed_currency
+
     if salary_max is not None and salary_max < _SALARY_FLOOR_CAD and salary_currency == "CAD":
         vetoes.append("compensation_below_floor")
         return TargetingDecision(
@@ -274,46 +351,59 @@ def all_seed_queries() -> tuple[str, ...]:
 
 # --- Compensation parsing ---------------------------------------------------
 
+_SALARY_NUM_RE = re.compile(r"(\d[\d,\s]*(?:\.\d{1,2})?)\s*([kK])?")
+
+
+def _parse_salary_values(group: str) -> list[int]:
+    """Extract normalized annual integer salary values from a matched compensation span."""
+    is_hourly = bool(_HOURLY_RATE_RE.search(group))
+    values: list[int] = []
+    for raw_num, suffix in _SALARY_NUM_RE.findall(group):
+        cleaned = raw_num.replace(",", "").replace(" ", "").strip()
+        if not cleaned:
+            continue
+        try:
+            num = float(cleaned)
+        except ValueError:
+            continue
+        if suffix:
+            num *= 1000.0
+        elif is_hourly and num <= 250:
+            num *= 2080.0
+        val = round(num)
+        if val >= 1000:
+            values.append(val)
+    return values
+
+
 def parse_salary(text: str) -> tuple[int | None, int | None, str | None]:
     """Parse a salary range from text. Returns (min, max, currency).
 
-    Returns (None, None, None) if no salary found.
+    Supports EN/FR ranges, shorthand 'k' values, single annual amounts, and
+    hourly rates (annualized at 2,080 hours/year). Returns (None, None, None)
+    if no salary found.
     """
     if not text:
         return None, None, None
-    match = _COMPENSATION_RE.search(text)
-    if not match:
-        return None, None, None
-    group = match.group(0)
-    # Determine currency
-    currency = "CAD"
-    if "USD" in group.upper() or "$" in group:
-        # Default to CAD for Canadian context; USD if explicitly marked
-        if "USD" in group.upper():
-            currency = "USD"
-    # Extract numbers
-    numbers = re.findall(r"[\d,]+(?:\.\d{2})?", group)
-    if len(numbers) >= 2:
-        try:
-            lo = int(numbers[0].replace(",", "").split(".")[0])
-            hi = int(numbers[1].replace(",", "").split(".")[0])
+    for match in _COMPENSATION_RE.finditer(text):
+        group = match.group(0)
+        if not (_SALARY_CONTEXT_RE.search(group) or "$" in group):
+            continue
+        currency = "USD" if "USD" in group.upper() else "CAD"
+        values = _parse_salary_values(group)
+        if len(values) >= 2:
+            lo, hi = min(values[0], values[1]), max(values[0], values[1])
             return lo, hi, currency
-        except (ValueError, IndexError):
-            pass
-    if len(numbers) == 1:
-        try:
-            v = int(numbers[0].replace(",", "").split(".")[0])
-            return v, v, currency
-        except (ValueError, IndexError):
-            pass
-    return None, None, currency
+        if len(values) == 1:
+            return values[0], values[0], currency
+    return None, None, None
 
 
 __all__ = [
     "Priority",
     "TargetingDecision",
-    "classify_role",
-    "seed_queries",
     "all_seed_queries",
+    "classify_role",
     "parse_salary",
+    "seed_queries",
 ]

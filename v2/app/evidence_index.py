@@ -218,17 +218,30 @@ def build_evidence_index(profile: VerifiedProfile, *, now: datetime | None = Non
             if skill_name and skill_name not in skills:
                 skills.append(skill_name)
 
-    # Detect financial/fraud domain from roles and skills
+    # Detect financial/fraud domain from roles and skills (EN & FR)
     all_text = " ".join(
         f"{r.title} {r.employer} {' '.join(r.achievements)} {' '.join(r.skills)}"
         for r in roles
     ).lower()
-    domain_terms = ("fraud", "dispute", "chargeback", "collections", "aml", "kyc",
-                    "payments", "banking", "risk", "compliance", "investigation",
-                    "underwriting", "credit", "operations")
-    for term in domain_terms:
-        if term in all_text:
-            domains.add(term)
+    domain_aliases: dict[str, tuple[str, ...]] = {
+        "fraud": ("fraud", "fraude"),
+        "dispute": ("dispute", "litige", "contestation"),
+        "chargeback": ("chargeback", "rétrofacturation"),
+        "collections": ("collections", "recouvrement"),
+        "aml": ("aml", "lba", "lcb", "blanchiment"),
+        "kyc": ("kyc", "connaissance du client"),
+        "payments": ("payments", "payment", "paiement", "paiements"),
+        "banking": ("banking", "bank", "banque", "bancaire"),
+        "risk": ("risk", "risque"),
+        "compliance": ("compliance", "conformité"),
+        "investigation": ("investigation", "enquête"),
+        "underwriting": ("underwriting", "souscription"),
+        "credit": ("credit", "crédit"),
+        "operations": ("operations", "opérations"),
+    }
+    for canonical, terms in domain_aliases.items():
+        if any(term in all_text for term in terms):
+            domains.add(canonical)
 
     total_years = _merged_years(role_intervals)
     # Determine seniority level
@@ -257,13 +270,13 @@ def build_evidence_index(profile: VerifiedProfile, *, now: datetime | None = Non
 def compute_domain_years(index: EvidenceIndex, domain: str, *, now: datetime | None = None) -> float:
     """Convenience: years of verified experience in a domain."""
     domain_terms = {
-        "fraud": ("fraud", "fincrime", "financial crime", "trust & safety"),
-        "disputes": ("dispute", "chargeback", "chargebacks", "claims"),
-        "collections": ("collection", "recovery", "accounts receivable", "delinquency"),
-        "aml": ("aml", "kyc", "kyb", "edd", "cdd", "sanctions"),
-        "payments": ("payments", "payment operations", "card", "transaction"),
-        "banking": ("banking", "bank", "financial", "fintech"),
-        "risk": ("risk", "risk operations", "risk management"),
-        "compliance": ("compliance", "regulatory", "governance"),
+        "fraud": ("fraud", "fraude", "fincrime", "financial crime", "crime financier", "criminalité financière", "trust & safety"),
+        "disputes": ("dispute", "chargeback", "chargebacks", "claims", "rétrofacturation", "contestation", "litige"),
+        "collections": ("collection", "recovery", "accounts receivable", "delinquency", "recouvrement"),
+        "aml": ("aml", "kyc", "kyb", "edd", "cdd", "sanctions", "lba", "lcb", "blanchiment"),
+        "payments": ("payments", "payment operations", "card", "transaction", "paiement", "paiements", "cartes"),
+        "banking": ("banking", "bank", "financial", "fintech", "banque", "bancaire", "financier"),
+        "risk": ("risk", "risk operations", "risk management", "risque", "risques"),
+        "compliance": ("compliance", "regulatory", "governance", "conformité", "réglementaire"),
     }.get(domain, (domain,))
     return index.years_in_domain(tuple(domain_terms), now=now)

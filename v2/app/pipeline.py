@@ -12,9 +12,10 @@ from app.adapter_runtime import ADAPTER_CATALOG, AdapterInfo, platform_for_job
 from app.ai import AI_FAILURES, LocalAI
 from app.answer_vault import AnswerVault
 from app.config import Settings
-from app.decisioning import Decision, DecisionContext, JobFacts, evaluate_job
+from app.decisioning import Decision, DecisionContext, JobFacts, compute_fit_score, evaluate_job
 from app.dedup import RELEASING_STAGES, duplicate_guard, release_duplicates
 from app.evidence import record_evidence
+from app.evidence_index import EvidenceIndex, build_evidence_index
 from app.flags import is_enabled, kill_switch_engaged, submit_kill_switch_engaged
 from app.form_engine import FillPlan, FormControl, detect_handoff, parse_controls, plan_fill
 from app.greenhouse_form import FormFetchError, RealForm
@@ -30,8 +31,10 @@ from app.models import (
     PipelineStage,
     utcnow,
 )
+from app.profile import verified_profile
 from app.review_queue import open_task
 from app.state_machine import assert_transition
+from app.targeting import Priority, classify_role
 from app.vault_store import load_vault
 
 if TYPE_CHECKING:
@@ -49,30 +52,46 @@ class EligibilityResult:
     report: dict[str, object] | None = None
 
 
-def deterministic_gate(job: Job, settings: Settings) -> EligibilityResult:
-    report = evaluate_job(
-        JobFacts(
-            title=job.title or "",
-            company=job.company or "",
-            location=job.location or "",
-            description=job.description or "",
-            remote=bool(job.remote),
-            url=job.url or "",
-        ),
-        DecisionContext(
-            target_locations=tuple(settings.target_location_list),
-            target_keywords=tuple(settings.target_keyword_list),
-            excluded_locations=tuple(settings.excluded_location_list),
-            excluded_titles=tuple(settings.excluded_title_list),
-            blacklisted_companies=tuple(settings.blacklisted_company_list),
-            shortlist_threshold=float(settings.min_match_score),
-        ),
+def deterministic_gate(
+    job: Job,
+    settings: Settings,
+    evidence: EvidenceIndex | None = None,
+) -> EligibilityResult:
+    job_facts = JobFacts(
+        title=job.title or "",
+        company=job.company or "",
+        location=job.location or "",
+        description=job.description or "",
+        remote=bool(job.remote),
+        url=job.url or "",
+    )
+    context = DecisionContext(
+        target_locations=tuple(settings.target_location_list),
+        target_keywords=tuple(settings.target_keyword_list),
+        excluded_locations=tuple(settings.excluded_location_list),
+        excluded_titles=tuple(settings.excluded_title_list),
+        blacklisted_companies=tuple(settings.blacklisted_company_list),
+        shortlist_threshold=float(settings.min_match_score),
+    )
+    report = evaluate_job(job_facts, context)
+    targeting = classify_role(
+        title=job.title or "",
+        description=job.description or "",
+        company=job.company or "",
+        location=job.location or "",
+        remote=bool(job.remote),
     )
     report_payload: dict[str, object] = {
         "decision": report.decision.value,
         "matched_keywords": list(report.matched_keywords),
         "review_flags": list(report.review_flags),
         "vetoes": list(report.vetoes),
+        "targeting": {
+            "priority": targeting.priority.value,
+            "reason": targeting.reason,
+            "vetoes": list(targeting.vetoes),
+            "flags": list(targeting.flags),
+        },
         "dimensions": [
             {
                 "name": dimension.name,
@@ -84,6 +103,43 @@ def deterministic_gate(job: Job, settings: Settings) -> EligibilityResult:
             for dimension in report.dimensions
         ],
     }
+
+    if "compensation_below_floor" in targeting.vetoes or (
+        targeting.priority is Priority.EXCLUDED and "excluded_title" in targeting.vetoes
+    ):
+        report_payload["decision"] = Decision.REJECT.value
+        report_payload["vetoes"] = list(dict.fromkeys([*report.vetoes, *targeting.vetoes]))
+        return EligibilityResult(
+            eligible=False,
+            reason=targeting.reason,
+            score=0.0,
+            decision=Decision.REJECT,
+            report=report_payload,
+        )
+
+    if evidence is not None and (evidence.roles or evidence.skills or evidence.certifications):
+        fit = compute_fit_score(job_facts, context, report, targeting, evidence)
+        report_payload["fit_score"] = {
+            "total": fit.total,
+            "breakdown": dict(fit.breakdown),
+            "ready": fit.ready,
+            "review": fit.review,
+            "archive": fit.archive,
+            "vetoes": list(fit.vetoes),
+            "flags": list(fit.flags),
+            "evidence_note": fit.evidence_note,
+        }
+        if "unverified_mandatory_credential" in fit.vetoes or "compensation_below_floor" in fit.vetoes:
+            report_payload["decision"] = Decision.REJECT.value
+            report_payload["vetoes"] = list(fit.vetoes)
+            return EligibilityResult(
+                eligible=False,
+                reason=fit.evidence_note or report.reason,
+                score=0.0,
+                decision=Decision.REJECT,
+                report=report_payload,
+            )
+
     return EligibilityResult(
         eligible=report.decision is Decision.SHORTLIST,
         reason=report.reason,
@@ -167,6 +223,8 @@ def score_pending_jobs(db: Session, settings: Settings, resume_facts: str, use_a
         query = query.limit(max(limit, 0))
     jobs = list(db.execute(query).scalars())
     ai = LocalAI(settings) if use_ai else None
+    profile = verified_profile(db)
+    evidence = build_evidence_index(profile) if profile.facts else None
     processed = 0
 
     for job in jobs:
@@ -174,7 +232,7 @@ def score_pending_jobs(db: Session, settings: Settings, resume_facts: str, use_a
             continue
         processed += 1
         job.platform = platform_for_job(job)
-        result = deterministic_gate(job, settings)
+        result = deterministic_gate(job, settings, evidence=evidence)
         job.eligible = result.eligible
         job.eligibility_reason = result.reason
         job.deterministic_score = result.score
