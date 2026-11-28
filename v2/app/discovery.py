@@ -3,7 +3,8 @@ from __future__ import annotations
 import html
 import logging
 import re
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -15,6 +16,15 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.dedup import canonical_id, fingerprint, link_if_duplicate
 from app.models import Job
+from app.scheduler import (
+    advance_cursor,
+    classify_error_code,
+    cursor_allows_poll,
+    is_circuit_open,
+    record_failure,
+    record_success,
+    retry_with_backoff,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +245,15 @@ def recruitee_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
 
 
 #: A failing board must not stop discovery of the others.
-SOURCE_FAILURES: tuple[type[Exception], ...] = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError)
+SOURCE_FAILURES: tuple[type[Exception], ...] = (
+    httpx.HTTPError,
+    TimeoutError,
+    ConnectionError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+)
 
 
 @dataclass(slots=True)
@@ -244,6 +262,7 @@ class DiscoveryRun:
 
     records: list[JobRecord] = field(default_factory=list)
     complete_boards: list[tuple[str, str]] = field(default_factory=list)
+    skipped_boards: list[tuple[str, str, str]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -267,19 +286,58 @@ _FETCHERS = {
 }
 
 
-def discover_run(settings: Settings) -> DiscoveryRun:
-    """Fetch postings from every configured board. A failing board never stops the others."""
+def discover_run(
+    settings: Settings,
+    *,
+    db: Session | None = None,
+    now: datetime | None = None,
+    max_retries: int = 2,
+    base_delay: float = 0.1,
+    max_delay: float = 10.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> DiscoveryRun:
+    """Fetch postings from every configured board with retries, pacing, and circuit breakers."""
     run = DiscoveryRun()
     for source, board in configured_sources(settings):
+        cursor_key = f"{source}:{board.lower()}"
+        if db is not None:
+            if is_circuit_open(db, source, now=now):
+                run.skipped_boards.append((source, board.lower(), "circuit_open"))
+                continue
+            if not cursor_allows_poll(db, cursor_key, now=now):
+                run.skipped_boards.append((source, board.lower(), "paced"))
+                continue
         try:
-            found = _FETCHERS[source](board)
+            found = retry_with_backoff(
+                lambda s=source, b=board: _FETCHERS[s](b),
+                max_retries=max_retries,
+                base_delay=base_delay,
+                max_delay=max_delay,
+                sleep_fn=sleep_fn,
+            )
         except SOURCE_FAILURES as exc:
             message = f"{source}:{board}: {type(exc).__name__}: {exc}"
             logger.warning("discovery failed for %s", message)
             run.errors.append(message)
+            if db is not None:
+                error_code, retryable = classify_error_code(exc)
+                record_failure(
+                    db,
+                    source,
+                    error_code,
+                    "discover",
+                    retryable=retryable,
+                    now=now,
+                    normalized_error=f"{type(exc).__name__}: {exc}",
+                )
+                advance_cursor(db, cursor_key, success=False, now=now)
             continue
         run.records.extend(found)
         run.complete_boards.append((source, board.lower()))
+        if db is not None:
+            record_success(db, source, now=now)
+            token = found[0].external_id if found else "empty:0"
+            advance_cursor(db, cursor_key, cursor_token=token, success=True, now=now)
     return run
 
 
