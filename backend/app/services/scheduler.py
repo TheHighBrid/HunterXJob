@@ -48,6 +48,13 @@ from app.services.llm.factory import get_llm_provider
 from app.services.matching import score_job_fit
 from app.services.qa_bank import QAAnswerBank
 from app.services.resume_render import render_resume_pdf
+from app.services.resume_tailoring import create_tailored_resume_version
+from app.services.targeting import (
+    FitScoreBreakdown,
+    calculate_fit_score,
+    ensure_targeting_config,
+    score_job_posting,
+)
 
 logger = logging.getLogger("hunterxjob.scheduler")
 
@@ -58,10 +65,15 @@ _scheduler: BackgroundScheduler | None = None
 # job_search_cycle
 # --------------------------------------------------------------------------
 def job_search_cycle() -> int:
-    """Pull postings from all configured job sources, score + store new ones."""
+    """Pull postings from all configured job sources, score + store new ones.
+
+    Uses config-driven targeting (TargetingConfig) with explainable fit scoring.
+    Only stores postings that meet minimum fit thresholds (skip tier filtered out).
+    """
     settings = get_settings()
     db = db_module.SessionLocal()
     new_count = 0
+    skipped_count = 0
     try:
         adapters = []
         if settings.greenhouse_board_tokens_list:
@@ -77,6 +89,9 @@ def job_search_cycle() -> int:
         resume_text = ""
         if base_resume:
             resume_text = _resume_json_to_text(json.loads(base_resume.resume_json))
+
+        # Ensure targeting config exists and load it
+        targeting_config = ensure_targeting_config(db)
 
         for adapter in adapters:
             try:
@@ -95,7 +110,35 @@ def job_search_cycle() -> int:
                 if exists:
                     continue
 
+                # Calculate fit score using targeting config
+                if resume_text:
+                    fit_breakdown = calculate_fit_score(
+                        resume_text=resume_text,
+                        job_description=dto.description,
+                        job_location=dto.location,
+                        job_remote=dto.remote,
+                        config=targeting_config,
+                    )
+                else:
+                    # No resume - use basic match_score only
+                    fit_breakdown = FitScoreBreakdown(
+                        total=0.0,
+                        tier="skip",
+                        reasons=["No base resume available for fit scoring"],
+                    )
+
+                # Skip postings that don't meet minimum threshold
+                if fit_breakdown.tier == "skip":
+                    skipped_count += 1
+                    logger.debug(
+                        "Skipped posting %s at %s: fit_score=%.1f tier=%s reasons=%s",
+                        dto.title, dto.company, fit_breakdown.total, fit_breakdown.tier, fit_breakdown.reasons
+                    )
+                    continue
+
+                # Also calculate legacy match_score for backward compatibility
                 match_score = score_job_fit(resume_text, dto.description) if resume_text else None
+
                 job = JobPosting(
                     source=dto.source,
                     external_id=dto.external_id,
@@ -106,13 +149,24 @@ def job_search_cycle() -> int:
                     description=dto.description,
                     url=dto.url,
                     match_score=match_score,
+                    fit_score=fit_breakdown.total,
+                    fit_score_tier=fit_breakdown.tier,
+                    fit_score_breakdown_json=json.dumps({
+                        "domain_experience": fit_breakdown.domain_experience,
+                        "responsibilities": fit_breakdown.responsibilities,
+                        "transferable_skills": fit_breakdown.transferable_skills,
+                        "language": fit_breakdown.language,
+                        "location": fit_breakdown.location,
+                        "compensation": fit_breakdown.compensation,
+                        "reasons": fit_breakdown.reasons,
+                    }),
                 )
                 db.add(job)
                 new_count += 1
         db.commit()
     finally:
         db.close()
-    logger.info("job_search_cycle: %d new postings", new_count)
+    logger.info("job_search_cycle: %d new postings, %d skipped (below threshold)", new_count, skipped_count)
     return new_count
 
 
@@ -192,9 +246,31 @@ def automation_cycle() -> AutomationRun:
             if application.resume_version_id:
                 resume_version = db.get(ResumeVersion, application.resume_version_id)
             else:
-                resume_version = db.execute(
+                # Try to get or create a tailored resume for this job
+                base_resume = db.execute(
                     select(ResumeVersion).where(ResumeVersion.is_base.is_(True))
                 ).scalars().first()
+
+                if base_resume:
+                    # Check if tailored version already exists
+                    tailored = db.execute(
+                        select(ResumeVersion).where(
+                            ResumeVersion.tailored_for_job_id == job_posting.id,
+                            ResumeVersion.is_base.is_(False),
+                        )
+                    ).scalars().first()
+
+                    if tailored:
+                        resume_version = tailored
+                    else:
+                        # Create new tailored resume
+                        try:
+                            resume_version = create_tailored_resume_version(db, base_resume, job_posting)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("Failed to create tailored resume for %s: %s", job_posting.id, exc)
+                            resume_version = base_resume  # Fall back to base
+                else:
+                    resume_version = base_resume
 
             if resume_version is None or not resume_version.pdf_path:
                 application.status = ApplicationStatus.NEEDS_REVIEW.value

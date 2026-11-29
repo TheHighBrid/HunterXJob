@@ -101,6 +101,15 @@ class JobPosting(Base):
     url: Mapped[str] = mapped_column(String, default="")
     discovered_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
     match_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fit_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fit_score_tier: Mapped[str | None] = mapped_column(String, nullable=True)
+    fit_score_breakdown_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @property
+    def fit_score_breakdown(self) -> dict[str, Any]:
+        if self.fit_score_breakdown_json:
+            return json.loads(self.fit_score_breakdown_json)
+        return {}
 
 
 class Application(Base):
@@ -298,3 +307,101 @@ class AdapterSelectorCache(Base):
         # Unique constraint per platform + selector_key
         # Note: SQLite doesn't enforce this but we respect it in code
     )
+
+
+class TargetingConfig(Base):
+    """User-editable targeting configuration for job discovery and filtering.
+
+    Stores primary/adjacent/negative role keywords, location preferences,
+    compensation minimums, and employer exclusions.
+    """
+
+    __tablename__ = "targeting_config"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String, default="default")  # Allow multiple configs
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    # Primary role keywords (high weight) - fraud, banking, financial ops, etc.
+    primary_role_keywords_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    # Adjacent role keywords (medium weight) - AML, compliance, trust & safety, etc.
+    adjacent_role_keywords_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    # Negative exclusion keywords (hard filter) - unrelated engineering/design roles
+    negative_role_keywords_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    # Location preferences
+    preferred_locations_json: Mapped[str] = mapped_column(Text, default="[]")  # e.g., ["Ottawa", "Gatineau", "remote"]
+    location_mode: Mapped[str] = mapped_column(String, default="flexible")  # strict, flexible, remote_only
+
+    # Compensation
+    min_annual_salary_cad: Mapped[int] = mapped_column(Integer, default=60000)
+    reject_undisclosed_salary: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    # Employer lists
+    excluded_employers_json: Mapped[str] = mapped_column(Text, default="[]")
+    review_employers_json: Mapped[str] = mapped_column(Text, default="[]")  # flag for manual review
+
+    # Scoring weights (must sum to 1.0)
+    weight_domain_experience: Mapped[float] = mapped_column(Float, default=0.30)
+    weight_responsibilities: Mapped[float] = mapped_column(Float, default=0.25)
+    weight_transferable_skills: Mapped[float] = mapped_column(Float, default=0.20)
+    weight_language: Mapped[float] = mapped_column(Float, default=0.10)
+    weight_location: Mapped[float] = mapped_column(Float, default=0.10)
+    weight_compensation: Mapped[float] = mapped_column(Float, default=0.05)
+
+    # Thresholds
+    auto_apply_threshold: Mapped[int] = mapped_column(Integer, default=70)
+    secondary_threshold: Mapped[int] = mapped_column(Integer, default=55)
+
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    @property
+    def primary_role_keywords(self) -> list[str]:
+        return json.loads(self.primary_role_keywords_json or "[]")
+
+    @primary_role_keywords.setter
+    def primary_role_keywords(self, value: list[str]) -> None:
+        self.primary_role_keywords_json = json.dumps(value)
+
+    @property
+    def adjacent_role_keywords(self) -> list[str]:
+        return json.loads(self.adjacent_role_keywords_json or "[]")
+
+    @adjacent_role_keywords.setter
+    def adjacent_role_keywords(self, value: list[str]) -> None:
+        self.adjacent_role_keywords_json = json.dumps(value)
+
+    @property
+    def negative_role_keywords(self) -> list[str]:
+        return json.loads(self.negative_role_keywords_json or "[]")
+
+    @negative_role_keywords.setter
+    def negative_role_keywords(self, value: list[str]) -> None:
+        self.negative_role_keywords_json = json.dumps(value)
+
+    @property
+    def preferred_locations(self) -> list[str]:
+        return json.loads(self.preferred_locations_json or "[]")
+
+    @preferred_locations.setter
+    def preferred_locations(self, value: list[str]) -> None:
+        self.preferred_locations_json = json.dumps(value)
+
+    @property
+    def excluded_employers(self) -> list[str]:
+        return [e.strip().lower() for e in json.loads(self.excluded_employers_json or "[]")]
+
+    @excluded_employers.setter
+    def excluded_employers(self, value: list[str]) -> None:
+        self.excluded_employers_json = json.dumps(value)
+
+    @property
+    def review_employers(self) -> list[str]:
+        return [e.strip().lower() for e in json.loads(self.review_employers_json or "[]")]
+
+    @review_employers.setter
+    def review_employers(self, value: list[str]) -> None:
+        self.review_employers_json = json.dumps(value)
