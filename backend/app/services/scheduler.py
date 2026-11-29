@@ -133,9 +133,9 @@ def _get_adapter_for_channel(
 ) -> ApplicationAdapter | None:
     dry_run = runtime.automation_dry_run
     if channel == "greenhouse":
-        return GreenhouseAdapter(dry_run=dry_run)
+        return GreenhouseAdapter(dry_run=dry_run, db_session=db)
     if channel == "lever":
-        return LeverAdapter(dry_run=dry_run)
+        return LeverAdapter(dry_run=dry_run, db_session=db)
     if channel == "email":
         return EmailAdapter(settings)
     if channel == "generic":

@@ -5,6 +5,7 @@ import datetime as dt
 import enum
 import json
 import uuid
+from datetime import timezone
 from typing import Any
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
@@ -199,3 +200,101 @@ class SettingsKV(Base):
     key: Mapped[str] = mapped_column(String, primary_key=True)
     value: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
+class SubmissionConfirmation(Base):
+    """Record of a confirmed job application submission.
+
+    Stores lightweight confirmation evidence for audit trail and duplicate prevention.
+    Keyed by employer + requisition ID / normalized URL to prevent re-applications.
+    """
+
+    __tablename__ = "submission_confirmation"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    application_id: Mapped[str] = mapped_column(String, ForeignKey("application.id"))
+    job_posting_id: Mapped[str] = mapped_column(String, ForeignKey("job_posting.id"))
+    employer: Mapped[str] = mapped_column(String, index=True)
+    requisition_id: Mapped[str | None] = mapped_column(String, index=True, nullable=True)
+    normalized_url: Mapped[str] = mapped_column(String, index=True)
+    confirmation_type: Mapped[str] = mapped_column(String)  # message, reference_id, redirect, dom_transition
+    confirmation_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reference_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    redirect_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    screenshot_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    submitted_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    raw_evidence_json: Mapped[str] = mapped_column(Text, default="{}")  # JSON for flexible evidence
+
+    application: Mapped["Application"] = relationship(foreign_keys=[application_id])
+    job_posting: Mapped["JobPosting"] = relationship(foreign_keys=[job_posting_id])
+
+    @property
+    def deduplication_key(self) -> str:
+        """Unique key for duplicate prevention: employer + requisition_id or normalized_url."""
+        if self.requisition_id:
+            return f"{self.employer.lower()}|{self.requisition_id}"
+        return f"{self.employer.lower()}|{self.normalized_url}"
+
+
+class FailureLog(Base):
+    """Persistent failure log for retry logic and failure learning.
+
+    Survives restarts. Distinguishes transient errors from real blockers.
+    Tracks retry counts and cooldowns per (platform, error_type, selector/field).
+    """
+
+    __tablename__ = "failure_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    platform: Mapped[str] = mapped_column(String, index=True)  # greenhouse, lever, generic, linkedin, etc.
+    error_type: Mapped[str] = mapped_column(String, index=True)  # timeout, network, 429, closed, expired_session, mfa, captcha, selector, unknown
+    selector_or_field: Mapped[str | None] = mapped_column(String, nullable=True)
+    error_message: Mapped[str] = mapped_column(Text)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    max_retries: Mapped[int] = mapped_column(Integer, default=3)
+    is_transient: Mapped[bool] = mapped_column(Boolean, default=True)
+    cooldown_until: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    last_attempt_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    resolved_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    @property
+    def is_in_cooldown(self) -> bool:
+        if self.cooldown_until is None:
+            return False
+        now = dt.datetime.utcnow()
+        cooldown = self.cooldown_until
+        # Ensure both are timezone-aware or both naive for comparison
+        if cooldown.tzinfo is not None and now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        elif cooldown.tzinfo is None and now.tzinfo is not None:
+            cooldown = cooldown.replace(tzinfo=timezone.utc)
+        return now < cooldown
+
+
+class AdapterSelectorCache(Base):
+    """Persists working selectors, question aliases, and form mappings across restarts.
+
+    Shared across adapters for common EN/FR/boolean mappings.
+    Platform-specific selectors are namespaced by platform.
+    """
+
+    __tablename__ = "adapter_selector_cache"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    platform: Mapped[str] = mapped_column(String, index=True)  # greenhouse, lever, generic, common
+    selector_key: Mapped[str] = mapped_column(String, index=True)  # email, resume, submit, etc.
+    selector_value: Mapped[str] = mapped_column(Text)  # CSS selector or XPath
+    field_type: Mapped[str] = mapped_column(String, default="input")  # input, textarea, select, file, button
+    confidence: Mapped[float] = mapped_column(Float, default=1.0)
+    success_count: Mapped[int] = mapped_column(Integer, default=0)
+    failure_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    __table_args__ = (
+        # Unique constraint per platform + selector_key
+        # Note: SQLite doesn't enforce this but we respect it in code
+    )
