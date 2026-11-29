@@ -298,7 +298,7 @@ def automation_cycle() -> AutomationRun:
             if job_posting is None:
                 continue
 
-            allowed, reason = safety.can_submit_now(db, runtime, job_posting.company)
+            allowed, reason = safety.can_submit_now(db, runtime, job_posting.company, application.channel)
             if not allowed:
                 if "blacklisted" in reason:
                     application.status = ApplicationStatus.BLOCKED.value
@@ -416,6 +416,8 @@ def automation_cycle() -> AutomationRun:
                 application.status = ApplicationStatus.APPLIED.value
                 application.submitted_at = dt.datetime.utcnow()
                 run.applications_submitted += 1
+                # Increment platform rate limit
+                safety.increment_platform_rate_limit(db, application.channel)
             elif result.status == "blocked":
                 application.status = ApplicationStatus.BLOCKED.value
                 run.applications_blocked += 1

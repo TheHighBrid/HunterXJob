@@ -405,3 +405,81 @@ class TargetingConfig(Base):
     @review_employers.setter
     def review_employers(self, value: list[str]) -> None:
         self.review_employers_json = json.dumps(value)
+
+
+class Credential(Base):
+    """Non-secret credential reference stored in SQLite.
+
+    Actual secrets (passwords, API keys, cookies, MFA tokens) are stored
+    in macOS Keychain. This model stores only metadata and Keychain references.
+    """
+
+    __tablename__ = "credential"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    portal_key: Mapped[str] = mapped_column(String, index=True)  # e.g., "gc_jobs", "workday:td"
+    portal_display_name: Mapped[str] = mapped_column(String)
+    username: Mapped[str] = mapped_column(String)  # Email or username (not secret)
+    keychain_account: Mapped[str] = mapped_column(String)  # Keychain account name
+    keychain_service: Mapped[str] = mapped_column(String)  # Keychain service name (e.g., "HunterXJob")
+    auth_type: Mapped[str] = mapped_column(String, default="password")  # password, api_key, oauth, sso
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    verification_status: Mapped[str] = mapped_column(String, default="unverified")  # unverified, verified, failed, expired
+    mfa_type: Mapped[str | None] = mapped_column(String, nullable=True)  # totp, sms, email, push
+    mfa_secret_ref: Mapped[str | None] = mapped_column(String, nullable=True)  # Keychain ref for TOTP secret
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    @property
+    def keychain_query(self) -> dict:
+        """Return Keychain query dict for retrieving this credential."""
+        return {
+            "service": self.keychain_service,
+            "account": self.keychain_account,
+        }
+
+
+class PlatformPauseState(Base):
+    """Tracks pause/resume state for platforms due to MFA, CAPTCHA, etc.
+
+    When a platform hits a challenge (MFA, CAPTCHA), it's paused.
+    Other platforms continue running. Owner is notified and can resume.
+    """
+
+    __tablename__ = "platform_pause_state"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    platform: Mapped[str] = mapped_column(String, unique=True, index=True)  # greenhouse, lever, workday, etc.
+    is_paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    pause_reason: Mapped[str] = mapped_column(Text, default="")  # mfa, captcha, rate_limit, error
+    paused_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    resume_after: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)  # Auto-resume time
+    failure_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_failure_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    @property
+    def should_auto_resume(self) -> bool:
+        if not self.is_paused or not self.resume_after:
+            return False
+        return dt.datetime.utcnow() >= self.resume_after
+
+
+class PlatformRateLimit(Base):
+    """Per-platform rate limiting configuration and state."""
+
+    __tablename__ = "platform_rate_limit"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    platform: Mapped[str] = mapped_column(String, unique=True, index=True)
+    max_per_hour: Mapped[int] = mapped_column(Integer, default=10)
+    max_per_day: Mapped[int] = mapped_column(Integer, default=50)
+    current_hour_count: Mapped[int] = mapped_column(Integer, default=0)
+    current_day_count: Mapped[int] = mapped_column(Integer, default=0)
+    hour_window_start: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    day_window_start: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
