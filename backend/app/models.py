@@ -126,7 +126,11 @@ class Application(Base):
 
 
 class QAAnswer(Base):
-    """Q&A answer bank: question_pattern -> reusable answer, refined per application."""
+    """Q&A answer bank: question_pattern -> reusable answer, refined per application.
+
+    Extended with v7 fields for tiered resolution, sensitivity, value types,
+    and provenance tracking.
+    """
 
     __tablename__ = "qa_answer"
 
@@ -137,6 +141,24 @@ class QAAnswer(Base):
     usage_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    # --- v7: tiered resolution ---
+    tier: Mapped[str] = mapped_column(String, default="2")  # "1", "2", "3"
+    sensitivity: Mapped[str] = mapped_column(String, default="low")  # low, medium, high, critical
+    value_type: Mapped[str] = mapped_column(String, default="text")  # text, boolean, number, date, enum, multiselect, file
+    disposition: Mapped[str] = mapped_column(String, default="")  # verified_false, unknown, declined, inapplicable
+
+    # --- v7: provenance & lifecycle ---
+    source: Mapped[str] = mapped_column(String, default="user")  # user, policy, resume, imported, generated
+    confidence: Mapped[float] = mapped_column(Float, default=1.0)
+    source_fact_ids: Mapped[str] = mapped_column(Text, default="[]")  # JSON array
+    verification_date: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+    # --- v7: multilingual labels ---
+    en_label: Mapped[str] = mapped_column(String, default="")
+    fr_label: Mapped[str] = mapped_column(String, default="")
 
 
 class AutomationRun(Base):
