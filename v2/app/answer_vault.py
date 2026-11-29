@@ -88,6 +88,30 @@ FAIL_CLOSED_CREDENTIAL_KEYS = frozenset({
     "cpa", "cfa", "p_eng", "bar", "security_clearance", "pmp",
 })
 
+# Tier 1 — Auto-Resolve Immediately (Never Block Submission):
+# Standard application boilerplate that should never halt an application.
+# These are low-risk, standard fields with well-known defaults.
+TIER1_BOILERPLATE_KEYS = frozenset({
+    # Standard application source
+    "hear_about_us", "referral_source", "how_heard", "source", "source_channel",
+    # Standard truthfulness/submission certifications (auto-check when data from verified facts)
+    "terms_consent", "disclaimer_and_consent", "terms_agreement", "declaration_consent", "agreement_consent",
+    # Voluntary EEO / demographic self-ID (select configured default or skip if optional)
+    "gender_identity", "gender", "race_ethnicity", "race", "ethnicity",
+    "veteran_status", "veteran", "disability_status", "disability",
+    "hispanic_ethnicity", "hispanic_latino", "pronouns", "sexual_orientation",
+    "voluntary_self_identification",
+    # Formatting variations
+    "phone", "phone_country", "postal_code", "zip_code", "postal", "postalcode",
+    "time_zone", "timezone",
+    # Social links
+    "linkedin_url", "linkedin", "social_linkedin", "linkedin_profile",
+    "github_url", "github", "social_github", "github_profile",
+    "website_url", "portfolio", "website", "portfolio_url",
+    # Referral / motivation
+    "why_company_motivation", "motivation", "why_company",
+})
+
 
 _KEY_ALIASES = {
     # Work authorization
@@ -385,7 +409,9 @@ class AnswerVault:
                 )
 
         # --- v7: sensitive provenance check ---
-        if is_sensitive or tier in {SENSITIVITY_HIGH, SENSITIVITY_CRITICAL}:
+        # Tier 1 boilerplate keys auto-resolve for trusted sources (USER, POLICY, RESUME, GENERATED)
+        # but still require review for IMPORTED source (untrusted origin)
+        if (is_sensitive or tier in {SENSITIVITY_HIGH, SENSITIVITY_CRITICAL}) and key not in TIER1_BOILERPLATE_KEYS:
             if record.source not in {AnswerSource.USER, AnswerSource.POLICY}:
                 return ResolvedAnswer(
                     key=key,
@@ -401,9 +427,30 @@ class AnswerVault:
                     verification_date=record.verification_date,
                     expires_at=record.expires_at,
                 )
+        elif key in TIER1_BOILERPLATE_KEYS:
+            # Tier 1 keys: allow trusted sources, but IMPORTED still needs review
+            if record.source is AnswerSource.IMPORTED:
+                return ResolvedAnswer(
+                    key=key,
+                    status=ResolutionStatus.REVIEW,
+                    source=record.source,
+                    reason="Tier 1 boilerplate key with IMPORTED source requires verification",
+                    sensitivity_level=tier,
+                    value_type=record.value_type,
+                    source_fact_ids=record.source_fact_ids,
+                    en_label=record.en_label,
+                    fr_label=record.fr_label,
+                    version=record.version,
+                    verification_date=record.verification_date,
+                    expires_at=record.expires_at,
+                )
 
         # --- v7: minimum confidence ---
-        minimum_confidence = 1.0 if (is_sensitive or tier in {SENSITIVITY_HIGH, SENSITIVITY_CRITICAL}) else 0.8
+        # Tier 1 boilerplate keys accept lower confidence (0.5) for auto-resolution
+        if key in TIER1_BOILERPLATE_KEYS:
+            minimum_confidence = 0.5
+        else:
+            minimum_confidence = 1.0 if (is_sensitive or tier in {SENSITIVITY_HIGH, SENSITIVITY_CRITICAL}) else 0.8
         if record.confidence < minimum_confidence:
             return ResolvedAnswer(
                 key=key,
@@ -421,7 +468,8 @@ class AnswerVault:
             )
 
         # --- v7: generated facts cannot satisfy required fields ---
-        if record.source is AnswerSource.GENERATED and request.required:
+        # Tier 1 boilerplate keys allow generated facts for required fields (low-risk boilerplate)
+        if record.source is AnswerSource.GENERATED and request.required and key not in TIER1_BOILERPLATE_KEYS:
             return ResolvedAnswer(
                 key=key,
                 status=ResolutionStatus.REVIEW,

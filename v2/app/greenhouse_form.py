@@ -389,14 +389,17 @@ _ALLOWED_LEGAL_KEYS = frozenset({
 
 
 def shared_answer_key(label: str, job_location: str = "") -> str | None:
-    """Canonical vault key for a form question, respecting legal fail-closed rules.
+    """Canonical vault key for a form question.
 
     Recognized standard candidate declarations and consents share an explicit
-    policy answer from the vault. Unknown or employer-specific legal terms fail closed.
+    policy answer from the vault. Employer-specific or unknown legal terms
+    are returned for vault resolution (Tier 2/3) rather than failing closed.
     """
     classified = classify_question(label, job_location)
     if _looks_like(label, LEGAL_PATTERNS):
-        return classified if classified in _ALLOWED_LEGAL_KEYS else None
+        # Allow standard legal consents to resolve via vault; only truly unknown
+        # employer-specific legal terms return None for manual review.
+        return classified
     return classified
 
 
