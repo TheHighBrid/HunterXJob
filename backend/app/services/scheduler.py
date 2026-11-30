@@ -34,50 +34,20 @@ from app.models import (
 )
 from app.services import safety
 from app.services.runtime_settings import RuntimeSettings, load_runtime_settings
-from app.services.automation.ashby_adapter import AshbyAdapter
-from app.services.automation.breezy_adapter import BreezyAdapter
+from app.services.automation.base import ApplicationAdapter
 from app.services.automation.email_adapter import EmailAdapter
 from app.services.automation.generic_playwright_adapter import GenericPlaywrightAdapter
-from app.services.automation.government_adapters import (
-    GovernmentPortalAdapter,
-    create_bank_of_canada_adapter,
-    create_city_ottawa_adapter,
-    create_cra_adapter,
-    create_gatineau_careers_adapter,
-    create_gc_jobs_adapter,
-    create_ops_careers_adapter,
-    create_quebec_emploi_adapter,
-)
 from app.services.automation.greenhouse_adapter import GreenhouseAdapter
-from app.services.automation.icims_adapter import ICIMSAdapter
 from app.services.automation.lever_adapter import LeverAdapter
-from app.services.automation.recruitee_adapter import RecruiteeAdapter
-from app.services.automation.smartrecruiters_adapter import SmartRecruitersAdapter
-from app.services.automation.workable_adapter import WorkableAdapter
-from app.services.automation.workday_adapter import WorkdayAdapter
 from app.services.content_generation import generate_application_email, generate_cover_letter
 from app.services.email_monitor import check_inbox_for_status_updates
-from app.services.job_sources.ashby import AshbySourceAdapter
-from app.services.job_sources.breezy import BreezySourceAdapter
 from app.services.job_sources.generic_feed import GenericFeedAdapter
 from app.services.job_sources.greenhouse import GreenhouseAdapter as GreenhouseSourceAdapter
-from app.services.job_sources.icims import ICIMSourceAdapter
 from app.services.job_sources.lever import LeverAdapter as LeverSourceAdapter
-from app.services.job_sources.recruitee import RecruiteeSourceAdapter
-from app.services.job_sources.smartrecruiters import SmartRecruitersSourceAdapter
-from app.services.job_sources.workable import WorkableSourceAdapter
-from app.services.job_sources.workday import WorkdaySourceAdapter
 from app.services.llm.factory import get_llm_provider
 from app.services.matching import score_job_fit
 from app.services.qa_bank import QAAnswerBank
 from app.services.resume_render import render_resume_pdf
-from app.services.resume_tailoring import create_tailored_resume_version
-from app.services.targeting import (
-    FitScoreBreakdown,
-    calculate_fit_score,
-    ensure_targeting_config,
-    score_job_posting,
-)
 
 logger = logging.getLogger("hunterxjob.scheduler")
 
@@ -88,36 +58,16 @@ _scheduler: BackgroundScheduler | None = None
 # job_search_cycle
 # --------------------------------------------------------------------------
 def job_search_cycle() -> int:
-    """Pull postings from all configured job sources, score + store new ones.
-
-    Uses config-driven targeting (TargetingConfig) with explainable fit scoring.
-    Only stores postings that meet minimum fit thresholds (skip tier filtered out).
-    """
+    """Pull postings from all configured job sources, score + store new ones."""
     settings = get_settings()
     db = db_module.SessionLocal()
     new_count = 0
-    skipped_count = 0
     try:
         adapters = []
         if settings.greenhouse_board_tokens_list:
             adapters.append(GreenhouseSourceAdapter(settings.greenhouse_board_tokens_list))
         if settings.lever_companies_list:
             adapters.append(LeverSourceAdapter(settings.lever_companies_list))
-        if settings.ashby_orgs_list:
-            adapters.append(AshbySourceAdapter(settings.ashby_orgs_list))
-        if settings.workable_subdomains_list:
-            adapters.append(WorkableSourceAdapter(settings.workable_subdomains_list))
-        if settings.breezy_company_ids_list:
-            adapters.append(BreezySourceAdapter(settings.breezy_company_ids_list))
-        if settings.recruitee_company_ids_list:
-            adapters.append(RecruiteeSourceAdapter(settings.recruitee_company_ids_list))
-        # Tier 2: Enterprise
-        if settings.workday_tenant_sites_list:
-            adapters.append(WorkdaySourceAdapter(settings.workday_tenant_sites_list))
-        if settings.smartrecruiters_company_ids_list:
-            adapters.append(SmartRecruitersSourceAdapter(settings.smartrecruiters_company_ids_list))
-        if settings.icims_company_subdomains_list:
-            adapters.append(ICIMSourceAdapter(settings.icims_company_subdomains_list))
         if settings.generic_feed_urls_list:
             adapters.append(GenericFeedAdapter(settings.generic_feed_urls_list))
 
@@ -127,9 +77,6 @@ def job_search_cycle() -> int:
         resume_text = ""
         if base_resume:
             resume_text = _resume_json_to_text(json.loads(base_resume.resume_json))
-
-        # Ensure targeting config exists and load it
-        targeting_config = ensure_targeting_config(db)
 
         for adapter in adapters:
             try:
@@ -148,35 +95,7 @@ def job_search_cycle() -> int:
                 if exists:
                     continue
 
-                # Calculate fit score using targeting config
-                if resume_text:
-                    fit_breakdown = calculate_fit_score(
-                        resume_text=resume_text,
-                        job_description=dto.description,
-                        job_location=dto.location,
-                        job_remote=dto.remote,
-                        config=targeting_config,
-                    )
-                else:
-                    # No resume - use basic match_score only
-                    fit_breakdown = FitScoreBreakdown(
-                        total=0.0,
-                        tier="skip",
-                        reasons=["No base resume available for fit scoring"],
-                    )
-
-                # Skip postings that don't meet minimum threshold
-                if fit_breakdown.tier == "skip":
-                    skipped_count += 1
-                    logger.debug(
-                        "Skipped posting %s at %s: fit_score=%.1f tier=%s reasons=%s",
-                        dto.title, dto.company, fit_breakdown.total, fit_breakdown.tier, fit_breakdown.reasons
-                    )
-                    continue
-
-                # Also calculate legacy match_score for backward compatibility
                 match_score = score_job_fit(resume_text, dto.description) if resume_text else None
-
                 job = JobPosting(
                     source=dto.source,
                     external_id=dto.external_id,
@@ -187,24 +106,13 @@ def job_search_cycle() -> int:
                     description=dto.description,
                     url=dto.url,
                     match_score=match_score,
-                    fit_score=fit_breakdown.total,
-                    fit_score_tier=fit_breakdown.tier,
-                    fit_score_breakdown_json=json.dumps({
-                        "domain_experience": fit_breakdown.domain_experience,
-                        "responsibilities": fit_breakdown.responsibilities,
-                        "transferable_skills": fit_breakdown.transferable_skills,
-                        "language": fit_breakdown.language,
-                        "location": fit_breakdown.location,
-                        "compensation": fit_breakdown.compensation,
-                        "reasons": fit_breakdown.reasons,
-                    }),
                 )
                 db.add(job)
                 new_count += 1
         db.commit()
     finally:
         db.close()
-    logger.info("job_search_cycle: %d new postings, %d skipped (below threshold)", new_count, skipped_count)
+    logger.info("job_search_cycle: %d new postings", new_count)
     return new_count
 
 
@@ -225,38 +133,9 @@ def _get_adapter_for_channel(
 ) -> ApplicationAdapter | None:
     dry_run = runtime.automation_dry_run
     if channel == "greenhouse":
-        return GreenhouseAdapter(dry_run=dry_run, db_session=db)
+        return GreenhouseAdapter(dry_run=dry_run)
     if channel == "lever":
-        return LeverAdapter(dry_run=dry_run, db_session=db)
-    if channel == "ashby":
-        return AshbyAdapter(dry_run=dry_run, db_session=db)
-    if channel == "workable":
-        return WorkableAdapter(dry_run=dry_run, db_session=db)
-    if channel == "breezy":
-        return BreezyAdapter(dry_run=dry_run, db_session=db)
-    if channel == "recruitee":
-        return RecruiteeAdapter(dry_run=dry_run, db_session=db)
-    if channel == "workday":
-        return WorkdayAdapter(dry_run=dry_run, db_session=db)
-    if channel == "smartrecruiters":
-        return SmartRecruitersAdapter(dry_run=dry_run, db_session=db)
-    if channel == "icims":
-        return ICIMSAdapter(dry_run=dry_run, db_session=db)
-    # Government portals
-    if channel == "gc_jobs":
-        return create_gc_jobs_adapter(dry_run=dry_run, db_session=db)
-    if channel == "cra":
-        return create_cra_adapter(dry_run=dry_run, db_session=db)
-    if channel == "city_ottawa":
-        return create_city_ottawa_adapter(dry_run=dry_run, db_session=db)
-    if channel == "ops_careers":
-        return create_ops_careers_adapter(dry_run=dry_run, db_session=db)
-    if channel == "gatineau_careers":
-        return create_gatineau_careers_adapter(dry_run=dry_run, db_session=db)
-    if channel == "quebec_emploi":
-        return create_quebec_emploi_adapter(dry_run=dry_run, db_session=db)
-    if channel == "bank_of_canada":
-        return create_bank_of_canada_adapter(dry_run=dry_run, db_session=db)
+        return LeverAdapter(dry_run=dry_run)
     if channel == "email":
         return EmailAdapter(settings)
     if channel == "generic":
@@ -298,7 +177,7 @@ def automation_cycle() -> AutomationRun:
             if job_posting is None:
                 continue
 
-            allowed, reason = safety.can_submit_now(db, runtime, job_posting.company, application.channel)
+            allowed, reason = safety.can_submit_now(db, runtime, job_posting.company)
             if not allowed:
                 if "blacklisted" in reason:
                     application.status = ApplicationStatus.BLOCKED.value
@@ -313,31 +192,9 @@ def automation_cycle() -> AutomationRun:
             if application.resume_version_id:
                 resume_version = db.get(ResumeVersion, application.resume_version_id)
             else:
-                # Try to get or create a tailored resume for this job
-                base_resume = db.execute(
+                resume_version = db.execute(
                     select(ResumeVersion).where(ResumeVersion.is_base.is_(True))
                 ).scalars().first()
-
-                if base_resume:
-                    # Check if tailored version already exists
-                    tailored = db.execute(
-                        select(ResumeVersion).where(
-                            ResumeVersion.tailored_for_job_id == job_posting.id,
-                            ResumeVersion.is_base.is_(False),
-                        )
-                    ).scalars().first()
-
-                    if tailored:
-                        resume_version = tailored
-                    else:
-                        # Create new tailored resume
-                        try:
-                            resume_version = create_tailored_resume_version(db, base_resume, job_posting)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning("Failed to create tailored resume for %s: %s", job_posting.id, exc)
-                            resume_version = base_resume  # Fall back to base
-                else:
-                    resume_version = base_resume
 
             if resume_version is None or not resume_version.pdf_path:
                 application.status = ApplicationStatus.NEEDS_REVIEW.value
@@ -416,8 +273,6 @@ def automation_cycle() -> AutomationRun:
                 application.status = ApplicationStatus.APPLIED.value
                 application.submitted_at = dt.datetime.utcnow()
                 run.applications_submitted += 1
-                # Increment platform rate limit
-                safety.increment_platform_rate_limit(db, application.channel)
             elif result.status == "blocked":
                 application.status = ApplicationStatus.BLOCKED.value
                 run.applications_blocked += 1

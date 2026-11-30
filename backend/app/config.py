@@ -41,14 +41,6 @@ class Settings(BaseSettings):
     GREENHOUSE_BOARD_TOKENS: str = ""  # comma-separated
     LEVER_COMPANIES: str = ""  # comma-separated
     GENERIC_FEED_URLS: str = ""  # comma-separated
-    ASHBY_ORGS: str = ""  # comma-separated organization names
-    WORKABLE_SUBDOMAINS: str = ""  # comma-separated subdomains
-    BREEZY_COMPANY_IDS: str = ""  # comma-separated company IDs
-    RECRUITEE_COMPANY_IDS: str = ""  # comma-separated company IDs
-    # Tier 2: Enterprise
-    WORKDAY_TENANT_SITES: str = ""  # semicolon-separated tenant:site pairs (e.g., "td:TD;rbc:RBC")
-    SMARTRECRUITERS_COMPANY_IDS: str = ""  # comma-separated company IDs
-    ICIMS_COMPANY_SUBDOMAINS: str = ""  # comma-separated subdomains
 
     # --- SMTP ---
     SMTP_HOST: str = ""
@@ -109,43 +101,6 @@ class Settings(BaseSettings):
     @property
     def generic_feed_urls_list(self) -> list[str]:
         return [u.strip() for u in self.GENERIC_FEED_URLS.split(",") if u.strip()]
-
-    @property
-    def ashby_orgs_list(self) -> list[str]:
-        return [o.strip() for o in self.ASHBY_ORGS.split(",") if o.strip()]
-
-    @property
-    def workable_subdomains_list(self) -> list[str]:
-        return [s.strip() for s in self.WORKABLE_SUBDOMAINS.split(",") if s.strip()]
-
-    @property
-    def breezy_company_ids_list(self) -> list[str]:
-        return [c.strip() for c in self.BREEZY_COMPANY_IDS.split(",") if c.strip()]
-
-    @property
-    def recruitee_company_ids_list(self) -> list[str]:
-        return [c.strip() for c in self.RECRUITEE_COMPANY_IDS.split(",") if c.strip()]
-
-    @property
-    def workday_tenant_sites_list(self) -> list[tuple[str, str]]:
-        """Parse semicolon-separated tenant:site pairs into list of tuples."""
-        result = []
-        for pair in self.WORKDAY_TENANT_SITES.split(";"):
-            pair = pair.strip()
-            if not pair:
-                continue
-            parts = pair.split(":")
-            if len(parts) == 2:
-                result.append((parts[0].strip(), parts[1].strip()))
-        return result
-
-    @property
-    def smartrecruiters_company_ids_list(self) -> list[str]:
-        return [c.strip() for c in self.SMARTRECRUITERS_COMPANY_IDS.split(",") if c.strip()]
-
-    @property
-    def icims_company_subdomains_list(self) -> list[str]:
-        return [c.strip() for c in self.ICIMS_COMPANY_SUBDOMAINS.split(",") if c.strip()]
 
     def ensure_dirs(self) -> None:
         Path(self.DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)

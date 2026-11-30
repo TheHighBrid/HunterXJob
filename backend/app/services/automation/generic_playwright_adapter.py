@@ -3,22 +3,16 @@
 The adapter receives a page from BrowserRuntime, fills only recognized values,
 and stops at needs_review when a required field is ambiguous. It never launches
 its own browser process.
-
-v7: Uses tiered QAAnswerBank resolution (Tier 1 boilerplate, Tier 2 semantic,
-Tier 3 high-stakes) with provenance-aware confidence thresholds.
 """
 from __future__ import annotations
 
-import logging
 import re
 from dataclasses import dataclass
 
 from app.config import get_settings
 from app.services.automation.base import ApplicationAdapter, AutomationResult
 from app.services.browser_runtime import BrowserRuntime, get_browser_runtime
-from app.services.qa_bank import QAAnswerBank, ResolvedAnswer, ResolutionStatus
-
-logger = logging.getLogger(__name__)
+from app.services.qa_bank import QAAnswerBank
 
 _CONFIRMATION_KEYWORDS = [
     "thank you for applying",
@@ -165,9 +159,8 @@ class GenericPlaywrightAdapter(ApplicationAdapter):
 
         filled_fields: set[str] = set()
         low_confidence_required: list[str] = []
-        tier3_pending: list[str] = []  # Tier 3 fields needing human input
 
-        inputs = page.locator("input:not([type='hidden']), textarea, select").all()
+        inputs = page.locator("input:not([type='hidden']), textarea").all()
         for element in inputs:
             try:
                 input_type = (element.get_attribute("type") or "text").lower()
@@ -179,7 +172,6 @@ class GenericPlaywrightAdapter(ApplicationAdapter):
             label_text = _label_for(page, element)
             match = _classify_label(label_text)
 
-            # Handle file uploads
             if input_type == "file":
                 if match.field_key == "resume" or match.field_key is None:
                     try:
@@ -189,7 +181,6 @@ class GenericPlaywrightAdapter(ApplicationAdapter):
                         pass
                 continue
 
-            # Direct field match with high confidence
             if match.field_key and match.confidence >= _MIN_CONFIDENCE:
                 value = value_by_field.get(match.field_key)
                 if value:
@@ -200,55 +191,15 @@ class GenericPlaywrightAdapter(ApplicationAdapter):
                         pass
                 continue
 
-            # Use tiered QAAnswerBank for unrecognized fields
             if self.qa_bank is not None and label_text:
-                resolved: ResolvedAnswer = self.qa_bank.resolve_question(
-                    question_text=label_text,
-                    required=True,  # We'll check required attribute below
-                )
-
-                if resolved.status == ResolutionStatus.RESOLVED:
+                qa = self.qa_bank.match_question(label_text)
+                if qa is not None:
                     try:
-                        element.fill(resolved.value)
-                        filled_fields.add(resolved.key)
-                        # Log tier info for diagnostics
-                        logger.debug(
-                            f"Auto-filled {resolved.key} (tier={resolved.tier}, "
-                            f"sensitivity={resolved.sensitivity}, source={resolved.source})"
-                        )
+                        element.fill(qa.answer_text)
                     except Exception:
                         pass
                     continue
 
-                elif resolved.status == ResolutionStatus.REVIEW:
-                    # Check if field is actually required
-                    try:
-                        is_required = element.get_attribute("required") is not None
-                    except Exception:
-                        is_required = False
-
-                    if is_required:
-                        if resolved.tier == "3":
-                            tier3_pending.append(f"{label_text} (tier 3: {resolved.reason})")
-                        else:
-                            low_confidence_required.append(f"{label_text} (tier {resolved.tier}: {resolved.reason})")
-                    continue
-
-                elif resolved.status == ResolutionStatus.MISSING:
-                    # Check if field is actually required
-                    try:
-                        is_required = element.get_attribute("required") is not None
-                    except Exception:
-                        is_required = False
-
-                    if is_required:
-                        if resolved.tier == "3":
-                            tier3_pending.append(f"{label_text} (tier 3: no answer stored)")
-                        else:
-                            low_confidence_required.append(f"{label_text} (no answer stored)")
-                    continue
-
-            # Fallback: check required attribute for unhandled fields
             try:
                 is_required = element.get_attribute("required") is not None
             except Exception:
@@ -257,12 +208,6 @@ class GenericPlaywrightAdapter(ApplicationAdapter):
                 low_confidence_required.append(label_text or "(unlabeled field)")
 
         missing_critical = [field for field in _CRITICAL_FIELDS if field not in filled_fields]
-
-        # Tier 3 fields block only that specific application, not others
-        if tier3_pending:
-            detail = f"high-stakes fields require human input: {', '.join(tier3_pending)}"
-            return AutomationResult("needs_review", detail)
-
         if missing_critical or low_confidence_required:
             detail_parts = []
             if missing_critical:
