@@ -965,6 +965,9 @@ async def fill_application_form(
     captcha_solver: Any | None = None,
     post_submit_screenshot_path: Path | None = None,
     browser: Any | None = None,
+    portal_key: str | None = None,
+    portal_account: str | None = None,
+    portal_sessions_dir: Path | None = None,
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
     from collections.abc import Collection
@@ -1000,10 +1003,21 @@ async def fill_application_form(
         if owns_browser:
             playwright = await stack.enter_async_context(async_playwright())
             browser = await launch_playwright_browser(playwright, headless=headless)
-        context = await browser.new_context(
-            locale="en-CA",
-            viewport={"width": 1280, "height": 900},
-        )
+        context_kwargs: dict[str, Any] = {
+            "locale": "en-CA",
+            "viewport": {"width": 1280, "height": 900},
+        }
+        session_base = portal_sessions_dir or Path("data/portal_sessions")
+        if portal_key and portal_account:
+            try:
+                from app.credential_store import storage_state_path
+
+                saved_state = storage_state_path(session_base, portal_key, portal_account)
+                if saved_state.is_file():
+                    context_kwargs["storage_state"] = str(saved_state)
+            except Exception as exc:
+                logger.warning("Could not load portal session state for %s: %s", portal_key, exc)
+        context = await browser.new_context(**context_kwargs)
         await context.add_init_script(
             """
             Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
@@ -1052,6 +1066,47 @@ async def fill_application_form(
                         pass
             except Exception as e:
                 logger.warning("Navigation warning for %s: %s", url, e)
+
+            # Authenticate into enrolled career portal if a sign-in form is presented
+            if portal_key and portal_account:
+                try:
+                    pw_input = page.locator('input[type="password"]:visible')
+                    if await pw_input.count() > 0:
+                        from app.credential_store import get_default_store, write_restricted_storage_state
+
+                        secret_pw = get_default_store().retrieve_password(
+                            portal_key,
+                            portal_account,
+                            sign_in_origin=page.url,
+                        )
+                        if secret_pw:
+                            user_loc = page.locator(
+                                'input[type="email"]:visible, input[name*="user" i]:visible, '
+                                'input[name*="email" i]:visible, input[data-automation-id="email"]:visible'
+                            )
+                            if await user_loc.count() > 0:
+                                await user_loc.first.fill(portal_account)
+                            await pw_input.first.fill(secret_pw)
+                            sign_in_btn = page.locator(
+                                'button[type="submit"]:visible, button[data-automation-id="signInSubmitButton"]:visible, '
+                                'button:has-text("Sign In"):visible, button:has-text("Log In"):visible, '
+                                'button:has-text("Connexion"):visible'
+                            )
+                            if await sign_in_btn.count() > 0:
+                                await sign_in_btn.first.click()
+                                try:
+                                    await page.wait_for_load_state("networkidle", timeout=6000)
+                                except Exception:
+                                    await asyncio.sleep(2.0)
+                            state_payload = await context.storage_state()
+                            write_restricted_storage_state(
+                                session_base,
+                                portal_key,
+                                portal_account,
+                                json.dumps(state_payload),
+                            )
+                except Exception as exc:
+                    logger.warning("Portal sign-in skipped for %s: %s", portal_key, exc)
 
             # Fetch latest promoted champion harness in real time for dynamic selector overrides
             champion_harness = get_current_champion_harness("hunterxjob")

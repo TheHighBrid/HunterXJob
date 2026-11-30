@@ -423,6 +423,21 @@ class AutonomousRunner:
             post_sc_path = job_dir / "post_submit.png"
 
             shared_browser = await self._acquire_shared_browser()
+            portal_key: str | None = None
+            portal_account: str | None = None
+            try:
+                from app.credentials_api import find_enrolled_credential
+                from app.portal_mappings import match_portal_for_url
+
+                matched_portal = match_portal_for_url(real_form.url, job.company or "")
+                candidate_portal = matched_portal.portal_key if matched_portal else real_form.platform
+                enrolled = find_enrolled_credential(candidate_portal)
+                if enrolled:
+                    portal_key = str(enrolled.get("portal") or "") or None
+                    portal_account = str(enrolled.get("account") or "") or None
+            except Exception as exc:
+                logger.debug("Portal credential lookup skipped: %s", exc)
+
             fill_kwargs: dict[str, Any] = {
                 "url": real_form.url,
                 "answers": answers,
@@ -437,8 +452,12 @@ class AutonomousRunner:
                 "live_submit_fn": execute_live_submission if can_submit_live else None,
                 "captcha_solver": self.captcha_solver if can_submit_live else None,
             }
-            if shared_browser is not None and "browser" in inspect.signature(fill_application_form).parameters:
+            filler_params = inspect.signature(fill_application_form).parameters
+            if shared_browser is not None and "browser" in filler_params:
                 fill_kwargs["browser"] = shared_browser
+            if portal_key and portal_account and "portal_key" in filler_params:
+                fill_kwargs["portal_key"] = portal_key
+                fill_kwargs["portal_account"] = portal_account
             fill_res = await fill_application_form(**fill_kwargs)
 
             # Record telemetry for field fills

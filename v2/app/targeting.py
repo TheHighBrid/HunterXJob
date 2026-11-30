@@ -16,6 +16,7 @@ exceptional and review-only. CAD 60,000+ target.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -210,6 +211,7 @@ def classify_role(
     salary_currency: str = "CAD",
     explicit_remote_allowed: bool = False,
     candidate_location: str = "Ottawa, Ontario, Canada",
+    salary_floor_cad: int | None = None,
 ) -> TargetingDecision:
     """Classify a job posting by priority and targeting rules.
 
@@ -313,11 +315,18 @@ def classify_role(
             if parsed_currency:
                 salary_currency = parsed_currency
 
-    if salary_max is not None and salary_max < _SALARY_FLOOR_CAD and salary_currency == "CAD":
+    effective_floor = salary_floor_cad
+    if effective_floor is None:
+        try:
+            effective_floor = int(os.environ.get("MIN_SALARY_CAD", _SALARY_FLOOR_CAD))
+        except ValueError:
+            effective_floor = _SALARY_FLOOR_CAD
+
+    if salary_max is not None and salary_max < effective_floor and salary_currency == "CAD":
         vetoes.append("compensation_below_floor")
         return TargetingDecision(
             priority=Priority.REVIEW_ONLY,
-            reason=f"posted maximum {salary_max} {salary_currency} is below CAD 60,000 floor",
+            reason=f"posted maximum {salary_max} {salary_currency} is below CAD {effective_floor:,} floor",
             vetoes=vetoes,
             flags=["compensation_below_floor"],
             match_score=match_score,
@@ -325,7 +334,7 @@ def classify_role(
 
     if salary_min is None and salary_max is None:
         flags.append("compensation_unknown")
-    elif salary_min is not None and salary_min < _SALARY_FLOOR_CAD and salary_currency == "CAD":
+    elif salary_min is not None and salary_min < effective_floor and salary_currency == "CAD":
         flags.append("compensation_below_floor_min")
 
     return TargetingDecision(

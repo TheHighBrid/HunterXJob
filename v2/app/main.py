@@ -21,6 +21,7 @@ from app.adapter_runtime import ADAPTER_CATALOG
 from app.ai import LocalAI
 from app.api_schemas import HealthOut
 from app.autofill_api import router as autofill_router
+from app.credentials_api import router as credentials_router
 from app.config import Settings, get_settings
 from app.dashboard_template import get_dashboard_html
 from app.db import SessionLocal, get_db, init_db
@@ -831,3 +832,4 @@ app.include_router(api)
 app.include_router(remote_router)
 app.include_router(materials_router)
 app.include_router(autofill_router)
+app.include_router(credentials_router)
