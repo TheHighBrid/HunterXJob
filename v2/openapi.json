@@ -402,6 +402,51 @@
         "title": "ClearUncertainHoldIn",
         "type": "object"
       },
+      "CredentialEnrollIn": {
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "password": {
+            "title": "Password",
+            "type": "string"
+          },
+          "portal": {
+            "title": "Portal",
+            "type": "string"
+          },
+          "sign_in_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sign In Origin"
+          }
+        },
+        "required": [
+          "portal",
+          "account",
+          "password"
+        ],
+        "title": "CredentialEnrollIn",
+        "type": "object"
+      },
       "CycleOut": {
         "properties": {
           "error": {
@@ -5072,6 +5117,156 @@
           }
         },
         "summary": "Get Certification Dossier"
+      }
+    },
+    "/api/credentials": {
+      "get": {
+        "description": "List enrolled credential references (metadata only; never returns passwords).",
+        "operationId": "list_enrolled_credentials_api_credentials_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Enrolled Credentials Api Credentials Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Enrolled Credentials",
+        "tags": [
+          "credentials"
+        ]
+      },
+      "post": {
+        "description": "Enroll or update a portal account in macOS Keychain.",
+        "operationId": "enroll_credential_api_credentials_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialEnrollIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Enroll Credential Api Credentials Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enroll Credential",
+        "tags": [
+          "credentials"
+        ]
+      }
+    },
+    "/api/credentials/portals": {
+      "get": {
+        "description": "List supported Canadian bank, fintech, and government portals with enrollment status.",
+        "operationId": "list_supported_portals_api_credentials_portals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Supported Portals Api Credentials Portals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Supported Portals",
+        "tags": [
+          "credentials"
+        ]
+      }
+    },
+    "/api/credentials/{portal}/{account}": {
+      "delete": {
+        "description": "Delete a portal credential from macOS Keychain and clear its browser session.",
+        "operationId": "delete_enrolled_credential_api_credentials__portal___account__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "portal",
+            "required": true,
+            "schema": {
+              "title": "Portal",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "title": "Account",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Enrolled Credential Api Credentials  Portal   Account  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Enrolled Credential",
+        "tags": [
+          "credentials"
+        ]
       }
     },
     "/api/diagnostics/export": {

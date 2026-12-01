@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from app.credential_store import (
     clear_session_state,
     get_default_store,
+    redact_secrets,
     storage_state_path,
 )
 from app.portal_mappings import ALL_PORTAL_MAPPINGS, get_portal_mapping
@@ -161,7 +162,10 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
             expires_at=payload.expires_at,
         )
     except Exception as exc:
-        raise HTTPException(400, f"failed to store credential: {exc}") from exc
+        raise HTTPException(
+            400,
+            f"failed to store credential: {redact_secrets(str(exc), (payload.password,))}",
+        ) from exc
 
     index = load_credential_index()
     record_key = f"{portal}:{account}"
@@ -184,7 +188,10 @@ def delete_enrolled_credential(portal: str, account: str) -> dict[str, Any]:
     norm_portal = portal.strip().lower()
     norm_account = account.strip()
     store = get_default_store()
-    keychain_deleted = store.delete_credential(norm_portal, norm_account)
+    try:
+        keychain_deleted = store.delete_credential(norm_portal, norm_account)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     session_cleared = False
     try:
         session_cleared = clear_session_state(_sessions_dir(), norm_portal, norm_account)

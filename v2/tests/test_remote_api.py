@@ -1,7 +1,9 @@
 """Phone remote-control API: auth, behaviour and safety invariants."""
 
+import itertools
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.routing import APIRoute
@@ -11,9 +13,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app import main, real_forms
+from app import credentials_api, main, real_forms
 from app.backup import BACKUP_PREFIX, BACKUP_SUFFIX
 from app.config import Settings, get_settings
+from app.credential_store import CredentialStore
 from app.cycle import CycleRunner
 from app.db import Base
 from app.flags import ensure_flags, is_enabled, set_flag
@@ -64,6 +67,15 @@ def env(monkeypatch, tmp_path):
             yield session
 
     monkeypatch.setattr(main.LocalAI, "health", lambda self: {"ok": False, "error": "offline in tests"})
+    monkeypatch.setenv("HUNTERX_CREDENTIALS_INDEX", str(tmp_path / "credentials_index.json"))
+    monkeypatch.setenv("HUNTERX_PORTAL_SESSIONS_DIR", str(tmp_path / "portal_sessions"))
+    fake_store = CredentialStore()
+    monkeypatch.setattr(
+        fake_store,
+        "_security",
+        lambda *args: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(credentials_api, "get_default_store", lambda: fake_store)
     main.app.dependency_overrides[get_settings] = lambda: settings
     main.app.dependency_overrides[main.get_db] = _get_db
     main.app.dependency_overrides[get_runner] = lambda: runner
@@ -433,6 +445,8 @@ MUTATING_ROUTES = {
     ("POST", "/api/autofill/evaluate"),
     ("POST", "/api/autofill/log-application"),
     ("POST", "/api/telemetry/trace"),
+    ("POST", "/api/credentials"),
+    ("DELETE", "/api/credentials/{portal}/{account}"),
 }
 
 HOSTILE_BODIES = [
@@ -478,13 +492,22 @@ def test_no_route_can_unlock_live_submission_or_record_a_submission(env, monkeyp
             "material_id": list(db.execute(select(ApplicationMaterial.id)).scalars()),
             "fact_id": list(db.execute(select(ProfileFact.id)).scalars())[:3],
             "answer_id": ["dummy_answer_id"],
+            "portal": ["dummy_portal"],
+            "account": ["dummy_account"],
         }
     client = TestClient(main.app, client=("203.0.113.9", 50000), raise_server_exceptions=False)
     for method, path in sorted(MUTATING_ROUTES):
-        params = [name for name in ids if "{" + name + "}" in path] or [None]
-        values = ids[params[0]] if params[0] else [None]
-        for value in values:
-            url = path.replace("{" + params[0] + "}", value) if params[0] else path
+        params = [name for name in ids if "{" + name + "}" in path]
+        if not params:
+            urls = [path]
+        else:
+            urls = []
+            for combo in itertools.product(*(ids[p] for p in params)):
+                url = path
+                for p, val in zip(params, combo, strict=True):
+                    url = url.replace("{" + p + "}", val)
+                urls.append(url)
+        for url in urls:
             for body in HOSTILE_BODIES:
                 response = client.request(method, url, headers=AUTH, json=body)
                 assert response.status_code < 500, (method, url, body, response.text)
@@ -632,4 +655,35 @@ def test_clear_uncertain_hold_unblocks_jobs_with_no_open_tasks(env):
     assert res2.json()["application"]["stage"] == "withdrawn"
     with env["Session"]() as db:
         assert db.get(Application, a1_id).stage == "ready_to_apply"
+
+
+def test_credentials_api_enforces_auth_and_never_exposes_passwords(env):
+    client = env["client"]
+    assert client.get("/api/credentials").status_code == 401
+    assert client.get("/api/credentials/portals").status_code == 401
+
+    portals = client.get("/api/credentials/portals", headers=AUTH)
+    assert portals.status_code == 200
+    assert any(p["portal_key"] == "rbc" for p in portals.json())
+
+    secret_pw = "SuperSecretBankPass!42"  # noqa: S105  # nosec B105
+    enrolled = client.post(
+        "/api/credentials",
+        headers=AUTH,
+        json={"portal": "rbc", "account": "candidate@example.com", "password": secret_pw},
+    )
+    assert enrolled.status_code == 200, enrolled.text
+    assert secret_pw not in enrolled.text
+    assert enrolled.json()["portal"] == "rbc"
+
+    listed = client.get("/api/credentials", headers=AUTH)
+    assert listed.status_code == 200
+    assert secret_pw not in listed.text
+    assert len(listed.json()) == 1
+
+    deleted = client.delete("/api/credentials/rbc/candidate@example.com", headers=AUTH)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert client.get("/api/credentials", headers=AUTH).json() == []
+
 

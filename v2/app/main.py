@@ -787,7 +787,7 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
     try:
         from app.certification_system import build_certification_dossier
         db_path = getattr(current, "database_file", None) or getattr(current, "database_path", None) or "./data/hunterxjob-v2.db"
-        dossier = build_certification_dossier(db_path=db_path)
+        dossier = build_certification_dossier(db_path=db_path, output_path=None)
         dossier_summary = {
             "status": dossier.get("overall_certification_status"),
             "total_verified_submissions": dossier.get("evidence_ledger", {}).get("total_verified_submissions", 0),

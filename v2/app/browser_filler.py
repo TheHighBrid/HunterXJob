@@ -1128,16 +1128,27 @@ async def fill_application_form(
 
             # 2. Attach files (e.g. resume, cover_letter)
             if target_files and verified_nav_url.startswith(("http://", "https://")):
-                from app.adapter_runtime import detect_platform
-                from app.redirect_validator import allowed_origins_for_tenant, validate_upload_origin
+                from urllib.parse import urlsplit
 
+                from app.adapter_runtime import detect_platform
+                from app.redirect_validator import (
+                    _is_loopback_host,
+                    allowed_origins_for_tenant,
+                    validate_upload_origin,
+                )
+
+                nav_parts = urlsplit(verified_nav_url)
+                is_loopback_target = (
+                    nav_parts.scheme.lower() == "http"
+                    and _is_loopback_host((nav_parts.hostname or "").lower().rstrip("."))
+                )
                 detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
-                tenant_allow = allowed_origins_for_tenant(detected_tenant, allow_loopback_http=True)
+                tenant_allow = () if is_loopback_target else allowed_origins_for_tenant(detected_tenant)
                 validate_upload_origin(
                     page.url,
                     allowed_origins=tenant_allow or None,
                     expected_origin=verified_nav_url if not tenant_allow else None,
-                    allow_loopback_http=True,
+                    allow_loopback_http=is_loopback_target,
                 )
 
             for file_key, file_val in target_files.items():

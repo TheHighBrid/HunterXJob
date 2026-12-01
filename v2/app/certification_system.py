@@ -255,7 +255,7 @@ def evaluate_milestones(
 
 def build_certification_dossier(
     db_path: Path | str = DEFAULT_DB_PATH,
-    output_path: Path | str = DEFAULT_DOSSIER_PATH,
+    output_path: Path | str | None = DEFAULT_DOSSIER_PATH,
     candidate_name: str = "Mohamed Alem",
 ) -> dict[str, Any]:
     """Generate the official, cryptographically verifiable HunterXJob Certification Dossier."""
@@ -324,10 +324,11 @@ def build_certification_dossier(
         },
     }
 
-    # Write out to output_path
-    target = Path(output_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(dossier, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    logger.info("Wrote certification dossier to %s", target)
+    # Write out to output_path when requested
+    if output_path is not None:
+        target = Path(output_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(dossier, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        logger.info("Wrote certification dossier to %s", target)
 
     return dossier
