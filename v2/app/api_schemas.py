@@ -65,6 +65,10 @@ class SourcesOut(Out):
     greenhouse_boards: int
     lever_companies: int
     ashby_orgs: int
+    workable_companies: int = 0
+    breezy_companies: int = 0
+    recruitee_companies: int = 0
+    smartrecruiters_companies: int = 0
     generic_feeds: int
 
 
@@ -93,6 +97,10 @@ class SettingsOut(Out):
     greenhouse_board_tokens: Annotated[list[str], Field(description="Public Greenhouse board slugs")]
     lever_companies: list[str]
     ashby_orgs: list[str]
+    workable_companies: list[str] = Field(default_factory=list)
+    breezy_companies: list[str] = Field(default_factory=list)
+    recruitee_companies: list[str] = Field(default_factory=list)
+    smartrecruiters_companies: list[str] = Field(default_factory=list)
     sources: SourcesOut
     llm_provider: str
     llm_fast_model: str

@@ -216,7 +216,7 @@ export interface paths {
         put?: never;
         /**
          * Evaluate Form Fields
-         * @description Evaluate DOM fields extracted by the extension against verified profile & answer vault.
+         * @description Evaluate DOM fields extracted by the extension against verified profile, vault, and Truth Guard.
          */
         post: operations["evaluate_form_fields_api_autofill_evaluate_post"];
         delete?: never;
@@ -2772,6 +2772,8 @@ export interface components {
             backup_retention: number;
             /** Blacklisted Companies */
             blacklisted_companies: string[];
+            /** Breezy Companies */
+            breezy_companies: string[];
             /** Continuous Run Enabled */
             continuous_run_enabled: boolean;
             /** Cycle Interval Minutes */
@@ -2820,6 +2822,10 @@ export interface components {
             quiet_hours_end: string;
             /** Quiet Hours Start */
             quiet_hours_start: string;
+            /** Recruitee Companies */
+            recruitee_companies: string[];
+            /** Smartrecruiters Companies */
+            smartrecruiters_companies: string[];
             sources: components["schemas"]["SourcesOut"];
             /** Target Keywords */
             target_keywords: string[];
@@ -2827,6 +2833,8 @@ export interface components {
             target_locations: string[];
             /** Timezone */
             timezone: string;
+            /** Workable Companies */
+            workable_companies: string[];
         };
         /**
          * SettingsPatch
@@ -2839,6 +2847,8 @@ export interface components {
             automation_enabled?: boolean | null;
             /** Blacklisted Companies */
             blacklisted_companies?: string[] | null;
+            /** Breezy Companies */
+            breezy_companies?: string[] | null;
             /** Cycle Interval Minutes */
             cycle_interval_minutes?: number | null;
             /** Cycle Max Dry Runs */
@@ -2867,21 +2877,47 @@ export interface components {
             quiet_hours_end?: string | null;
             /** Quiet Hours Start */
             quiet_hours_start?: string | null;
+            /** Recruitee Companies */
+            recruitee_companies?: string[] | null;
+            /** Smartrecruiters Companies */
+            smartrecruiters_companies?: string[] | null;
             /** Target Keywords */
             target_keywords?: string[] | null;
             /** Target Locations */
             target_locations?: string[] | null;
+            /** Workable Companies */
+            workable_companies?: string[] | null;
         };
         /** SourcesOut */
         SourcesOut: {
             /** Ashby Orgs */
             ashby_orgs: number;
+            /**
+             * Breezy Companies
+             * @default 0
+             */
+            breezy_companies: number;
             /** Generic Feeds */
             generic_feeds: number;
             /** Greenhouse Boards */
             greenhouse_boards: number;
             /** Lever Companies */
             lever_companies: number;
+            /**
+             * Recruitee Companies
+             * @default 0
+             */
+            recruitee_companies: number;
+            /**
+             * Smartrecruiters Companies
+             * @default 0
+             */
+            smartrecruiters_companies: number;
+            /**
+             * Workable Companies
+             * @default 0
+             */
+            workable_companies: number;
         };
         /** SubmissionSummaryOut */
         SubmissionSummaryOut: {

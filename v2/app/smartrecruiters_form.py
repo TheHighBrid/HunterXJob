@@ -11,7 +11,7 @@ employer-specific custom screening questions and privacy consent checkboxes.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlparse
@@ -22,10 +22,6 @@ from app.form_engine import LEGAL_PATTERNS, ControlType, FormControl
 from app.greenhouse_form import (
     FormFetchError,
     RealForm,
-    demographic_key,
-    is_sensitive_field,
-    looks_like,
-    shared_answer_key,
 )
 
 SMARTRECRUITERS_HOSTS = ("jobs.smartrecruiters.com", "careers.smartrecruiters.com", "www.smartrecruiters.com")
@@ -51,6 +47,10 @@ class SmartRecruitersJobRef:
     @property
     def apply_url(self) -> str:
         return f"https://jobs.smartrecruiters.com/{self.company}/{self.posting_id}/apply"
+
+    @property
+    def api_url(self) -> str:
+        return f"https://api.smartrecruiters.com/v1/companies/{self.company}/postings/{self.posting_id}"
 
     @property
     def vault_scopes(self) -> list[str]:
@@ -115,7 +115,7 @@ class _SmartRecruitersHTMLParser(HTMLParser):
             input_type = ad.get("type", "text" if tag == "input" else "textarea").lower()
             required = "required" in ad or ad.get("aria-required") == "true"
             label = ad.get("placeholder") or ad.get("aria-label") or self._current_label or name
-            
+
             ctrl_type = ControlType.TEXT
             if input_type == "email":
                 ctrl_type = ControlType.EMAIL
@@ -188,15 +188,15 @@ def _map_key(name: str, label: str, ctype: ControlType) -> str:
     hay = f"{name} {label}".lower()
     if ctype == ControlType.FILE or "resume" in hay or "cv" in hay:
         return "resume"
-    if "first" in hay and "name" in hay or name == "firstName":
+    if ("first" in hay and "name" in hay) or name == "firstName":
         return "first_name"
-    if "last" in hay and "name" in hay or name == "lastName":
+    if ("last" in hay and "name" in hay) or name == "lastName":
         return "last_name"
     if "email" in hay:
         return "email"
     if "phone" in hay or "mobile" in hay or name == "phoneNumber":
         return "phone"
-    if "cover" in hay and "letter" in hay or "additionalinformation" in hay or "message" in hay:
+    if ("cover" in hay and "letter" in hay) or "additionalinformation" in hay or "message" in hay:
         return "cover_letter"
     if "linkedin" in hay:
         return "linkedin"
@@ -224,10 +224,62 @@ def default_smartrecruiters_controls() -> list[FormControl]:
     ]
 
 
+def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruitersJobRef) -> RealForm:
+    """Transform SmartRecruiters public postings JSON payload into a RealForm."""
+    title = str(payload.get("name") or payload.get("title") or f"{ref.company} - {ref.posting_id}").strip()
+    controls = list(default_smartrecruiters_controls())
+    existing_keys = {c.key for c in controls}
+
+    for idx, q in enumerate(payload.get("questions") or payload.get("screeningQuestions") or []):
+        if not isinstance(q, dict):
+            continue
+        q_label = str(q.get("label") or q.get("title") or q.get("question") or f"Question {idx + 1}").strip()
+        q_type = str(q.get("type") or "text").lower()
+        q_required = bool(q.get("required") or False)
+        options = [str(o.get("label") or o.get("value") or o) if isinstance(o, dict) else str(o) for o in (q.get("options") or [])]
+
+        ctype = ControlType.TEXT
+        if q_type in ("textarea", "long_text", "paragraph"):
+            ctype = ControlType.TEXTAREA
+        elif q_type in ("select", "dropdown"):
+            ctype = ControlType.SELECT
+        elif q_type in ("radio", "single_choice"):
+            ctype = ControlType.RADIO
+        elif q_type in ("checkbox", "boolean"):
+            ctype = ControlType.CHECKBOX
+
+        key = _map_key(str(q.get("id") or q_label), q_label, ctype)
+        if key not in existing_keys:
+            existing_keys.add(key)
+            is_legal = any(pat in q_label.lower() for pat in LEGAL_PATTERNS)
+            controls.append(
+                FormControl(
+                    key=key,
+                    label=q_label,
+                    control_type=ctype,
+                    required=q_required,
+                    name=str(q.get("id") or key),
+                    options=options,
+                    legal=is_legal,
+                    section="legal" if is_legal else "questions",
+                )
+            )
+
+    return RealForm(
+        platform="smartrecruiters",
+        source="smartrecruiters",
+        url=ref.apply_url,
+        title=title,
+        controls=controls,
+        vault_scopes=ref.vault_scopes,
+        metadata={"company": ref.company, "posting_id": ref.posting_id, "api_source": "smartrecruiters_v1"},
+    )
+
+
 def parse_smartrecruiters_form(html: str, ref: SmartRecruitersJobRef, title: str = "") -> RealForm:
     parser = _SmartRecruitersHTMLParser()
     parser.feed(html)
-    controls = parser.controls if parser.controls else default_smartrecruiters_controls()
+    controls = parser.controls or default_smartrecruiters_controls()
     return RealForm(
         platform="smartrecruiters",
         source="smartrecruiters",
@@ -245,14 +297,31 @@ def fetch_smartrecruiters_form(
     client: httpx.Client | None = None,
     timeout: float = 20.0,
 ) -> RealForm:
-    """Fetch and parse SmartRecruiters application form."""
+    """Fetch and parse SmartRecruiters application form (with public API fallback on 403)."""
+    owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=True)
     try:
         resp = http.get(ref.apply_url)
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"posting not found: HTTP {resp.status_code}")
+        if resp.status_code == 403:
+            api_resp = http.get(ref.api_url, headers={"Accept": "application/json"})
+            if api_resp.status_code == 200:
+                return parse_smartrecruiters_api_payload(api_resp.json(), ref)
+            if api_resp.status_code in (404, 410):
+                raise FormFetchError("form_unavailable", f"posting not found: HTTP {api_resp.status_code}")
+            raise FormFetchError("blocked_by_bot_check", f"HTTP {resp.status_code} from SmartRecruiters")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from SmartRecruiters")
+        content_type = (resp.headers.get("content-type") or "").lower()
+        if "application/json" in content_type or resp.text.lstrip().startswith("{"):
+            try:
+                return parse_smartrecruiters_api_payload(resp.json(), ref)
+            except ValueError:
+                pass
         return parse_smartrecruiters_form(resp.text, ref)
     except httpx.TransportError as exc:
         raise FormFetchError("form_fetch_failed", f"network error: {exc}") from exc
+    finally:
+        if owns_client:
+            http.close()

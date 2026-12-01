@@ -5,23 +5,28 @@ field evaluation to the portable browser extension and in-page autofill tool.
 """
 from __future__ import annotations
 
+import json
 import logging
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.adapter_runtime import detect_platform
 from app.answer_vault import FieldRequest, ResolutionStatus
 from app.db import get_db
+from app.dedup import canonical_id, fingerprint, link_if_duplicate
 from app.form_engine import _normalize_option, _score_best_option
 from app.greenhouse_form import shared_answer_key
 from app.models import AnswerPolicy, Application, Job, PipelineStage
+from app.portal_mappings import match_portal_for_url
 from app.profile import verified_profile
 from app.question_catalog import classify_question as catalog_classify
 from app.security import require_api_key
+from app.truth_guard import audit_form_answers, enforce_answer_truthfulness
 from app.vault_store import load_vault
 
 logger = logging.getLogger(__name__)
@@ -104,85 +109,140 @@ def get_autofill_bundle(db: DbSession) -> dict[str, Any]:
     }
 
 
+def _match_option(val: Any, options: list[str]) -> tuple[str | None, float]:
+    """Match a resolved value against available multiple-choice options."""
+    if val is None or not options:
+        return None, 1.0
+    exact = next((o for o in options if _normalize_option(o) == _normalize_option(str(val))), None)
+    if exact is not None:
+        return exact, 1.0
+    best = _score_best_option(str(val), options)
+    if best is not None:
+        return best, 0.95
+    return None, 0.0
+
+
 @router.post("/evaluate", response_model=EvaluateFormOut)
 def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateFormOut:
-    """Evaluate DOM fields extracted by the extension against verified profile & answer vault."""
+    """Evaluate DOM fields extracted by the extension against verified profile, vault, and Truth Guard."""
     vp = verified_profile(db)
-    vault = load_vault(db)
+    portal = match_portal_for_url(payload.url) if payload.url else None
+    effective_platform = payload.platform
+    if (not effective_platform or effective_platform == "generic") and payload.url:
+        effective_platform = portal.ats_platform if portal is not None else detect_platform(payload.url)
+
+    scopes: list[str] = []
+    if effective_platform and effective_platform != "generic":
+        scopes.append(effective_platform)
+    if portal is not None:
+        scopes.append(f"{portal.ats_platform}:{portal.portal_key}")
+        scopes.append(f"portal:{portal.portal_key}")
+
+    vault = load_vault(db, scopes) if scopes else load_vault(db)
     contact = vp.contact or {}
 
     answers: list[EvaluatedFieldOut] = []
-    matched_count = 0
+    answer_map: dict[str, Any] = {}
+    label_map: dict[str, str] = {}
+    field_specs: list[tuple[FieldDescriptorIn, str, str]] = []
 
-    for f in payload.fields:
+    for idx, f in enumerate(payload.fields):
         label = (f.label or f.name or f.id or "").strip()
-        canonical_key = shared_answer_key(label)
-        if not canonical_key:
-            cat = catalog_classify(label)
+        probe = " ".join(part for part in (f.label, f.name, f.id) if part).strip()
+        canonical_key = shared_answer_key(label) or shared_answer_key(probe)
+        if not canonical_key and probe:
+            cat = catalog_classify(label) or catalog_classify(probe)
             if cat:
                 canonical_key = cat.get("canonical_key")
 
-        # 1. Contact field check
-        low = label.lower()
-        val = None
+        low = probe.lower()
+        val: Any = None
         source = "unmatched"
         conf = 0.0
-        opt = None
 
-        if "first name" in low or low == "first":
-            val = contact.get("first_name", "Mohamed")
-            source = "verified_profile:first_name"
-            conf = 1.0
-        elif "last name" in low or low == "last":
-            val = contact.get("last_name", "Alem")
-            source = "verified_profile:last_name"
-            conf = 1.0
-        elif "email" in low:
-            val = contact.get("email", "mohamed@melato.ca")
-            source = "verified_profile:email"
-            conf = 1.0
-        elif "phone" in low or "mobile" in low:
-            val = contact.get("phone", "(343) 324-7677")
-            source = "verified_profile:phone"
-            conf = 1.0
-        elif canonical_key:
-            req = FieldRequest(key=canonical_key)
-            resolved = vault.resolve(req)
-            if resolved.status == ResolutionStatus.RESOLVED:
-                val = resolved.value
-                source = f"answer_vault:{canonical_key}"
+        if "first name" in low or low == "first" or f.name in {"firstName", "first_name"}:
+            if contact.get("first_name"):
+                val = contact["first_name"]
+                source = "verified_profile:first_name"
                 conf = 1.0
+        elif "last name" in low or low == "last" or f.name in {"lastName", "last_name"}:
+            if contact.get("last_name"):
+                val = contact["last_name"]
+                source = "verified_profile:last_name"
+                conf = 1.0
+        elif low in {"name", "full name", "your name"} or "full name" in low:
+            if vp.full_name:
+                val = vp.full_name
+                source = "verified_profile:full_name"
+                conf = 1.0
+        elif "email" in low:
+            if contact.get("email"):
+                val = contact["email"]
+                source = "verified_profile:email"
+                conf = 1.0
+        elif "phone" in low or "mobile" in low:
+            if contact.get("phone"):
+                val = contact["phone"]
+                source = "verified_profile:phone"
+                conf = 1.0
+        elif "linkedin" in low and contact.get("linkedin"):
+            val = contact["linkedin"]
+            source = "verified_profile:linkedin"
+            conf = 1.0
 
-        # Handle multiple choice options matching
-        if val is not None and f.options:
-            exact = next((o for o in f.options if _normalize_option(o) == _normalize_option(val)), None)
-            if exact:
-                opt = exact
-            else:
-                best = _score_best_option(val, f.options)
-                if best:
-                    opt = best
-                    conf = 0.95
+        if val is None:
+            for lookup_key in dict.fromkeys(k for k in (canonical_key, f.name, f.id) if k):
+                resolved = vault.resolve(FieldRequest(key=lookup_key))
+                if resolved.status == ResolutionStatus.RESOLVED:
+                    val = resolved.value
+                    source = f"answer_vault:{lookup_key}"
+                    conf = 1.0
+                    break
 
+        field_key = f.id or f.name or canonical_key or f"field_{idx}"
+        field_specs.append((f, label, field_key))
+        label_map[field_key] = label or field_key
         if val is not None:
-            matched_count += 1
-
+            answer_map[field_key] = val
         answers.append(
             EvaluatedFieldOut(
                 field_id=f.id or f.name,
                 label=label,
                 control_type=f.control_type,
                 value=val,
-                matched_option=opt,
+                matched_option=None,
                 source=source,
                 confidence=conf,
                 review_required=conf < 0.9,
             )
         )
 
+    # Fail-closed Truth Guard audit & enforcement across all evaluated answers
+    if answer_map and audit_form_answers(answer_map, vp, labels=label_map):
+        sanitized, _corrections = enforce_answer_truthfulness(answer_map, vp, labels=label_map)
+        for item, (_f, _lbl, fkey) in zip(answers, field_specs, strict=True):
+            if fkey in sanitized and sanitized[fkey] != item.value:
+                item.value = sanitized[fkey]
+                item.source = f"truth_guard:{item.source}"
+
+    matched_count = 0
+    for item, (f, _lbl, _fkey) in zip(answers, field_specs, strict=True):
+        if item.value is not None:
+            if f.options:
+                opt, opt_conf = _match_option(item.value, f.options)
+                item.matched_option = opt
+                if opt is None:
+                    item.confidence = 0.0
+                    item.review_required = True
+                else:
+                    item.confidence = min(item.confidence or 1.0, opt_conf)
+                    item.review_required = item.confidence < 0.9
+            if item.value is not None and (not f.options or item.matched_option is not None):
+                matched_count += 1
+
     return EvaluateFormOut(
         url=payload.url,
-        platform=payload.platform,
+        platform=effective_platform,
         fields_evaluated=len(payload.fields),
         fields_matched=matched_count,
         answers=answers,
@@ -193,28 +253,39 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
 def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[str, Any]:
     """Log an application completed through the extension into HunterXJob SQLite DB."""
     parsed = urlparse(payload.url)
-    host = parsed.netloc or "extension"
+    host = (parsed.netloc or "extension").lower()
     path = parsed.path.strip("/") or "applied"
     external_id = f"ext_{host}_{path[:40]}"
+    cid = canonical_id("extension", host, external_id)
 
     # Check if job already exists
     job = db.execute(
+        select(Job).where(Job.canonical_id == cid)
+    ).scalar_one_or_none() or db.execute(
         select(Job).where(Job.source == "extension", Job.external_id == external_id)
     ).scalar_one_or_none()
 
     if not job:
+        portal = match_portal_for_url(payload.url, payload.company)
+        effective_platform = payload.platform
+        if (not effective_platform or effective_platform in {"generic", "extension"}) and payload.url:
+            effective_platform = portal.ats_platform if portal is not None else detect_platform(payload.url)
         job = Job(
             source="extension",
+            board=host,
+            canonical_id=cid,
             external_id=external_id,
             title=payload.title,
             company=payload.company,
-            location=payload.location or "Ottawa, ON",
+            location=payload.location or "",
             url=payload.url,
-            platform=payload.platform,
+            platform=effective_platform,
             stage=PipelineStage.confirmed.value,
         )
+        fingerprint(job)
         db.add(job)
         db.flush()
+        link_if_duplicate(db, job)
 
     app_row = db.execute(select(Application).where(Application.job_id == job.id)).scalar_one_or_none()
     if not app_row:
@@ -222,7 +293,11 @@ def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[s
             job_id=job.id,
             stage=PipelineStage.confirmed.value,
             mode="extension_autofill",
-            confirmation_json=f'{{"logged_by": "hunterx_extension", "fields_filled": {payload.fields_filled_count}}}',
+            confirmation_json=json.dumps({
+                "logged_by": "hunterx_extension",
+                "fields_filled": payload.fields_filled_count,
+                "notes": payload.notes,
+            }),
         )
         db.add(app_row)
 

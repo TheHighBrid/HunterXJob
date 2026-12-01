@@ -2,7 +2,14 @@ import type { ServerSettings, SettingsPatch } from "@/api/types";
 import { parseList } from "@/utils/format";
 
 /** Job-source lists (public board slugs) the phone can edit. */
-type SourceListKey = "greenhouse_board_tokens" | "lever_companies" | "ashby_orgs";
+type SourceListKey =
+  | "greenhouse_board_tokens"
+  | "lever_companies"
+  | "ashby_orgs"
+  | "workable_companies"
+  | "breezy_companies"
+  | "recruitee_companies"
+  | "smartrecruiters_companies";
 
 /** Editable copy of the server settings, as typed into text inputs. */
 export type SettingsForm = Record<SourceListKey, string> & {
@@ -45,6 +52,10 @@ export function settingsToForm(settings: ServerSettings): SettingsForm {
     greenhouse_board_tokens: settings.greenhouse_board_tokens.join(", "),
     lever_companies: settings.lever_companies.join(", "),
     ashby_orgs: settings.ashby_orgs.join(", "),
+    workable_companies: (settings.workable_companies ?? []).join(", "),
+    breezy_companies: (settings.breezy_companies ?? []).join(", "),
+    recruitee_companies: (settings.recruitee_companies ?? []).join(", "),
+    smartrecruiters_companies: (settings.smartrecruiters_companies ?? []).join(", "),
   };
 }
 
@@ -95,6 +106,10 @@ export function buildSettingsPatch(settings: ServerSettings, form: SettingsForm)
     greenhouse_board_tokens: changedList(form.greenhouse_board_tokens, settings.greenhouse_board_tokens),
     lever_companies: changedList(form.lever_companies, settings.lever_companies),
     ashby_orgs: changedList(form.ashby_orgs, settings.ashby_orgs),
+    workable_companies: changedList(form.workable_companies, settings.workable_companies ?? []),
+    breezy_companies: changedList(form.breezy_companies, settings.breezy_companies ?? []),
+    recruitee_companies: changedList(form.recruitee_companies, settings.recruitee_companies ?? []),
+    smartrecruiters_companies: changedList(form.smartrecruiters_companies, settings.smartrecruiters_companies ?? []),
   };
   const editable = new Set(settings.editable);
   // Drop unchanged fields and anything outside the server's editable subset.

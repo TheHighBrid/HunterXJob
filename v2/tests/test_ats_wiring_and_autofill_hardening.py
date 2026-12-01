@@ -1,0 +1,338 @@
+"""Tests for SmartRecruiters/Workday/medium-tier ATS wiring, discovery, liveness probes, and autofill hardening."""
+from __future__ import annotations
+
+import json
+import types
+
+import httpx
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from starlette.testclient import TestClient
+
+from app import discovery, main
+from app.config import Settings, get_settings
+from app.db import Base, get_db
+from app.discovery import configured_sources, generic_feed_jobs, smartrecruiters_jobs
+from app.job_liveness import GONE, LIVE, UNKNOWN, probe_posting
+from app.medium_ats_forms import parse_medium_ats_ref
+from app.models import AnswerPolicy, Application, Job, JobLink
+from app.real_forms import SUPPORTED_PLATFORMS, LiveFormProvider
+from app.smartrecruiters_form import SmartRecruitersJobRef, fetch_smartrecruiters_form
+from app.workday_form import WorkdayJobRef, fetch_workday_form, parse_workday_ref, workday_ref_for_job
+
+KEY = "k" * 40
+HEADERS = {"X-API-Key": KEY}
+
+
+@pytest.fixture
+def api_env():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    settings = Settings(_env_file=None, api_key=KEY)
+
+    def _get_db():
+        with Session() as session:
+            yield session
+
+    main.app.dependency_overrides[get_settings] = lambda: settings
+    main.app.dependency_overrides[get_db] = _get_db
+    yield TestClient(main.app, client=("127.0.0.1", 50000)), Session, settings
+    main.app.dependency_overrides.clear()
+
+
+def test_autofill_evaluate_never_fabricates_pii_when_profile_empty(api_env):
+    client, _Session, _settings = api_env
+    res = client.post(
+        "/api/autofill/evaluate",
+        headers=HEADERS,
+        json={
+            "url": "https://jobs.td.com/apply/123",
+            "platform": "generic",
+            "fields": [
+                {"id": "firstName", "name": "firstName", "label": "First Name", "control_type": "text"},
+                {"id": "lastName", "name": "lastName", "label": "Last Name", "control_type": "text"},
+                {"id": "email", "name": "email", "label": "Email", "control_type": "email"},
+                {"id": "phone", "name": "phone", "label": "Phone", "control_type": "tel"},
+            ],
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["platform"] == "workday"
+    assert body["fields_matched"] == 0
+    for ans in body["answers"]:
+        assert ans["value"] is None
+        assert ans["source"] == "unmatched"
+        assert ans["review_required"] is True
+
+
+def test_autofill_evaluate_enforces_truth_guard_and_portal_scope(api_env):
+    client, Session, _settings = api_env
+    with Session() as db:
+        # Simulate an over-permissive vault answer claiming CPA and security clearance without verified profile facts
+        db.add(AnswerPolicy(key="cpa_designation", value="Yes", source="user", scope="global", confidence=1.0))
+        db.add(AnswerPolicy(key="security_clearance", value="Secret clearance", source="user", scope="global", confidence=1.0))
+        db.add(AnswerPolicy(key="authorized_to_work", value="Yes", source="user", scope="workday:td", confidence=1.0))
+        db.commit()
+
+    res = client.post(
+        "/api/autofill/evaluate",
+        headers=HEADERS,
+        json={
+            "url": "https://jobs.td.com/apply/999",
+            "platform": "generic",
+            "fields": [
+                {
+                    "id": "q_cpa",
+                    "name": "cpa_designation",
+                    "label": "Do you hold an active CPA designation?",
+                    "control_type": "radio",
+                    "options": ["Yes", "No"],
+                },
+                {
+                    "id": "q_clearance",
+                    "name": "security_clearance",
+                    "label": "Do you hold a valid Government Security Clearance?",
+                    "control_type": "text",
+                },
+                {
+                    "id": "q_auth",
+                    "name": "authorized_to_work",
+                    "label": "Are you legally authorized to work in Canada?",
+                    "control_type": "radio",
+                    "options": ["Yes", "No"],
+                },
+            ],
+        },
+    )
+    assert res.status_code == 200
+    answers = {a["field_id"]: a for a in res.json()["answers"]}
+    assert answers["q_cpa"]["value"] == "No"
+    assert answers["q_cpa"]["matched_option"] == "No"
+    assert answers["q_cpa"]["source"].startswith("truth_guard:")
+    assert answers["q_clearance"]["value"] == "I do not have security clearance"
+    assert answers["q_clearance"]["source"].startswith("truth_guard:")
+    assert answers["q_auth"]["value"] == "Yes"
+    assert answers["q_auth"]["matched_option"] == "Yes"
+
+
+def test_autofill_log_application_persists_dedup_and_safe_json(api_env):
+    client, Session, _settings = api_env
+    with Session() as db:
+        existing = Job(
+            source="greenhouse",
+            board="acme",
+            external_id="gh-55",
+            canonical_id="greenhouse:acme:gh-55",
+            title="Senior Fraud Analyst",
+            company="Acme Bank",
+            location="Ottawa, ON",
+            url="https://boards.greenhouse.io/acme/jobs/55",
+            dedup_key="acmebank",
+        )
+        db.add(existing)
+        db.commit()
+
+    res = client.post(
+        "/api/autofill/log-application",
+        headers=HEADERS,
+        json={
+            "title": "Senior Fraud Analyst",
+            "company": "Acme Bank",
+            "url": "https://jobs.td.com/careers/fraud-55",
+            "platform": "generic",
+            "location": "Ottawa, ON",
+            "fields_filled_count": 7,
+            "notes": 'Submitted with "quoted" note\nLine 2',
+        },
+    )
+    assert res.status_code == 200
+    job_id = res.json()["job_id"]
+    with Session() as db:
+        job = db.get(Job, job_id)
+        assert job is not None
+        assert job.canonical_id is not None and job.canonical_id.startswith("extension:jobs.td.com:")
+        assert job.platform == "workday"
+        assert job.dedup_key == "acmebank"
+        app_row = db.execute(select(Application).where(Application.job_id == job_id)).scalar_one()
+        conf = json.loads(app_row.confirmation_json)
+        assert conf["fields_filled"] == 7
+        assert conf["notes"] == 'Submitted with "quoted" note\nLine 2'
+        assert db.execute(
+            select(JobLink).where((JobLink.job_id == job_id) | (JobLink.primary_job_id == job_id))
+        ).scalar_one_or_none() is not None
+
+
+def test_smartrecruiters_api_fallback_and_discovery(monkeypatch):
+    ref = SmartRecruitersJobRef("AcmeCorp", "743999-analyst")
+    assert ref.api_url == "https://api.smartrecruiters.com/v1/companies/AcmeCorp/postings/743999-analyst"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "jobs.smartrecruiters.com":
+            return httpx.Response(403, text="DataDome challenge")
+        assert str(request.url) == ref.api_url
+        return httpx.Response(
+            200,
+            json={
+                "id": "743999-analyst",
+                "name": "AML Compliance Specialist",
+                "questions": [
+                    {"id": "q1", "label": "Years of AML experience", "type": "text", "required": True},
+                ],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        form = fetch_smartrecruiters_form(ref, client=client)
+    assert form.platform == "smartrecruiters"
+    assert form.title == "AML Compliance Specialist"
+    assert any("aml_experience" in c.key for c in form.controls)
+
+    sr_payload = {
+        "content": [
+            {
+                "id": "9001",
+                "name": "Bilingual Risk Officer",
+                "company": {"name": "Acme Corp"},
+                "location": {"city": "Ottawa", "region": "ON", "country": "CA", "remote": True},
+                "postingUrl": "https://jobs.smartrecruiters.com/AcmeCorp/9001",
+                "jobAd": {"sections": {"jobDescription": {"text": "<p>Manage fraud controls.</p>"}}},
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        discovery.httpx,
+        "get",
+        lambda url, **kwargs: httpx.Response(200, json=sr_payload, request=httpx.Request("GET", url)),
+    )
+    records = smartrecruiters_jobs("AcmeCorp")
+    assert len(records) == 1
+    assert records[0].source == "smartrecruiters"
+    assert records[0].board == "acmecorp"
+    assert records[0].remote is True
+    assert records[0].canonical_id == "smartrecruiters:acmecorp:9001"
+    assert "Manage fraud controls." in records[0].description
+
+
+def test_workday_host_preservation_and_cxs_parsing():
+    url = "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job/Ottawa-ON/Risk-Lead_R42"
+    ref = parse_workday_ref(url)
+    assert ref is not None
+    assert ref.host == "acme.wd3.myworkdayjobs.com"
+    assert ref.cxs_job_url == "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/Acme_Ext/job/R42"
+    rebuilt = WorkdayJobRef(tenant=ref.tenant, company=ref.company, posting_id=ref.posting_id, host=ref.host)
+    assert rebuilt.page_url == "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job/R42"
+
+    mapped_job = types.SimpleNamespace(url="https://mastercard.wd1.myworkdayjobs.com/en-US/Mastercard/job/99", company="Mastercard", source="")
+    mapped_ref = workday_ref_for_job(mapped_job)
+    assert mapped_ref is not None
+    assert mapped_ref.host == "mastercard.wd1.myworkdayjobs.com"
+
+    cxs_payload = {
+        "jobPostingInfo": {
+            "title": "Senior Fraud Manager",
+            "externalUrl": "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job/R42/apply",
+            "questionnaire": [{"id": "q_bilingual", "label": "Are you bilingual in English and French?", "type": "radio", "options": ["Yes", "No"], "required": True}],
+        }
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=cxs_payload))
+    ) as client:
+        form = fetch_workday_form(ref, client=client)
+    assert form.title == "Senior Fraud Manager"
+    assert any("bilingual" in c.key for c in form.controls)
+
+
+def test_medium_tier_ats_real_forms_support():
+    for plat in ("bamboohr", "teamtailor", "rippling", "pinpoint", "jazzhr"):
+        assert plat in SUPPORTED_PLATFORMS
+
+    assert parse_medium_ats_ref("bamboohr", "https://acme.bamboohr.com/careers/55") is not None
+    assert parse_medium_ats_ref("teamtailor", "https://acme.teamtailor.com/jobs/999") is not None
+    assert parse_medium_ats_ref("rippling", "https://rippling.com/careers/acme/job/12345") is not None
+    assert parse_medium_ats_ref("pinpoint", "https://acme.pinpointhq.com/postings/777") is not None
+    assert parse_medium_ats_ref("jazzhr", "https://acme.applytojob.com/apply/xyz123") is not None
+
+    html = """
+    <form>
+      <label for="fn">First Name</label><input id="fn" name="first_name" type="text" required />
+      <label for="em">Email</label><input id="em" name="email" type="email" required />
+      <label for="cv">Resume</label><input id="cv" name="resume" type="file" required />
+    </form>
+    """
+    provider = LiveFormProvider(Settings(_env_file=None))
+    provider.client = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, text=html))
+    )
+    job = types.SimpleNamespace(source="bamboohr", board="acme", external_id="55", title="Fraud Lead", url="https://acme.bamboohr.com/careers/55")
+    form = provider.fetch(job)
+    assert form.platform == "bamboohr"
+    keys = {c.key for c in form.controls}
+    assert {"first_name", "email", "resume"} <= keys
+
+
+def test_liveness_api_probes_for_workable_breezy_recruitee_smartrecruiters():
+    def ok_client(payload: dict, status: int = 200) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(status, json=payload)))
+
+    w_job = Job(source="workable", board="faire", external_id="B89", title="T", company="Faire", location="", url="https://apply.workable.com/faire/j/B89/")
+    assert probe_posting(w_job, client=ok_client({"id": "B89"})).outcome == LIVE
+    assert probe_posting(w_job, client=ok_client({}, status=404)).outcome == GONE
+
+    b_job = Job(source="breezy", board="acme", external_id="pos1", title="T", company="Acme", location="", url="https://acme.breezy.hr/p/pos1")
+    assert probe_posting(b_job, client=ok_client({"id": "pos1"})).outcome == LIVE
+    assert probe_posting(b_job, client=ok_client({}, status=403)).outcome == UNKNOWN
+
+    r_job = Job(source="recruitee", board="fin", external_id="slug-1", title="T", company="Fin", location="", url="https://fin.recruitee.com/o/slug-1")
+    assert probe_posting(r_job, client=ok_client({"offer": {"id": 42, "slug": "slug-1"}})).outcome == LIVE
+
+    s_job = Job(source="smartrecruiters", board="acme", external_id="9001", title="T", company="Acme", location="", url="https://jobs.smartrecruiters.com/Acme/9001")
+    assert probe_posting(s_job, client=ok_client({"id": "9001"})).outcome == LIVE
+    assert probe_posting(s_job, client=ok_client({}, status=410)).outcome == GONE
+
+
+def test_generic_feed_jobs_and_settings_source_lists(api_env, monkeypatch):
+    with pytest.raises(ValueError):
+        generic_feed_jobs("http://insecure.example.com/jobs.json")
+
+    monkeypatch.setattr(
+        discovery.httpx,
+        "get",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            json={"jobs": [{"id": "g1", "title": "Risk Analyst", "company": "Maple", "location": "Remote Canada", "url": "https://maple.example/jobs/g1"}]},
+            request=httpx.Request("GET", url),
+        ),
+    )
+    recs = generic_feed_jobs("https://maple.example/feed.json")
+    assert len(recs) == 1
+    assert recs[0].source == "generic" and recs[0].board == "maple.example" and recs[0].remote is True
+
+    settings = Settings(_env_file=None, smartrecruiters_companies="AcmeCorp", generic_feed_urls="https://maple.example/feed.json")
+    sources = configured_sources(settings)
+    assert ("smartrecruiters", "AcmeCorp") in sources
+    assert ("generic", "https://maple.example/feed.json") in sources
+    assert settings.source_counts()["smartrecruiters_companies"] == 1
+
+    client, _Session, _s = api_env
+    patch_res = client.patch(
+        "/api/settings",
+        headers=HEADERS,
+        json={
+            "workable_companies": ["faire"],
+            "breezy_companies": ["acme"],
+            "recruitee_companies": ["fintech"],
+            "smartrecruiters_companies": ["AcmeCorp"],
+        },
+    )
+    assert patch_res.status_code == 200, patch_res.text
+    body = patch_res.json()
+    assert body["workable_companies"] == ["faire"]
+    assert body["breezy_companies"] == ["acme"]
+    assert body["recruitee_companies"] == ["fintech"]
+    assert body["smartrecruiters_companies"] == ["AcmeCorp"]
+    assert body["sources"]["smartrecruiters_companies"] == 1
+    assert client.patch("/api/settings", headers=HEADERS, json={"smartrecruiters_companies": ["https://bad"]}).status_code == 422

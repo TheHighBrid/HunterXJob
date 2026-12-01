@@ -56,7 +56,11 @@ type ListKey =
   | "blacklisted_companies"
   | "greenhouse_board_tokens"
   | "lever_companies"
-  | "ashby_orgs";
+  | "ashby_orgs"
+  | "workable_companies"
+  | "breezy_companies"
+  | "recruitee_companies"
+  | "smartrecruiters_companies";
 
 interface ListField {
   key: ListKey;
@@ -76,6 +80,10 @@ const SOURCE_FIELDS: ListField[] = [
   { key: "greenhouse_board_tokens", label: "Greenhouse boards", hint: "board token from boards.greenhouse.io/<token>" },
   { key: "lever_companies", label: "Lever companies", hint: "slug from jobs.lever.co/<slug>" },
   { key: "ashby_orgs", label: "Ashby organizations", hint: "slug from jobs.ashbyhq.com/<slug>" },
+  { key: "workable_companies", label: "Workable companies", hint: "slug from apply.workable.com/<slug>" },
+  { key: "breezy_companies", label: "Breezy HR companies", hint: "subdomain from <slug>.breezy.hr" },
+  { key: "recruitee_companies", label: "Recruitee companies", hint: "subdomain from <slug>.recruitee.com" },
+  { key: "smartrecruiters_companies", label: "SmartRecruiters companies", hint: "slug from jobs.smartrecruiters.com/<slug>" },
 ];
 
 type FormProps = { form: SettingsForm; set: ReturnType<typeof useSettingsEditor>["set"] };

@@ -13,7 +13,6 @@ import httpx
 
 from app.adapter_runtime import platform_for_job
 from app.ashby_form import ASHBY_READ_OPS, AshbyJobRef, ashby_ref_for_job, fetch_ashby_form
-from app.config import Settings
 from app.breezy_form import BreezyJobRef, breezy_ref_for_job, fetch_breezy_form
 from app.canadian_gov_portals import (
     GatineauCareersJobRef,
@@ -28,6 +27,7 @@ from app.canadian_gov_portals import (
     parse_ottawa_ref,
     parse_quebec_emploi_ref,
 )
+from app.config import Settings
 from app.greenhouse_browser import (
     DomSnapshot,
     form_from_dom,
@@ -43,6 +43,12 @@ from app.greenhouse_form import (
     ref_for_job,
 )
 from app.lever_form import LeverJobRef, fetch_lever_form, lever_ref_for_job
+from app.medium_ats_forms import (
+    MEDIUM_ATS_PLATFORMS,
+    MediumATSJobRef,
+    fetch_medium_ats_form,
+    medium_ats_ref_for_job,
+)
 from app.recruitee_form import RecruiteeJobRef, fetch_recruitee_form, recruitee_ref_for_job
 from app.smartrecruiters_form import (
     SmartRecruitersJobRef,
@@ -65,6 +71,7 @@ JobRef = (
     | WorkableJobRef
     | BreezyJobRef
     | RecruiteeJobRef
+    | MediumATSJobRef
     | GCJobsJobRef
     | OttawaCareersJobRef
     | OPSCareersJobRef
@@ -80,6 +87,11 @@ SUPPORTED_PLATFORMS = (
     "workable",
     "breezy",
     "recruitee",
+    "bamboohr",
+    "teamtailor",
+    "rippling",
+    "pinpoint",
+    "jazzhr",
     "gc_jobs",
     "ottawa_careers",
     "ops_careers",
@@ -102,7 +114,7 @@ def default_inspector(ref: JobRef, timeout_ms: int, trace_dir: str | None = None
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
     if isinstance(ref, WorkdayJobRef):
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
-    if isinstance(ref, (WorkableJobRef, BreezyJobRef, RecruiteeJobRef, GCJobsJobRef, OttawaCareersJobRef, OPSCareersJobRef, GatineauCareersJobRef, QuebecEmploiJobRef)):
+    if isinstance(ref, (WorkableJobRef, BreezyJobRef, RecruiteeJobRef, MediumATSJobRef, GCJobsJobRef, OttawaCareersJobRef, OPSCareersJobRef, GatineauCareersJobRef, QuebecEmploiJobRef)):
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
     return inspect_page(ref.page_url, timeout_ms=timeout_ms, graphql_ops=ASHBY_READ_OPS, trace_dir=trace_dir)
 
@@ -141,6 +153,8 @@ class LiveFormProvider:
             return self._breezy(job)
         if platform == "recruitee":
             return self._recruitee(job)
+        if platform in MEDIUM_ATS_PLATFORMS:
+            return self._medium_ats(job, platform)
         if platform in ("gc_jobs", "ottawa_careers", "ops_careers", "gatineau_careers", "quebec_emploi"):
             return self._canadian_gov(job, platform)
         raise FormFetchError(
@@ -229,6 +243,19 @@ class LiveFormProvider:
         if ref is None:
             raise FormFetchError("form_unavailable", "could not identify the Recruitee company and offer slug for this job")
         form = fetch_recruitee_form(ref, client=self.client, timeout=self.settings.greenhouse_form_timeout)
+        return self._verify(form, ref)
+
+    def _medium_ats(self, job: Any, platform: str) -> RealForm:
+        ref = medium_ats_ref_for_job(platform, job)
+        if ref is None:
+            raise FormFetchError("form_unavailable", f"could not identify the {platform} company and posting id for this job")
+        form = fetch_medium_ats_form(
+            platform,
+            ref,
+            job_title=getattr(job, "title", "") or "",
+            client=self.client,
+            timeout=self.settings.greenhouse_form_timeout,
+        )
         return self._verify(form, ref)
 
     def _canadian_gov(self, job: Any, platform: str) -> RealForm:

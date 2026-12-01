@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     workable_companies: str = ""
     breezy_companies: str = ""
     recruitee_companies: str = ""
+    smartrecruiters_companies: str = ""
     generic_feed_urls: str = ""
 
     # Real-form dry-runs (read-only). The public Greenhouse API is primary;
@@ -142,6 +143,10 @@ class Settings(BaseSettings):
         return self._csv(self.recruitee_companies)
 
     @property
+    def smartrecruiters_company_list(self) -> list[str]:
+        return self._csv(self.smartrecruiters_companies)
+
+    @property
     def target_location_list(self) -> list[str]:
         return self._csv(self.target_locations)
 
@@ -170,6 +175,7 @@ class Settings(BaseSettings):
             "workable_companies": len(self._csv(self.workable_companies)),
             "breezy_companies": len(self._csv(self.breezy_companies)),
             "recruitee_companies": len(self._csv(self.recruitee_companies)),
+            "smartrecruiters_companies": len(self._csv(self.smartrecruiters_companies)),
             "generic_feeds": len(self._csv(self.generic_feed_urls)),
         }
 

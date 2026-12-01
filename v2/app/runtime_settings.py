@@ -37,7 +37,15 @@ logger = logging.getLogger(__name__)
 
 HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
 TARGETING_LIST_FIELDS = ("target_locations", "target_keywords", "excluded_locations", "excluded_titles", "blacklisted_companies")
-SOURCE_LIST_FIELDS = ("greenhouse_board_tokens", "lever_companies", "ashby_orgs")
+SOURCE_LIST_FIELDS = (
+    "greenhouse_board_tokens",
+    "lever_companies",
+    "ashby_orgs",
+    "workable_companies",
+    "breezy_companies",
+    "recruitee_companies",
+    "smartrecruiters_companies",
+)
 LIST_FIELDS = TARGETING_LIST_FIELDS + SOURCE_LIST_FIELDS
 MAX_LIST_ITEMS = 100
 MAX_SOURCE_ITEMS = 60
@@ -74,6 +82,10 @@ class SettingsPatch(BaseModel):
     greenhouse_board_tokens: list[str] | None = None
     lever_companies: list[str] | None = None
     ashby_orgs: list[str] | None = None
+    workable_companies: list[str] | None = None
+    breezy_companies: list[str] | None = None
+    recruitee_companies: list[str] | None = None
+    smartrecruiters_companies: list[str] | None = None
 
     @field_validator(*TARGETING_LIST_FIELDS)
     @classmethod
@@ -203,6 +215,10 @@ def settings_view(settings: Settings, overridden: list[str] | None = None) -> di
         "greenhouse_board_tokens": settings.greenhouse_board_list,
         "lever_companies": settings.lever_company_list,
         "ashby_orgs": settings.ashby_org_list,
+        "workable_companies": settings.workable_company_list,
+        "breezy_companies": settings.breezy_company_list,
+        "recruitee_companies": settings.recruitee_company_list,
+        "smartrecruiters_companies": settings.smartrecruiters_company_list,
         "sources": settings.source_counts(),
         "llm_provider": settings.llm_provider,
         "llm_fast_model": settings.ollama_fast_model,

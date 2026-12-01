@@ -10,7 +10,7 @@ resume attachment, cover letter, work authorization questions, and terms agreeme
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlparse
@@ -34,6 +34,7 @@ class WorkdayJobRef:
     company: str
     posting_id: str
     url: str = ""
+    host: str = ""
 
     def __post_init__(self) -> None:
         if not _SLUG_RE.match(self.tenant or ""):
@@ -42,14 +43,22 @@ class WorkdayJobRef:
             raise ValueError(f"invalid Workday posting id: {self.posting_id!r}")
 
     @property
+    def effective_host(self) -> str:
+        return self.host or f"{self.tenant}.myworkdayjobs.com"
+
+    @property
     def page_url(self) -> str:
         if self.url:
             return self.url
-        return f"https://{self.tenant}.myworkdayjobs.com/en-US/{self.company}/job/{self.posting_id}"
+        return f"https://{self.effective_host}/en-US/{self.company}/job/{self.posting_id}"
 
     @property
     def apply_url(self) -> str:
         return f"{self.page_url}/apply" if not self.page_url.endswith("/apply") else self.page_url
+
+    @property
+    def cxs_job_url(self) -> str:
+        return f"https://{self.effective_host}/wday/cxs/{self.tenant}/{self.company}/job/{self.posting_id}"
 
     @property
     def vault_scopes(self) -> list[str]:
@@ -65,7 +74,7 @@ def parse_workday_ref(url: str) -> WorkdayJobRef | None:
     # Tenant from host: e.g. company.wd3.myworkdayjobs.com -> tenant is company
     host_parts = host.split(".")
     tenant = host_parts[0]
-    
+
     # Path parsing: /en-US/{company}/job/{location}/{title}_{posting_id}
     path_parts = [p for p in parsed.path.split("/") if p and p.lower() != "apply"]
     company = tenant
@@ -77,16 +86,13 @@ def parse_workday_ref(url: str) -> WorkdayJobRef | None:
     posting_id = ""
     if path_parts:
         last = path_parts[-1]
-        if "_" in last:
-            posting_id = last.split("_")[-1]
-        else:
-            posting_id = last
+        posting_id = last.split("_")[-1] if "_" in last else last
 
     if not posting_id:
         posting_id = "job"
 
     try:
-        return WorkdayJobRef(tenant=tenant, company=company, posting_id=posting_id, url=url)
+        return WorkdayJobRef(tenant=tenant, company=company, posting_id=posting_id, url=url, host=host)
     except ValueError:
         return None
 
@@ -102,12 +108,14 @@ def workday_ref_for_job(job: Any) -> WorkdayJobRef | None:
     if mapping is not None and mapping.ats_platform == "workday":
         tenant = str(mapping.ats_config.get("tenant") or mapping.portal_key)
         site = str(mapping.ats_config.get("site") or tenant)
+        mapping_host = urlparse(mapping.portal_url).netloc.lower()
+        cluster_host = mapping_host if any(domain in mapping_host for domain in WORKDAY_DOMAINS) else ""
         parsed_parts = [p for p in urlparse(url).path.split("/") if p and p.lower() != "apply"]
         raw_last = parsed_parts[-1] if parsed_parts else ""
         pid_from_url = raw_last.split("_")[-1] if "_" in raw_last else raw_last
         pid = getattr(job, "external_id", None) or (pid_from_url if _ID_RE.match(pid_from_url) else "") or "job"
         try:
-            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=url)
+            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=url, host=cluster_host)
         except ValueError:
             pass
     source = (getattr(job, "source", "") or "").lower()
@@ -263,10 +271,65 @@ def default_workday_controls() -> list[FormControl]:
     ]
 
 
+def parse_workday_cxs_payload(payload: dict[str, Any], ref: WorkdayJobRef) -> RealForm:
+    """Transform a Workday CXS job detail JSON payload into a RealForm."""
+    info = payload.get("jobPostingInfo") if isinstance(payload.get("jobPostingInfo"), dict) else payload
+    title = str(info.get("title") or f"{ref.company} - {ref.posting_id}").strip()
+    apply_url = str(info.get("externalUrl") or ref.apply_url)
+    controls = list(default_workday_controls())
+    existing_keys = {c.key for c in controls}
+
+    for idx, q in enumerate(info.get("questionnaire") or payload.get("questions") or []):
+        if not isinstance(q, dict):
+            continue
+        q_label = str(q.get("label") or q.get("question") or q.get("title") or f"Question {idx + 1}").strip()
+        q_type = str(q.get("type") or "text").lower()
+        q_required = bool(q.get("required") or False)
+        options = [str(o.get("label") or o.get("descriptor") or o) if isinstance(o, dict) else str(o) for o in (q.get("options") or [])]
+
+        ctype = ControlType.TEXT
+        if q_type in ("textarea", "long_text", "paragraph"):
+            ctype = ControlType.TEXTAREA
+        elif q_type in ("select", "dropdown"):
+            ctype = ControlType.SELECT
+        elif q_type in ("radio", "single_choice"):
+            ctype = ControlType.RADIO
+        elif q_type in ("checkbox", "boolean"):
+            ctype = ControlType.CHECKBOX
+
+        key = _map_workday_key(str(q.get("id") or ""), str(q.get("name") or ""), q_label, ctype)
+        if key not in existing_keys:
+            existing_keys.add(key)
+            is_legal = any(p in q_label.lower() for p in LEGAL_PATTERNS)
+            is_auth = any(p in q_label.lower() for p in AUTH_PATTERNS)
+            controls.append(
+                FormControl(
+                    key=key,
+                    label=q_label,
+                    control_type=ctype,
+                    required=q_required,
+                    name=str(q.get("id") or key),
+                    options=options,
+                    legal=is_legal or is_auth,
+                    section="authorization" if is_auth else ("legal" if is_legal else "questions"),
+                )
+            )
+
+    return RealForm(
+        platform="workday",
+        source="workday",
+        url=apply_url,
+        title=title,
+        controls=controls,
+        vault_scopes=ref.vault_scopes,
+        metadata={"tenant": ref.tenant, "company": ref.company, "posting_id": ref.posting_id, "api_source": "workday_cxs"},
+    )
+
+
 def parse_workday_form(html: str, ref: WorkdayJobRef, title: str = "") -> RealForm:
     parser = _WorkdayHTMLParser()
     parser.feed(html)
-    controls = parser.controls if parser.controls else default_workday_controls()
+    controls = parser.controls or default_workday_controls()
     return RealForm(
         platform="workday",
         source="workday",
@@ -285,13 +348,25 @@ def fetch_workday_form(
     timeout: float = 20.0,
 ) -> RealForm:
     """Fetch and parse Workday application form."""
+    owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=True)
     try:
         resp = http.get(ref.apply_url)
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"posting not found: HTTP {resp.status_code}")
+        if resp.status_code == 403:
+            raise FormFetchError("blocked_by_bot_check", f"HTTP {resp.status_code} from Workday")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from Workday")
+        content_type = (resp.headers.get("content-type") or "").lower()
+        if "application/json" in content_type or resp.text.lstrip().startswith("{"):
+            try:
+                return parse_workday_cxs_payload(resp.json(), ref)
+            except ValueError:
+                pass
         return parse_workday_form(resp.text, ref)
     except httpx.TransportError as exc:
         raise FormFetchError("form_fetch_failed", f"network error: {exc}") from exc
+    finally:
+        if owns_client:
+            http.close()

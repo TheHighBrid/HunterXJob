@@ -4038,6 +4038,13 @@
             "title": "Blacklisted Companies",
             "type": "array"
           },
+          "breezy_companies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Breezy Companies",
+            "type": "array"
+          },
           "continuous_run_enabled": {
             "title": "Continuous Run Enabled",
             "type": "boolean"
@@ -4148,6 +4155,20 @@
             "title": "Quiet Hours Start",
             "type": "string"
           },
+          "recruitee_companies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recruitee Companies",
+            "type": "array"
+          },
+          "smartrecruiters_companies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Smartrecruiters Companies",
+            "type": "array"
+          },
           "sources": {
             "$ref": "#/components/schemas/SourcesOut"
           },
@@ -4168,6 +4189,13 @@
           "timezone": {
             "title": "Timezone",
             "type": "string"
+          },
+          "workable_companies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Workable Companies",
+            "type": "array"
           }
         },
         "required": [
@@ -4179,6 +4207,7 @@
           "backup_interval_hours",
           "backup_retention",
           "blacklisted_companies",
+          "breezy_companies",
           "continuous_run_enabled",
           "cycle_interval_minutes",
           "cycle_max_dry_runs",
@@ -4202,10 +4231,13 @@
           "overridden",
           "quiet_hours_end",
           "quiet_hours_start",
+          "recruitee_companies",
+          "smartrecruiters_companies",
           "sources",
           "target_keywords",
           "target_locations",
-          "timezone"
+          "timezone",
+          "workable_companies"
         ],
         "title": "SettingsOut",
         "type": "object"
@@ -4252,6 +4284,20 @@
               }
             ],
             "title": "Blacklisted Companies"
+          },
+          "breezy_companies": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breezy Companies"
           },
           "cycle_interval_minutes": {
             "anyOf": [
@@ -4437,6 +4483,34 @@
             ],
             "title": "Quiet Hours Start"
           },
+          "recruitee_companies": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recruitee Companies"
+          },
+          "smartrecruiters_companies": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smartrecruiters Companies"
+          },
           "target_keywords": {
             "anyOf": [
               {
@@ -4464,6 +4538,20 @@
               }
             ],
             "title": "Target Locations"
+          },
+          "workable_companies": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workable Companies"
           }
         },
         "title": "SettingsPatch",
@@ -4473,6 +4561,11 @@
         "properties": {
           "ashby_orgs": {
             "title": "Ashby Orgs",
+            "type": "integer"
+          },
+          "breezy_companies": {
+            "default": 0,
+            "title": "Breezy Companies",
             "type": "integer"
           },
           "generic_feeds": {
@@ -4486,13 +4579,32 @@
           "lever_companies": {
             "title": "Lever Companies",
             "type": "integer"
+          },
+          "recruitee_companies": {
+            "default": 0,
+            "title": "Recruitee Companies",
+            "type": "integer"
+          },
+          "smartrecruiters_companies": {
+            "default": 0,
+            "title": "Smartrecruiters Companies",
+            "type": "integer"
+          },
+          "workable_companies": {
+            "default": 0,
+            "title": "Workable Companies",
+            "type": "integer"
           }
         },
         "required": [
           "ashby_orgs",
+          "breezy_companies",
           "generic_feeds",
           "greenhouse_boards",
-          "lever_companies"
+          "lever_companies",
+          "recruitee_companies",
+          "smartrecruiters_companies",
+          "workable_companies"
         ],
         "title": "SourcesOut",
         "type": "object"
@@ -5088,7 +5200,7 @@
     },
     "/api/autofill/evaluate": {
       "post": {
-        "description": "Evaluate DOM fields extracted by the extension against verified profile & answer vault.",
+        "description": "Evaluate DOM fields extracted by the extension against verified profile, vault, and Truth Guard.",
         "operationId": "evaluate_form_fields_api_autofill_evaluate_post",
         "requestBody": {
           "content": {

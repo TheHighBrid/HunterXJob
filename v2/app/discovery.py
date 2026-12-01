@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
@@ -244,6 +245,90 @@ def recruitee_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     return records
 
 
+def smartrecruiters_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
+    """Read-only GET of a company's public SmartRecruiters postings API."""
+    slug = _slug(company)
+    url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
+    response = httpx.get(url, timeout=timeout, follow_redirects=False, headers={"Accept": "application/json"})
+    response.raise_for_status()
+    payload = response.json()
+    items = payload.get("content", []) if isinstance(payload, dict) else []
+    records: list[JobRecord] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ext_id = str(item.get("id") or item.get("uuid") or "")
+        if not ext_id:
+            continue
+        loc_obj = item.get("location") if isinstance(item.get("location"), dict) else {}
+        loc_parts = [str(loc_obj.get(k) or "").strip() for k in ("city", "region", "country") if loc_obj.get(k)]
+        location = ", ".join(loc_parts)
+        is_remote = bool(loc_obj.get("remote")) or "remote" in location.lower()
+        comp_name = str((item.get("company") or {}).get("name") or company) if isinstance(item.get("company"), dict) else company
+        posting_url = str(item.get("postingUrl") or f"https://jobs.smartrecruiters.com/{slug}/{ext_id}")
+        job_ad = item.get("jobAd") if isinstance(item.get("jobAd"), dict) else {}
+        sections = job_ad.get("sections") if isinstance(job_ad.get("sections"), dict) else {}
+        desc_parts = [
+            clean_html(str((sections.get(sec) or {}).get("text") or ""))
+            for sec in ("companyDescription", "jobDescription", "qualifications", "additionalInformation")
+            if isinstance(sections.get(sec), dict)
+        ]
+        description = "\n".join(p for p in desc_parts if p).strip() or clean_html(str(item.get("description") or ""))
+        records.append(JobRecord(
+            source="smartrecruiters",
+            external_id=ext_id,
+            title=str(item.get("name") or item.get("title") or "").strip(),
+            company=comp_name,
+            location=location,
+            remote=is_remote,
+            url=posting_url,
+            description=description,
+            board=slug.lower(),
+        ))
+    return records
+
+
+def generic_feed_jobs(feed_url: str, timeout: float = 30.0) -> list[JobRecord]:
+    """Read-only GET of a configured JSON job feed URL (https:// or loopback http:// only)."""
+    parts = urlsplit((feed_url or "").strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    if scheme != "https" and not (scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}):
+        raise ValueError(f"generic feed URL must use https:// (got {feed_url!r})")
+    response = httpx.get(feed_url.strip(), timeout=timeout, follow_redirects=False, headers={"Accept": "application/json"})
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        raw_items = payload.get("jobs") or payload.get("items") or payload.get("results") or []
+        items = raw_items if isinstance(raw_items, list) else []
+    else:
+        items = []
+    board = host or "feed"
+    records: list[JobRecord] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ext_id = str(item.get("id") or item.get("external_id") or item.get("url") or "")
+        job_url = str(item.get("url") or item.get("apply_url") or "")
+        if not ext_id or not job_url:
+            continue
+        location = str(item.get("location") or "")
+        records.append(JobRecord(
+            source="generic",
+            external_id=ext_id,
+            title=str(item.get("title") or item.get("name") or "").strip(),
+            company=str(item.get("company") or board).strip(),
+            location=location,
+            remote=bool(item.get("remote")) or "remote" in location.lower(),
+            url=job_url,
+            description=clean_html(str(item.get("description") or "")),
+            board=board,
+        ))
+    return records
+
+
 #: A failing board must not stop discovery of the others.
 SOURCE_FAILURES: tuple[type[Exception], ...] = (
     httpx.HTTPError,
@@ -273,6 +358,8 @@ def configured_sources(settings: Settings) -> list[tuple[str, str]]:
     sources += [("workable", company) for company in settings.workable_company_list]
     sources += [("breezy", company) for company in settings.breezy_company_list]
     sources += [("recruitee", company) for company in settings.recruitee_company_list]
+    sources += [("smartrecruiters", company) for company in settings.smartrecruiters_company_list]
+    sources += [("generic", feed_url) for feed_url in settings._csv(settings.generic_feed_urls)]
     return sources
 
 
@@ -283,6 +370,8 @@ _FETCHERS = {
     "workable": workable_jobs,
     "breezy": breezy_jobs,
     "recruitee": recruitee_jobs,
+    "smartrecruiters": smartrecruiters_jobs,
+    "generic": generic_feed_jobs,
 }
 
 

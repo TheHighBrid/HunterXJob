@@ -36,13 +36,17 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.ashby_form import LIVENESS_QUERY, ashby_ref_for_job, graphql_get
+from app.breezy_form import BREEZY_HOST_SUFFIX, breezy_ref_for_job
 from app.config import Settings
 from app.dedup import deactivate, regate, release_duplicates
 from app.greenhouse_form import FormFetchError, api_base, ref_for_job
 from app.lever_form import LEVER_API_HOST, USER_AGENT, lever_ref_for_job
 from app.liveness import Liveness, classify_liveness
 from app.models import Job, LivenessCheck, PipelineStage, ReviewTask
+from app.recruitee_form import RECRUITEE_HOST_SUFFIX, recruitee_ref_for_job
 from app.review_queue import open_task
+from app.smartrecruiters_form import smartrecruiters_ref_for_job
+from app.workable_form import WORKABLE_HOST, workable_ref_for_job
 
 LIVE, GONE, UNKNOWN = "live", "gone", "unknown"
 SUSPECT, CLOSED = "suspect", "closed"
@@ -106,7 +110,12 @@ def _json_probe(http: httpx.Client, url: str, host: str) -> Observation:
         data = response.json()
     except ValueError:
         return Observation(UNKNOWN, "non_json", 200, "unexpected non-JSON response")
-    if isinstance(data, dict) and data.get("id"):
+    offer = data.get("offer") if isinstance(data, dict) else None
+    has_posting_id = isinstance(data, dict) and (
+        bool(data.get("id") or data.get("shortcode"))
+        or (isinstance(offer, dict) and bool(offer.get("id") or offer.get("slug")))
+    )
+    if has_posting_id:
         return Observation(LIVE, "ats_api_ok", 200, "posting returned by the public API")
     return Observation(UNKNOWN, "unexpected_payload", 200, "API answered without the posting id")
 
@@ -160,6 +169,18 @@ def probe_posting(job: Job, *, client: httpx.Client | None = None, timeout: floa
             return _json_probe(http, lever.api_url, LEVER_API_HOST)
         if job.source == "ashby" or "ashbyhq.com" in (job.url or ""):
             return _ashby_probe(http, job)
+        workable = workable_ref_for_job(job)
+        if workable is not None:
+            return _json_probe(http, workable.api_url, WORKABLE_HOST)
+        breezy = breezy_ref_for_job(job)
+        if breezy is not None:
+            return _json_probe(http, breezy.json_url, f"{breezy.company}.{BREEZY_HOST_SUFFIX}".lower())
+        recruitee = recruitee_ref_for_job(job)
+        if recruitee is not None:
+            return _json_probe(http, recruitee.api_url, f"{recruitee.company}.{RECRUITEE_HOST_SUFFIX}".lower())
+        smartrecruiters = smartrecruiters_ref_for_job(job)
+        if smartrecruiters is not None:
+            return _json_probe(http, smartrecruiters.api_url, "api.smartrecruiters.com")
         return _page_probe(http, job)
     except httpx.HTTPError as exc:
         return Observation(UNKNOWN, "network_error", None, f"{exc.__class__.__name__}: {exc}"[:300])
