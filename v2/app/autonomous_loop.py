@@ -64,10 +64,7 @@ from app.scheduler import (
     record_success,
     submissions_today,
 )
-from app.submission_engine import (
-    SubmissionResult,
-    execute_live_submission,
-)
+from app.submission_engine import execute_live_submission
 from app.truth_guard import check_cover_letter, check_resume
 
 logger = logging.getLogger(__name__)

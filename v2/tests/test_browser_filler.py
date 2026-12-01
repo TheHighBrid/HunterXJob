@@ -297,3 +297,29 @@ def test_file_alias_does_not_block_live_submit(fixture_server, tmp_path):
     assert result.success is True
     assert "_systemfield_resume" not in result.unmatched_fields
     assert len(result.files_attached) == 1
+
+
+def test_fill_input_by_heuristics_returns_report_for_file_input():
+    """File inputs matched by _fill_input_by_heuristics return a FieldFillReport instead of None."""
+    from playwright.async_api import async_playwright
+    from app.browser_filler import _fill_input_by_heuristics
+
+    async def run_test():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("<form><input type='file' name='resume' id='resume' /></form>")
+            report = await _fill_input_by_heuristics(
+                page=page,
+                key="resume",
+                value="/tmp/resume.pdf",
+                label="Resume",
+            )
+            assert report is not None
+            assert report.key == "resume"
+            assert report.control_type == "file"
+            assert report.matched is False
+            assert "files parameter" in (report.error or "")
+            await browser.close()
+
+    asyncio.run(run_test())
