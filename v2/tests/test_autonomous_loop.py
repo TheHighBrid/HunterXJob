@@ -575,5 +575,232 @@ def test_api_autonomous_run_respects_live_and_headed_query_params(monkeypatch, t
         assert resp.status_code == 200
         assert captured_configs[-1].allow_live_submission is False
         assert captured_configs[-1].headless is False
+
+        # 4. global_submit_kill_switch blocks live even when server + allow_live_submission are enabled
+        with Session() as s:
+            set_flag(s, "global_submit_kill_switch", True, "freeze live submits")
+        resp = client.post("/api/autonomous/run?live=true", headers={"X-API-Key": KEY})
+        assert resp.status_code == 200
+        assert captured_configs[-1].allow_live_submission is False
+
+        resp = client.post("/api/jobs/job-headed-1/run-autonomous?dry_run=false", headers={"X-API-Key": KEY})
+        assert resp.status_code == 200
+        assert captured_configs[-1].allow_live_submission is False
     finally:
         app.dependency_overrides.clear()
+
+
+def test_autonomous_submit_kill_switch_and_flags_block_live_submission(test_db, tmp_path, candidate_profile, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    html_file = tmp_path / "form.html"
+    html_file.write_text(
+        "<html><body><form><input name='first_name'/><input name='last_name'/><input name='email'/><input type='file' name='resume'/><button type='submit'>Submit</button></form></body></html>",
+        encoding="utf-8",
+    )
+    job = Job(
+        id="job-submit-guard-1",
+        source="greenhouse",
+        external_id="gh-guard-1",
+        url=f"file://{html_file}",
+        company="GuardCo",
+        title="Fraud Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=90.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    mock_provider = MagicMock()
+    mock_provider.fetch.return_value = RealForm(
+        platform="greenhouse",
+        source="greenhouse",
+        url=f"file://{html_file}",
+        title="Fraud Analyst",
+        controls=[
+            FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True, name="first_name"),
+            FormControl(key="last_name", label="Last Name", control_type=ControlType.TEXT, required=True, name="last_name"),
+            FormControl(key="email", label="Email", control_type=ControlType.EMAIL, required=True, name="email"),
+            FormControl(key="resume", label="Resume", control_type=ControlType.FILE, required=True, name="resume"),
+        ],
+    )
+    mock_fill = AsyncMock()
+    monkeypatch.setattr("app.autonomous_loop.fill_application_form", mock_fill)
+
+    set_flag(test_db, "allow_live_submission", True, "test")
+    settings = Settings(allow_live_submission=True, application_mode="autonomous", max_applications_per_day=5)
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=settings,
+        config=AutonomousConfig(allow_live_submission=True, min_score_threshold=70.0, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+
+    # 1. global_submit_kill_switch blocks live submission before touching the browser
+    set_flag(test_db, "global_submit_kill_switch", True, "freeze")
+    rec = runner.run_job(job)
+    assert rec.submitted is False
+    assert rec.status == "submission_blocked"
+    assert rec.error == "global_submit_kill_switch_engaged"
+    assert mock_fill.call_count == 0
+    summary = runner.run()
+    assert summary.submitted_live == 0
+
+    # 2. Disabling adapter.greenhouse blocks live submission
+    set_flag(test_db, "global_submit_kill_switch", False, "unfreeze")
+    set_flag(test_db, "adapter.greenhouse", False, "disable adapter")
+    rec2 = runner.run_job(job)
+    assert rec2.submitted is False
+    assert rec2.status == "submission_blocked"
+    assert rec2.error == "adapter_disabled:greenhouse"
+    assert mock_fill.call_count == 0
+
+
+def test_autonomous_daily_cap_circuit_breaker_and_attempt_idempotency(test_db, tmp_path, candidate_profile, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.models import ApplicationAttempt
+    from app.scheduler import record_failure
+
+    html_file = tmp_path / "idem_form.html"
+    html_file.write_text(
+        "<html><body><form><input name='first_name'/><input name='last_name'/><input name='email'/><input type='file' name='resume'/><button type='submit'>Submit</button></form></body></html>",
+        encoding="utf-8",
+    )
+    job = Job(
+        id="job-idem-1",
+        source="greenhouse",
+        external_id="req-idem-99",
+        url=f"file://{html_file}",
+        company="IdemCo",
+        title="Fraud Operations Lead",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=91.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    mock_provider = MagicMock()
+    mock_provider.fetch.return_value = RealForm(
+        platform="greenhouse",
+        source="greenhouse",
+        url=f"file://{html_file}",
+        title="Fraud Operations Lead",
+        controls=[
+            FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True, name="first_name"),
+            FormControl(key="last_name", label="Last Name", control_type=ControlType.TEXT, required=True, name="last_name"),
+            FormControl(key="email", label="Email", control_type=ControlType.EMAIL, required=True, name="email"),
+            FormControl(key="resume", label="Resume", control_type=ControlType.FILE, required=True, name="resume"),
+        ],
+    )
+    mock_sub = AsyncMock(
+        return_value=SubmissionResult(
+            status="submitted",
+            success=True,
+            final_url="https://boards.greenhouse.io/confirmation",
+            confirmation_text="Application submitted successfully. Reference ID: IDEM-77",
+            candidate_id="IDEM-77",
+            screenshot_sha256="idemproofsha",
+        )
+    )
+    monkeypatch.setattr("app.autonomous_loop.execute_live_submission", mock_sub)
+
+    set_flag(test_db, "allow_live_submission", True, "test")
+    set_flag(test_db, "adapter.greenhouse", True, "enable")
+    settings = Settings(allow_live_submission=True, application_mode="autonomous", max_applications_per_day=5)
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=settings,
+        config=AutonomousConfig(allow_live_submission=True, min_score_threshold=70.0, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+
+    # First live run claims and submits once
+    rec1 = runner.run_job(job)
+    assert rec1.submitted is True
+    assert mock_sub.call_count == 1
+    attempt = test_db.execute(select(ApplicationAttempt).where(ApplicationAttempt.job_id == job.id)).scalar_one()
+    assert attempt.claim_state == "submitted"
+
+    # Second run_job for same requisition is blocked atomically by _claim_attempt_key
+    rec2 = runner.run_job(job)
+    assert rec2.submitted is False
+    assert rec2.status == "duplicate_blocked"
+    assert mock_sub.call_count == 1
+
+    # Daily cap of 1 blocks a second job from submitting live
+    job2 = Job(
+        id="job-cap-2",
+        source="greenhouse",
+        external_id="req-cap-2",
+        url=f"file://{html_file}",
+        company="CapCo",
+        title="AML Specialist",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=89.0,
+    )
+    test_db.add(job2)
+    test_db.commit()
+    settings.max_applications_per_day = 1
+    rec_cap = runner.run_job(job2)
+    assert rec_cap.submitted is False
+    assert rec_cap.status == "submission_blocked"
+    assert rec_cap.error == "daily_submission_cap_reached"
+
+    # Circuit breaker open blocks processing
+    settings.max_applications_per_day = 10
+    for _ in range(5):
+        record_failure(test_db, "greenhouse", "form_fetch_failed", "form_fetch", retryable=True, normalized_error="503")
+    rec_cb = runner.run_job(job2)
+    assert rec_cb.submitted is False
+    assert rec_cb.status == "circuit_open"
+
+
+def test_autonomous_browser_exception_releases_claimed_attempt(test_db, tmp_path, candidate_profile, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.models import ApplicationAttempt
+
+    job = Job(
+        id="job-crash-1",
+        source="greenhouse",
+        external_id="req-crash-1",
+        url="https://boards.greenhouse.io/crashco/jobs/1",
+        company="CrashCo",
+        title="Reliability Engineer",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=92.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    mock_provider = MagicMock()
+    mock_provider.fetch.return_value = RealForm(
+        platform="greenhouse",
+        source="greenhouse",
+        url=job.url,
+        title=job.title,
+        controls=[
+            FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True, name="first_name"),
+        ],
+    )
+    monkeypatch.setattr(
+        "app.autonomous_loop.fill_application_form",
+        AsyncMock(side_effect=RuntimeError("playwright target crashed")),
+    )
+
+    set_flag(test_db, "allow_live_submission", True, "test")
+    set_flag(test_db, "adapter.greenhouse", True, "enable")
+    settings = Settings(allow_live_submission=True, application_mode="autonomous", max_applications_per_day=5)
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=settings,
+        config=AutonomousConfig(allow_live_submission=True, min_score_threshold=70.0, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+
+    rec = runner.run_job(job)
+    assert rec.submitted is False
+    assert rec.status == "fill_failed"
+    assert "playwright target crashed" in (rec.error or "")
+
+    attempt = test_db.execute(select(ApplicationAttempt).where(ApplicationAttempt.job_id == job.id)).scalar_one()
+    assert attempt.claim_state == "unknown"

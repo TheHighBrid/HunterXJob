@@ -510,7 +510,7 @@ def trigger_autonomous_run(
     headed: bool = False,
 ) -> dict[str, object]:
     from app.autonomous_loop import AutonomousConfig, AutonomousRunner
-    from app.flags import is_enabled
+    from app.flags import is_enabled, kill_switch_engaged, submit_kill_switch_engaged
 
     try:
         want_live = True if live is None else bool(live)
@@ -518,6 +518,8 @@ def trigger_autonomous_run(
             want_live
             and current.allow_live_submission
             and is_enabled(db, "allow_live_submission")
+            and not kill_switch_engaged(db)
+            and not submit_kill_switch_engaged(db)
         )
         runner = AutonomousRunner(
             db,
@@ -601,7 +603,7 @@ def run_job_autonomous(
     headed: bool | None = None,
 ) -> dict[str, object]:
     from app.autonomous_loop import AutonomousConfig, AutonomousRunner
-    from app.flags import is_enabled
+    from app.flags import is_enabled, kill_switch_engaged, submit_kill_switch_engaged
     from app.models import Job
 
     job = db.get(Job, job_id)
@@ -609,7 +611,13 @@ def run_job_autonomous(
         raise HTTPException(404, f"Job {job_id} not found")
 
     try:
-        live = bool(not dry_run and current.allow_live_submission and is_enabled(db, "allow_live_submission"))
+        live = bool(
+            not dry_run
+            and current.allow_live_submission
+            and is_enabled(db, "allow_live_submission")
+            and not kill_switch_engaged(db)
+            and not submit_kill_switch_engaged(db)
+        )
         use_headed = live if headed is None else headed
         runner = AutonomousRunner(
             db,

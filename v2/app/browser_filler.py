@@ -591,7 +591,15 @@ async def _fill_input_by_heuristics(
 
     try:
         if control_type == "file":
-            return
+            return FieldFillReport(
+                key=key,
+                control_type="file",
+                selector_used=selector_used,
+                attempted_value=val_str,
+                read_back_value=None,
+                matched=False,
+                error="File inputs must be attached via files parameter",
+            )
         if tag == "button":
             await locator.click()
             await locator.dispatch_event("change")
@@ -1425,11 +1433,12 @@ async def fill_application_form(
                 from app.submission_engine import execute_live_submission as _default_submit
 
                 challenge = await detect_captcha(page)
-                if challenge.detected and challenge.sitekey and captcha_solver:
+                if challenge.detected and not challenge.resolved and challenge.sitekey and captcha_solver:
                     token = await captcha_solver.solve(
-                        challenge.captcha_type, challenge.sitekey, page.url
+                        challenge.captcha_type or "recaptcha", challenge.sitekey, page.url
                     )
-                    await inject_captcha_token(page, challenge, token)
+                    if token:
+                        await inject_captcha_token(page, challenge, token)
 
                 submit_fn = live_submit_fn or _default_submit
                 sub_res = await submit_fn(

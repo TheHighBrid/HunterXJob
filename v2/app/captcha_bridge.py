@@ -134,6 +134,9 @@ async def detect_captcha(page: Any) -> CaptchaChallenge:
 
 async def inject_captcha_token(page: Any, challenge: CaptchaChallenge, token: str) -> bool:
     """Inject a resolved token into the page DOM and trigger relevant callbacks."""
+    if not token or not str(token).strip():
+        logger.warning("Refusing to inject empty CAPTCHA token")
+        return False
     if not challenge.selector:
         challenge.selector = '[name="g-recaptcha-response"]'
 
@@ -236,7 +239,7 @@ class CloudCaptchaSolver:
     Supports 2Captcha, CapSolver, and Anti-Captcha HTTP API protocols:
     - Submits challenge task (sitekey + page_url).
     - Polls for completion token.
-    - Injects the resolved token directly into the Playwright DOM.
+    - Returns the resolved token for DOM injection by the caller.
     """
 
     def __init__(
@@ -244,27 +247,63 @@ class CloudCaptchaSolver:
         api_key: str | None = None,
         provider: str = "2captcha",
         base_url: str | None = None,
+        poll_interval_seconds: float = 3.0,
+        timeout_seconds: float = 90.0,
     ) -> None:
         self.api_key = api_key or ""
-        self.provider = provider.lower()
-        self.base_url = base_url or ("https://api.capsolver.com" if "capsolver" in self.provider else "https://2captcha.com")
+        self.provider = (provider or "2captcha").lower()
+        if base_url:
+            self.base_url = base_url.rstrip("/")
+        elif "capsolver" in self.provider:
+            self.base_url = "https://api.capsolver.com"
+        elif "anti" in self.provider:
+            self.base_url = "https://api.anti-captcha.com"
+        else:
+            self.base_url = "https://api.2captcha.com"
+        self.poll_interval_seconds = max(0.0, float(poll_interval_seconds))
+        self.timeout_seconds = max(1.0, float(timeout_seconds))
 
-    async def solve(self, challenge: CaptchaChallenge, page_url: str, timeout_seconds: float = 90.0) -> str | None:
-        """Resolve a detected challenge using cloud solving service."""
-        if not self.api_key or not challenge.sitekey:
-            logger.warning("CloudCaptchaSolver called without API key or sitekey")
+    async def solve(
+        self,
+        captcha_type_or_challenge: str | CaptchaChallenge,
+        sitekey_or_page_url: str = "",
+        page_url: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> str | None:
+        """Resolve a detected challenge using a cloud solving service.
+
+        Implements ``CaptchaSolver.solve(captcha_type, sitekey, page_url)`` while
+        remaining compatible with ``solve(challenge, page_url)`` calls.
+        """
+        if isinstance(captcha_type_or_challenge, CaptchaChallenge):
+            captcha_type = captcha_type_or_challenge.captcha_type or "recaptcha"
+            sitekey = captcha_type_or_challenge.sitekey or ""
+            target_url = sitekey_or_page_url
+        else:
+            captcha_type = captcha_type_or_challenge or "recaptcha"
+            sitekey = sitekey_or_page_url
+            target_url = page_url or ""
+
+        if not self.api_key or not sitekey or not target_url:
+            logger.warning("CloudCaptchaSolver called without API key, sitekey, or page URL")
             return None
 
         import httpx
 
+        turnstile_task = (
+            "AntiTurnstileTaskProxyLess"
+            if "capsolver" in self.provider
+            else "TurnstileTaskProxyless"
+        )
         task_type_map = {
             "recaptcha": "ReCaptchaV2TaskProxyLess",
             "recaptcha_v2": "ReCaptchaV2TaskProxyLess",
             "recaptcha_v3": "ReCaptchaV3TaskProxyLess",
             "hcaptcha": "HCaptchaTaskProxyLess",
-            "turnstile": "AntiTurnstileTaskProxyLess",
+            "turnstile": turnstile_task,
         }
-        task_type = task_type_map.get(challenge.captcha_type or "recaptcha", "ReCaptchaV2TaskProxyLess")
+        task_type = task_type_map.get(captcha_type.lower(), "ReCaptchaV2TaskProxyLess")
+        effective_timeout = self.timeout_seconds if timeout_seconds is None else max(1.0, float(timeout_seconds))
 
         async with httpx.AsyncClient(timeout=15.0) as client:
             try:
@@ -273,11 +312,12 @@ class CloudCaptchaSolver:
                     "clientKey": self.api_key,
                     "task": {
                         "type": task_type,
-                        "websiteURL": page_url,
-                        "websiteKey": challenge.sitekey,
+                        "websiteURL": target_url,
+                        "websiteKey": sitekey,
                     },
                 }
                 res = await client.post(f"{self.base_url}/createTask", json=create_payload)
+                res.raise_for_status()
                 data = res.json()
                 if data.get("errorId", 0) != 0 or not data.get("taskId"):
                     logger.error("CloudCaptchaSolver task creation failed: %s", data)
@@ -287,14 +327,22 @@ class CloudCaptchaSolver:
                 logger.info("CloudCaptchaSolver created task %s for %s", task_id, task_type)
 
                 # 2. Poll for Result
-                start = asyncio.get_event_loop().time()
-                while asyncio.get_event_loop().time() - start < timeout_seconds:
-                    await asyncio.sleep(3.0)
+                loop = asyncio.get_running_loop()
+                start = loop.time()
+                while loop.time() - start < effective_timeout:
+                    if self.poll_interval_seconds > 0:
+                        await asyncio.sleep(self.poll_interval_seconds)
+                    else:
+                        await asyncio.sleep(0)
                     poll_res = await client.post(
                         f"{self.base_url}/getTaskResult",
                         json={"clientKey": self.api_key, "taskId": task_id},
                     )
+                    poll_res.raise_for_status()
                     poll_data = poll_res.json()
+                    if poll_data.get("errorId", 0) != 0:
+                        logger.error("CloudCaptchaSolver polling errorId: %s", poll_data)
+                        return None
                     status = poll_data.get("status")
 
                     if status == "ready":
@@ -302,12 +350,13 @@ class CloudCaptchaSolver:
                         token = solution.get("gRecaptchaResponse") or solution.get("token") or solution.get("text")
                         if token:
                             logger.info("CloudCaptchaSolver resolved token for task %s", task_id)
-                            return token
-                    elif status == "processing":
-                        continue
-                    else:
-                        logger.error("CloudCaptchaSolver polling error: %s", poll_data)
+                            return str(token)
+                        logger.error("CloudCaptchaSolver ready response missing token: %s", poll_data)
                         return None
+                    if status == "processing":
+                        continue
+                    logger.error("CloudCaptchaSolver polling error: %s", poll_data)
+                    return None
 
             except Exception as exc:
                 logger.error("CloudCaptchaSolver exception: %s", exc)

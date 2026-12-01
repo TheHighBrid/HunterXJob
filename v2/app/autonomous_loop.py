@@ -28,6 +28,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.adapter_runtime import ADAPTER_CATALOG, platform_for_job
 from app.answer_vault import AnswerVault
 from app.browser_filler import (
     _fill_single_field,
@@ -38,7 +39,7 @@ from app.browser_filler import (
 from app.captcha_bridge import MockCaptchaSolver, detect_captcha, inject_captcha_token
 from app.config import Settings, get_settings
 from app.dedup import duplicate_guard
-from app.flags import is_enabled, kill_switch_engaged
+from app.flags import DEFAULT_FLAGS, is_enabled, kill_switch_engaged, submit_kill_switch_engaged
 from app.follow_up import schedule_follow_up
 from app.job_liveness import CheckContext, ensure_live
 from app.knowledge_book import KnowledgeBook
@@ -50,11 +51,19 @@ from app.models import (
     PipelineStage,
     iso_utc,
 )
-from app.pipeline import score_pending_jobs
+from app.pipeline import _claim_attempt_key, _finalize_attempt, score_pending_jobs
 from app.profile import verified_profile
 from app.real_forms import LiveFormProvider
 from app.render import render_pdf_bytes
-from app.submission_engine import execute_live_submission
+from app.scheduler import (
+    day_start_utc,
+    in_quiet_hours,
+    is_circuit_open,
+    local_now,
+    record_failure,
+    record_success,
+    submissions_today,
+)
 from app.submission_engine import (
     SubmissionResult,
     execute_live_submission,
@@ -150,6 +159,47 @@ class AutonomousRunner:
         out_dir.mkdir(parents=True, exist_ok=True)
         return await self._process_job(job, book, out_dir)
 
+    def _live_submission_block_reason(
+        self,
+        platform: str | None = None,
+        portal_key: str | None = None,
+    ) -> str | None:
+        """Return a block reason string if live submission is disallowed, else None."""
+        if kill_switch_engaged(self.db):
+            return "global_kill_switch_engaged"
+        if submit_kill_switch_engaged(self.db):
+            return "global_submit_kill_switch_engaged"
+        if not (
+            self.config.allow_live_submission
+            and self.settings.allow_live_submission
+            and is_enabled(self.db, "allow_live_submission")
+        ):
+            return "live_submission_locked"
+        if self.config.unattended_mode and not is_enabled(self.db, "unattended_mode"):
+            return "unattended_mode_disabled"
+        if self.config.unattended_mode and in_quiet_hours(
+            local_now(self.settings),
+            self.settings.quiet_hours_start,
+            self.settings.quiet_hours_end,
+        ):
+            return "quiet_hours"
+        if submissions_today(self.db, day_start_utc(self.settings)) >= self.settings.max_applications_per_day:
+            return "daily_submission_cap_reached"
+        if platform:
+            info = ADAPTER_CATALOG.get(platform)
+            if info is not None:
+                if info.feature_flag and info.feature_flag in DEFAULT_FLAGS and not is_enabled(self.db, info.feature_flag):
+                    return f"adapter_disabled:{platform}"
+                if info.maturity.value == "detect_only":
+                    return f"adapter_detect_only:{platform}"
+            if is_circuit_open(self.db, platform):
+                return f"circuit_open:{platform}"
+        if portal_key:
+            portal_flag = f"adapter.{portal_key.lower()}"
+            if portal_flag in DEFAULT_FLAGS and not is_enabled(self.db, portal_flag):
+                return f"portal_disabled:{portal_key}"
+        return None
+
     async def run_async(self) -> AutonomousRunSummary:
         summary = AutonomousRunSummary(started_at=datetime.now(UTC).isoformat())
 
@@ -170,11 +220,12 @@ class AutonomousRunner:
             score_pending_jobs(self.db, self.settings, facts_text, use_ai=False)
 
         # 4. Query candidate jobs (prioritizing validated/ready jobs for live runs)
-        can_submit_live = (
+        live_requested = bool(
             self.config.allow_live_submission
             and self.settings.allow_live_submission
             and is_enabled(self.db, "allow_live_submission")
         )
+        can_submit_live = live_requested and (self._live_submission_block_reason() is None)
         target_stages = [
             PipelineStage.ready_to_apply.value,
             PipelineStage.approved.value,
@@ -215,6 +266,12 @@ class AutonomousRunner:
                         summary.aborted_by_kill_switch = True
                         break
 
+                    if live_requested:
+                        global_block = self._live_submission_block_reason()
+                        if global_block is not None:
+                            logger.warning("Stopping autonomous live run: %s", global_block)
+                            break
+
                     if summary.submitted_live + summary.verified_dry_runs >= self.config.max_applications:
                         break
 
@@ -238,6 +295,11 @@ class AutonomousRunner:
                         logger.info("Deferring %s for company '%s' (company already submitted in this cycle)", job.title, job.company)
                         continue
 
+                    job_platform = platform_for_job(job)
+                    if is_circuit_open(self.db, job_platform):
+                        logger.info("Deferring %s (%s): circuit breaker is open", job.title, job_platform)
+                        continue
+
                     summary.shortlisted += 1
 
                     # 5b. Deduplication check
@@ -255,7 +317,6 @@ class AutonomousRunner:
                             continue
 
                     # Process single application
-                    job_platform = getattr(job, "platform", "unknown") or "generic"
                     logger.info("▶ Processing [%d/%d] %s at %s (platform: %s)", summary.shortlisted, self.config.max_applications, job.title, job.company, job_platform)
                     record = await self._process_job(job, book, out_dir)
                     summary.records.append(record)
@@ -268,6 +329,9 @@ class AutonomousRunner:
                     elif record.status == "dry_run_verified":
                         summary.verified_dry_runs += 1
                         logger.info("✓ Dry run verified: %s at %s", job.title, job.company)
+                    elif record.status == "duplicate_blocked":
+                        summary.skipped_duplicates += 1
+                        logger.info("Skipping duplicate attempt: %s at %s (%s)", job.title, job.company, record.error)
                     else:
                         summary.errors += 1
                         logger.warning("✗ Failed (%s): %s at %s - %s", record.status, job.title, job.company, record.error)
@@ -318,13 +382,28 @@ class AutonomousRunner:
 
         job_dir = out_dir / f"job_{job.id}"
         job_dir.mkdir(parents=True, exist_ok=True)
-        platform = getattr(job, "platform", "unknown") or "generic"
+        platform = platform_for_job(job)
 
-        can_submit_live = (
+        if is_circuit_open(self.db, platform):
+            return AutonomousApplicationRecord(
+                job_id=job.id,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="circuit_open",
+                submitted=False,
+                error=f"circuit_open:{platform}",
+            )
+
+        live_requested = bool(
             self.config.allow_live_submission
             and self.settings.allow_live_submission
             and is_enabled(self.db, "allow_live_submission")
         )
+        can_submit_live = live_requested and (self._live_submission_block_reason(platform) is None)
 
         adapter = HunterXJobAdapter(session=self.db, project="hunterxjob")
         with adapter.start_application_run(
@@ -334,6 +413,23 @@ class AutonomousRunner:
             platform=platform,
             is_dry_run=not can_submit_live,
         ) as run_ctx:
+            if live_requested:
+                early_block = self._live_submission_block_reason(platform)
+                if early_block is not None:
+                    run_ctx.fail_run("SAFETY_SUBMISSION_BLOCKED", early_block)
+                    return AutonomousApplicationRecord(
+                        job_id=job.id,
+                        company=job.company,
+                        title=job.title,
+                        url=job.url,
+                        platform=platform,
+                        score=float(job.final_score or 0.0),
+                        stage=job.stage,
+                        status="submission_blocked",
+                        submitted=False,
+                        error=early_block,
+                    )
+
             # 1. Tailor materials
             job_ctx = JobContext(
                 title=job.title,
@@ -383,6 +479,14 @@ class AutonomousRunner:
             try:
                 real_form = self.form_provider.fetch(job)
             except Exception as exc:
+                record_failure(
+                    self.db,
+                    platform,
+                    "form_fetch_failed",
+                    "form_fetch",
+                    retryable=True,
+                    normalized_error=str(exc),
+                )
                 run_ctx.fail_run("WORKFLOW_FORM_FETCH_FAILED", str(exc))
                 return AutonomousApplicationRecord(
                     job_id=job.id,
@@ -418,11 +522,11 @@ class AutonomousRunner:
                 for corr in corrections:
                     logger.info("Truth Guard enforced correction: %s", corr)
 
-            # 4. Execute Browser Form Fill & Optional Live Submission (Single Browser Session)
+            # 4. Resolve Portal Mapping & Enforce Live Safety + Idempotency Gates
             sc_path = job_dir / "pre_submit.png"
             post_sc_path = job_dir / "post_submit.png"
 
-            shared_browser = await self._acquire_shared_browser()
+            matched_portal_key: str | None = None
             portal_key: str | None = None
             portal_account: str | None = None
             try:
@@ -430,13 +534,82 @@ class AutonomousRunner:
                 from app.portal_mappings import match_portal_for_url
 
                 matched_portal = match_portal_for_url(real_form.url, job.company or "")
-                candidate_portal = matched_portal.portal_key if matched_portal else real_form.platform
+                matched_portal_key = matched_portal.portal_key if matched_portal else None
+                candidate_portal = matched_portal_key or real_form.platform
                 enrolled = find_enrolled_credential(candidate_portal)
                 if enrolled:
                     portal_key = str(enrolled.get("portal") or "") or None
                     portal_account = str(enrolled.get("account") or "") or None
             except Exception as exc:
                 logger.debug("Portal credential lookup skipped: %s", exc)
+
+            if live_requested:
+                live_block = self._live_submission_block_reason(real_form.platform, matched_portal_key or portal_key)
+                if live_block is not None:
+                    run_ctx.fail_run("SAFETY_SUBMISSION_BLOCKED", live_block)
+                    return AutonomousApplicationRecord(
+                        job_id=job.id,
+                        company=job.company,
+                        title=job.title,
+                        url=job.url,
+                        platform=real_form.platform,
+                        score=float(job.final_score or 0.0),
+                        stage=job.stage,
+                        status="submission_blocked",
+                        submitted=False,
+                        error=live_block,
+                    )
+
+            # Ensure an Application row exists before claiming an atomic live attempt key
+            application = self.db.execute(select(Application).where(Application.job_id == job.id)).scalar_one_or_none()
+            if application is None:
+                application = Application(
+                    job_id=job.id,
+                    stage=job.stage,
+                    mode="autonomous" if can_submit_live else "dry_run",
+                    adapter_name=real_form.platform,
+                    adapter_maturity="certified_autonomous" if can_submit_live else "dry_run",
+                )
+                self.db.add(application)
+                self.db.commit()
+                self.db.refresh(application)
+
+            attempt = None
+            if can_submit_live:
+                answer_hash = hashlib.sha256(
+                    json.dumps(answers, sort_keys=True, default=str).encode("utf-8")
+                ).hexdigest()
+                attachment_hash = (
+                    hashlib.sha256(resume_pdf.read_bytes()).hexdigest()
+                    if resume_pdf.is_file()
+                    else None
+                )
+                try:
+                    attempt = _claim_attempt_key(
+                        self.db,
+                        applicant_id=application.id,
+                        requisition_id=job.external_id or job.id,
+                        job=job,
+                        application=application,
+                        answer_hash=answer_hash,
+                        attachment_hash=attachment_hash,
+                    )
+                except RuntimeError as exc:
+                    run_ctx.fail_run("SAFETY_DUPLICATE_ATTEMPT_BLOCKED", str(exc))
+                    return AutonomousApplicationRecord(
+                        job_id=job.id,
+                        company=job.company,
+                        title=job.title,
+                        url=job.url,
+                        platform=real_form.platform,
+                        score=float(job.final_score or 0.0),
+                        stage=job.stage,
+                        status="duplicate_blocked",
+                        submitted=False,
+                        error=str(exc),
+                    )
+
+            shared_browser = await self._acquire_shared_browser()
 
             fill_kwargs: dict[str, Any] = {
                 "url": real_form.url,
@@ -458,7 +631,33 @@ class AutonomousRunner:
             if portal_key and portal_account and "portal_key" in filler_params:
                 fill_kwargs["portal_key"] = portal_key
                 fill_kwargs["portal_account"] = portal_account
-            fill_res = await fill_application_form(**fill_kwargs)
+            try:
+                fill_res = await fill_application_form(**fill_kwargs)
+            except Exception as exc:
+                err = f"Browser form execution failed: {exc}"
+                if attempt is not None:
+                    _finalize_attempt(self.db, attempt, state="unknown", error=err)
+                record_failure(
+                    self.db,
+                    real_form.platform,
+                    "browser_fill_exception",
+                    "submit" if can_submit_live else "dry_run",
+                    retryable=True,
+                    normalized_error=err,
+                )
+                run_ctx.fail_run("WORKFLOW_BROWSER_EXECUTION_FAILED", err)
+                return AutonomousApplicationRecord(
+                    job_id=job.id,
+                    company=job.company,
+                    title=job.title,
+                    url=job.url,
+                    platform=real_form.platform,
+                    score=float(job.final_score or 0.0),
+                    stage=job.stage,
+                    status="fill_failed",
+                    submitted=False,
+                    error=err,
+                )
 
             # Record telemetry for field fills
             for k, val in answers.items():
@@ -470,19 +669,6 @@ class AutonomousRunner:
                     success=k not in fill_res.unmatched_fields,
                     error_msg=f"Unmatched field: {k}" if k in fill_res.unmatched_fields else None,
                 )
-
-            # Ensure an Application row exists and stays synchronized with job state
-            application = self.db.execute(select(Application).where(Application.job_id == job.id)).scalar_one_or_none()
-            if application is None:
-                application = Application(
-                    job_id=job.id,
-                    stage=job.stage,
-                    mode="autonomous" if can_submit_live else "dry_run",
-                    adapter_name=real_form.platform,
-                    adapter_maturity="certified_autonomous" if can_submit_live else "dry_run",
-                )
-                self.db.add(application)
-                self.db.flush()
 
             options_map = {ctrl.key: list(getattr(ctrl, "options", []) or []) for ctrl in real_form.controls}
             section_map = {ctrl.key: str(getattr(ctrl, "section", "application") or "application") for ctrl in real_form.controls}
@@ -580,6 +766,8 @@ class AutonomousRunner:
                     update_application=False,
                 )
                 self.db.commit()
+                if attempt is not None:
+                    _finalize_attempt(self.db, attempt, state="needs_review", error=err)
                 adapter.complete_application_run(
                     ctx=run_ctx,
                     success=False,
@@ -647,6 +835,9 @@ class AutonomousRunner:
                         open_t.status = "auto_closed"
                         open_t.resolved_at = datetime.now(UTC)
                     self.db.commit()
+                    if attempt is not None:
+                        _finalize_attempt(self.db, attempt, state="submitted")
+                    record_success(self.db, real_form.platform)
 
                     # Schedule 7 and 14-day follow-up
                     schedule_follow_up(self.db, job.id)
@@ -728,6 +919,21 @@ class AutonomousRunner:
                             hold=False,
                         )
                     self.db.commit()
+                    if attempt is not None:
+                        attempt_state = (
+                            "needs_review"
+                            if ("Blocked live submit" in err or "Could not locate" in err)
+                            else "unknown"
+                        )
+                        _finalize_attempt(self.db, attempt, state=attempt_state, error=err)
+                    record_failure(
+                        self.db,
+                        real_form.platform,
+                        "submission_uncertain",
+                        "submit",
+                        retryable=False,
+                        normalized_error=err,
+                    )
                     adapter.complete_application_run(
                         ctx=run_ctx,
                         success=False,
@@ -753,6 +959,14 @@ class AutonomousRunner:
                 application.stage = PipelineStage.needs_review.value
                 job.stage = PipelineStage.needs_review.value
                 self.db.commit()
+                record_failure(
+                    self.db,
+                    real_form.platform,
+                    "dry_run_fill_failed",
+                    "dry_run",
+                    retryable=False,
+                    normalized_error=err,
+                )
                 adapter.complete_application_run(
                     ctx=run_ctx,
                     success=False,
@@ -817,6 +1031,7 @@ class AutonomousRunner:
             )
             job.stage = PipelineStage.ready_to_apply.value
             self.db.commit()
+            record_success(self.db, real_form.platform)
 
             return AutonomousApplicationRecord(
                 job_id=job.id,

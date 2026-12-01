@@ -196,3 +196,123 @@ def test_submission_evidence_ledger_integration():
     assert evidence.sufficient is True
     assert evidence.candidate_id == "APP-987654"
     assert app.stage == PipelineStage.submitted.value
+
+
+def test_cloud_captcha_solver_protocol_and_live_submission(monkeypatch, tmp_path):
+    """CloudCaptchaSolver implements CaptchaSolver.solve(type, sitekey, url) and works in execute_live_submission."""
+    import httpx
+    from app.captcha_bridge import CaptchaChallenge, CloudCaptchaSolver
+
+    requests_seen = []
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            self.poll_count = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None):
+            requests_seen.append((url, json))
+            if url.endswith("/createTask"):
+                return _FakeResp({"errorId": 0, "taskId": "task-999"})
+            self.poll_count += 1
+            if self.poll_count == 1:
+                return _FakeResp({"errorId": 0, "status": "processing"})
+            return _FakeResp({
+                "errorId": 0,
+                "status": "ready",
+                "solution": {"gRecaptchaResponse": "cloud-solved-token-42"},
+            })
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    solver_2cap = CloudCaptchaSolver(api_key="key-2cap", provider="2captcha", poll_interval_seconds=0.0)
+    assert solver_2cap.base_url == "https://api.2captcha.com"
+    solver_cap = CloudCaptchaSolver(api_key="key-cap", provider="capsolver", poll_interval_seconds=0.0)
+    assert solver_cap.base_url == "https://api.capsolver.com"
+
+    # Protocol call: solve(captcha_type, sitekey, page_url)
+    turnstile_tok = asyncio.run(solver_2cap.solve("turnstile", "ts-sitekey", "https://example.com/apply"))
+    assert turnstile_tok == "cloud-solved-token-42"
+    assert requests_seen[0][1]["task"]["type"] == "TurnstileTaskProxyless"
+
+    # CapSolver uses AntiTurnstileTaskProxyLess
+    cap_tok = asyncio.run(solver_cap.solve("turnstile", "ts-sitekey", "https://example.com/apply"))
+    assert cap_tok == "cloud-solved-token-42"
+    assert any(req[1]["task"]["type"] == "AntiTurnstileTaskProxyLess" for req in requests_seen if "task" in req[1])
+
+    # Backward-compatible CaptchaChallenge call
+    compat_tok = asyncio.run(
+        solver_2cap.solve(CaptchaChallenge(detected=True, captcha_type="hcaptcha", sitekey="hc-key"), "https://example.com/apply")
+    )
+    assert compat_tok == "cloud-solved-token-42"
+
+    # End-to-end execute_live_submission with CloudCaptchaSolver
+    async def _run_submit():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("""
+            <html><body>
+              <form id="job-app">
+                <div class="g-recaptcha" data-sitekey="sitekey-cloud-1"></div>
+                <textarea name="g-recaptcha-response"></textarea>
+                <button type="submit" id="submit_app">Submit Application</button>
+              </form>
+              <script>
+                document.getElementById('job-app').addEventListener('submit', function(e) {
+                  e.preventDefault();
+                  const tok = document.querySelector('[name="g-recaptcha-response"]').value;
+                  document.body.innerHTML = tok === 'cloud-solved-token-42'
+                    ? '<h1>Thank you for applying!</h1><p>Reference ID: CLOUD-2026-88</p>'
+                    : '<h1>Missing CAPTCHA</h1>';
+                });
+              </script>
+            </body></html>
+            """)
+            res = await execute_live_submission(
+                page,
+                allow_live_submit=True,
+                captcha_solver=solver_2cap,
+                screenshot_path=tmp_path / "cloud_post_submit.png",
+            )
+            await browser.close()
+            return res
+
+    sub_res = asyncio.run(_run_submit())
+    assert sub_res.status == "submitted"
+    assert sub_res.success is True
+    assert sub_res.captcha_detected is True
+    assert sub_res.captcha_resolved is True
+    assert sub_res.candidate_id == "CLOUD-2026-88"
+
+
+def test_inject_captcha_token_rejects_empty_token():
+    from app.captcha_bridge import CaptchaChallenge
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("<textarea name='g-recaptcha-response'></textarea>")
+            challenge = CaptchaChallenge(detected=True, captcha_type="recaptcha", sitekey="k")
+            assert await inject_captcha_token(page, challenge, "") is False
+            assert await inject_captcha_token(page, challenge, "   ") is False
+            assert challenge.resolved is False
+            await browser.close()
+
+    asyncio.run(_run())
