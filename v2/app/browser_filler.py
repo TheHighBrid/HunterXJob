@@ -144,6 +144,32 @@ async def _find_input_for_key(
     return None, ""
 
 
+async def _match_choice_in_elements(elements: Any, value_hint: Any) -> tuple[Any, str] | None:
+    """Return the matching radio/checkbox element and its type from a locator collection."""
+    str_hint = str(value_hint).strip().lower()
+    el_count = await elements.count()
+    for idx in range(el_count):
+        r = elements.nth(idx)
+        label_text = await r.evaluate(
+            """el => {
+                if (el.labels && el.labels[0]) return el.labels[0].innerText || '';
+                const parent = el.closest('label') || el.parentElement;
+                return parent ? parent.innerText || '' : '';
+            }"""
+        )
+        label_low = label_text.strip().lower()
+        val_attr = (await r.get_attribute("value") or "").strip().lower()
+        if (
+            (label_low and (str_hint in label_low or label_low in str_hint))
+            or val_attr == str_hint
+            or (str_hint in ("yes", "true", "1") and val_attr == "yes")
+            or (str_hint in ("no", "false", "0") and val_attr == "no")
+        ):
+            opt_type = (await r.get_attribute("type")) or "choice"
+            return r, opt_type
+    return None
+
+
 async def _find_input_in_target(
     page: Any,
     key: str,
@@ -252,19 +278,10 @@ async def _find_input_in_target(
                                 return btn_el, f'[data-field-path="{k}"] button:{b_text}'
                     # Check radio or checkbox buttons inside container matching value_hint
                     c_options = container.locator('input[type="radio"], input[type="checkbox"]')
-                    co_count = await c_options.count()
-                    if co_count > 0:
-                        for idx in range(co_count):
-                            r = c_options.nth(idx)
-                            label_text = await r.evaluate("""el => {
-                                if (el.labels && el.labels[0]) return el.labels[0].innerText || '';
-                                const parent = el.closest('label') || el.parentElement;
-                                return parent ? parent.innerText || '' : '';
-                            }""")
-                            val_attr = (await r.get_attribute("value") or "").lower()
-                            if v_str in label_text.strip().lower() or label_text.strip().lower() in v_str or val_attr == v_str:
-                                opt_type = (await r.get_attribute("type")) or "option"
-                                return r, f'[data-field-path="{k}"] {opt_type}:{v_str[:30]}'
+                    matched_choice = await _match_choice_in_elements(c_options, value_hint)
+                    if matched_choice is not None:
+                        r, opt_type = matched_choice
+                        return r, f'[data-field-path="{k}"] {opt_type}:{v_str[:30]}'
                 inputs = container.locator('input:not([type="hidden"]), select, textarea')
                 if await inputs.count() > 0 and await inputs.first.is_visible():
                     return inputs.first, f'[data-field-path="{k}"] input'
@@ -289,18 +306,10 @@ async def _find_input_in_target(
                 el_count = await elements.count()
                 if el_count > 0:
                     if value_hint is not None:
-                        str_hint = str(value_hint).strip().lower()
-                        for idx in range(el_count):
-                            r = elements.nth(idx)
-                            label_text = await r.evaluate("""el => {
-                                if (el.labels && el.labels[0]) return el.labels[0].innerText || '';
-                                const parent = el.closest('label') || el.parentElement;
-                                return parent ? parent.innerText || '' : '';
-                            }""")
-                            val_attr = (await r.get_attribute("value") or "").lower()
-                            if str_hint in label_text.lower() or label_text.lower() in str_hint or val_attr == str_hint or (str_hint in ("yes", "true", "1") and val_attr == "yes") or (str_hint in ("no", "false", "0") and val_attr == "no"):
-                                opt_type = (await r.get_attribute("type")) or "choice"
-                                return r, f'{opt_type}:{k}={value_hint}'
+                        matched_choice = await _match_choice_in_elements(elements, value_hint)
+                        if matched_choice is not None:
+                            r, opt_type = matched_choice
+                            return r, f'{opt_type}:{k}={value_hint}'
                     return elements.first, f'choice:{k}'
             except Exception:
                 pass
@@ -351,8 +360,23 @@ async def _find_input_in_target(
         for attr in ("data-automation-id", "data-qa", "data-testid", "data-ui"):
             loc = page.locator(f'[{attr}*="{k}" i]')
             try:
-                if await loc.count() > 0 and await loc.first.is_visible():
-                    return loc.first, f'[{attr}*="{k}"]'
+                count = min(await loc.count(), 5)
+                for idx in range(count):
+                    candidate = loc.nth(idx)
+                    if not await candidate.is_visible():
+                        continue
+                    tag = await candidate.evaluate("el => el.tagName.toLowerCase()")
+                    if tag in ("input", "select", "textarea", "button"):
+                        return candidate, f'[{attr}*="{k}"]'
+                    if value_hint is not None:
+                        c_options = candidate.locator('input[type="radio"], input[type="checkbox"]')
+                        matched_choice = await _match_choice_in_elements(c_options, value_hint)
+                        if matched_choice is not None:
+                            r, opt_type = matched_choice
+                            return r, f'[{attr}*="{k}"] {tag}->{opt_type}'
+                    child_input = candidate.locator('input:not([type="hidden"]), select, textarea, button')
+                    if await child_input.count() > 0 and await child_input.first.is_visible():
+                        return child_input.first, f'[{attr}*="{k}"] {tag}->input'
             except Exception:
                 pass
 
@@ -1239,6 +1263,14 @@ async def fill_application_form(
 
                 from app.submission_engine import locate_wizard_next_button
 
+                existing_target_files: dict[str, Path] = {}
+                for file_key, file_val in target_files.items():
+                    file_path = Path(file_val)
+                    if not file_path.is_file():
+                        logger.warning("File for %s does not exist: %s", file_key, file_val)
+                        continue
+                    existing_target_files[file_key] = file_path
+
                 total_steps = max(1, max_wizard_steps) if can_advance_wizard else 1
                 for step_idx in range(1, total_steps + 1):
                     step_hard_failures: list[str] = []
@@ -1259,12 +1291,8 @@ async def fill_application_form(
                             step_hard_failures.append(key)
 
                     # 2. Attach files (e.g. resume, cover_letter) if file inputs are present on this step
-                    for file_key, file_val in target_files.items():
+                    for file_key, file_path in existing_target_files.items():
                         if file_key in attached_file_keys:
-                            continue
-                        file_path = Path(file_val)
-                        if not file_path.is_file():
-                            logger.warning("File for %s does not exist: %s", file_key, file_val)
                             continue
 
                         file_loc, sel_used = await _find_file_input(page, file_key, harness=champion_harness)
@@ -1357,11 +1385,8 @@ async def fill_application_form(
                     )
                     unmatched.append(key)
 
-                for file_key, file_val in target_files.items():
+                for file_key, file_path in existing_target_files.items():
                     if file_key in attached_file_keys:
-                        continue
-                    file_path = Path(file_val)
-                    if not file_path.is_file():
                         continue
                     unmatched.append(file_key)
                     field_reports[file_key] = FieldFillReport(
@@ -1429,6 +1454,7 @@ async def fill_application_form(
                 field_reports=field_reports,
                 unmatched_fields=unmatched,
                 files_attached=files_attached,
+                wizard_steps_completed=wizard_steps_completed,
                 error=str(exc),
             )
         finally:
