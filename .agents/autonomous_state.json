@@ -1,28 +1,20 @@
 {
-  "active_task": "Implement multi-step ATS wizard traversal, Workday data-automation-id selector parity, and Next-vs-Submit guard",
+  "active_task": "Enforce AutonomousRunner safety gates, atomic attempt idempotency, circuit breaker, and CloudCaptchaSolver protocol compatibility",
   "status": "done",
   "issue_id": 9,
-  "branch": "feat/multistep-ats-wizard-and-submit-guard",
-  "commit": "e5cd066b0fb752455cf37614852f92736d74d8ec",
-  "description": "Separate wizard step-advancement buttons (Save and Continue / Next / Suivant) from final submission selectors in v2/app/submission_engine.py; add bounded multi-step wizard traversal, Workday data-automation-id selector aliases, and per-step field/file filling in v2/app/browser_filler.py; add comprehensive multi-step Workday/wizard Playwright tests.",
-  "started_at": "2026-12-01T07:07:20-05:00",
-  "last_updated": "2026-12-01T08:19:30-05:00",
+  "branch": "fix/autonomous-safety-gates-idempotency-and-captcha-solver",
+  "commit": "ce5f09926a6119e4425a94ae6c622aa1c83d6cd2",
+  "description": "Align CloudCaptchaSolver.solve() with the CaptchaSolver protocol and 2Captcha API endpoint; fix browser_filler file-control fallback and empty-token injection guard; enforce submit kill-switch, adapter/portal flags, daily submission caps, circuit breakers, and atomic ApplicationAttempt idempotency claims in AutonomousRunner.",
+  "started_at": "2026-12-01T08:23:30-05:00",
+  "last_updated": "2026-12-01T09:05:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T07:07:20-05:00",
-      "note": "Verified baseline v2 pytest suite (830 passed, 1 skipped, 8 deselected) and mobile Jest suite (10 suites, 99 passed) + tsc. Identified high-priority Issue #9 / Workday gap: submission_engine.py unconditionally lists Workday's bottom-navigation-next-button in SUBMIT_BUTTON_SELECTORS (causing Step 1 'Save and Continue' clicks to fail with submission_uncertain), browser_filler.py only fills Step 1 of multi-step ATS wizards and lacks data-automation-id aliases for Workday fields (authorized_to_work, require_sponsorship, terms_agreement, file-upload-input-ref). Created branch feat/multistep-ats-wizard-and-submit-guard."
+      "timestamp": "2026-12-01T08:23:30-05:00",
+      "note": "Verified baseline suites: v2 pytest -q -m 'not gate1' passed (839 passed, 1 skipped, 8 deselected) and mobile Jest passed (10 suites, 99 tests). Confirmed open issues #30/#31/#32 are already implemented and tested in Gate 1. Identified high-priority correctness & safety gaps: (1) CloudCaptchaSolver.solve() signature mismatches CaptchaSolver protocol (crashes with TypeError in browser_filler/submission_engine) and uses https://2captcha.com instead of https://api.2captcha.com; (2) browser_filler._fill_input_by_heuristics returns None on file inputs and passes falsy CAPTCHA tokens to inject_captcha_token; (3) AutonomousRunner bypasses global_submit_kill_switch, adapter/portal feature flags, daily submission caps, circuit breakers, and atomic ApplicationAttempt idempotency claims. Created branch fix/autonomous-safety-gates-idempotency-and-captcha-solver."
     },
     {
-      "timestamp": "2026-12-01T07:43:49-05:00",
-      "note": "Committed 6f4baa5 on feat/multistep-ats-wizard-and-submit-guard: added is_wizard_next_text(), locate_final_submit_button(), and locate_wizard_next_button() in v2/app/submission_engine.py; added bounded multi-step wizard traversal, _WORKDAY_AUTOMATION_ALIASES, and Workday file-upload matching in v2/app/browser_filler.py; added 8 tests in v2/tests/test_multistep_wizard.py. Full v2 pytest -q -m 'not gate1' passed (838 passed, 1 skipped, 8 deselected)."
-    },
-    {
-      "timestamp": "2026-12-01T08:01:47-05:00",
-      "note": "Committed cc29e58 with _match_choice_in_elements deduplication and container unwrapping for data-automation-id/data-qa/data-testid/data-ui in v2/app/browser_filler.py. Verified compileall and targeted Playwright/API test suites (67 passed across test_browser_filler.py, test_multistep_wizard.py, test_smartrecruiters_and_workday.py, test_dryrun_new_units.py, and test_remote_api.py)."
-    },
-    {
-      "timestamp": "2026-12-01T08:19:30-05:00",
-      "note": "Committed e5cd066 adding test_workday_container_wrapped_automation_ids_and_radios in v2/tests/test_multistep_wizard.py. Verified full v2 suite after final edit: 68 passed (test_multistep_wizard.py, test_remote_api.py, test_browser_filler.py, test_captcha_and_submission.py, test_smartrecruiters_and_workday.py, test_autonomous_loop.py) and 832 passed, 1 skipped, 8 deselected across remaining v2/tests."
+      "timestamp": "2026-12-01T09:05:00-05:00",
+      "note": "Committed ce5f099 on fix/autonomous-safety-gates-idempotency-and-captcha-solver: updated CloudCaptchaSolver.solve() to implement CaptchaSolver protocol + https://api.2captcha.com + TurnstileTaskProxyless/AntiTurnstileTaskProxyLess + backward-compatible CaptchaChallenge support; fixed browser_filler file-control FieldFillReport return and empty CAPTCHA token guard; wired global_submit_kill_switch, adapter/portal feature flags, unattended/quiet-hours/daily-cap checks, circuit breaker recording/gating, and atomic _claim_attempt_key/_finalize_attempt idempotency in AutonomousRunner and main.py autonomous routes. Added 5 unit/integration tests across test_captcha_and_submission.py and test_autonomous_loop.py. Full v2 suite passed: 844 passed, 1 skipped, 8 deselected."
     }
   ]
 }
