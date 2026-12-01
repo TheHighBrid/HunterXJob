@@ -12,6 +12,7 @@ export type SettingsForm = Record<SourceListKey, string> & {
   max_dry_runs_per_day: string;
   max_applications_per_day: string;
   min_match_score: string;
+  min_salary_cad: string;
   cycle_interval_minutes: string;
   cycle_max_dry_runs: string;
   cycle_max_prepare: string;
@@ -31,6 +32,7 @@ export function settingsToForm(settings: ServerSettings): SettingsForm {
     max_dry_runs_per_day: String(settings.max_dry_runs_per_day),
     max_applications_per_day: String(settings.max_applications_per_day),
     min_match_score: String(settings.min_match_score),
+    min_salary_cad: String(settings.min_salary_cad),
     cycle_interval_minutes: String(settings.cycle_interval_minutes),
     cycle_max_dry_runs: String(settings.cycle_max_dry_runs),
     cycle_max_prepare: String(settings.cycle_max_prepare),
@@ -80,6 +82,7 @@ export function buildSettingsPatch(settings: ServerSettings, form: SettingsForm)
     max_dry_runs_per_day: changedNumber(form.max_dry_runs_per_day, settings.max_dry_runs_per_day),
     max_applications_per_day: changedNumber(form.max_applications_per_day, settings.max_applications_per_day),
     min_match_score: changedNumber(form.min_match_score, settings.min_match_score),
+    min_salary_cad: changedNumber(form.min_salary_cad, settings.min_salary_cad),
     cycle_interval_minutes: changedNumber(form.cycle_interval_minutes, settings.cycle_interval_minutes),
     cycle_max_dry_runs: changedNumber(form.cycle_max_dry_runs, settings.cycle_max_dry_runs),
     cycle_max_prepare: changedNumber(form.cycle_max_prepare, settings.cycle_max_prepare),

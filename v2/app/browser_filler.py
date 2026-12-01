@@ -1123,6 +1123,19 @@ async def fill_application_form(
                     logger.warning("Portal sign-in blocked for %s: %s", portal_key, submit_error)
                 except Exception as exc:
                     logger.warning("Portal sign-in skipped for %s: %s", portal_key, exc)
+            else:
+                try:
+                    pw_input = page.locator('input[type="password"]:visible')
+                    app_inputs = page.locator(
+                        'input[type="file"], input[name*="first_name" i]:visible, input[id*="first_name" i]:visible'
+                    )
+                    if await pw_input.count() > 0 and await app_inputs.count() == 0:
+                        portal_auth_blocked = True
+                        submit_error = (
+                            "portal_auth_blocked: login_required (sign-in form detected with no enrolled portal credential)"
+                        )
+                except Exception:
+                    pass
 
             if not portal_auth_blocked:
                 # Fetch latest promoted champion harness in real time for dynamic selector overrides

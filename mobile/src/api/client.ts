@@ -3,6 +3,9 @@ import { getConnection } from "@/store/connection";
 import type {
   AuthCheck,
   Backups,
+  CredentialDeleteResult,
+  CredentialEnroll,
+  CredentialRecord,
   Cycle,
   FactCategory,
   FactRemoved,
@@ -15,6 +18,7 @@ import type {
   KillSwitchRequest,
   MaterialAction,
   MaterialDetail,
+  PortalInfo,
   Profile,
   ProfileFact,
   ProfileImport,
@@ -267,6 +271,12 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
     material: (id: string) => request<MaterialDetail>(`/api/materials/${encodeURIComponent(id)}`),
     approveMaterial: (id: string, note = "") => post<MaterialAction>(`/api/materials/${encodeURIComponent(id)}/approve`, { note }),
     rejectMaterial: (id: string, note = "") => post<MaterialAction>(`/api/materials/${encodeURIComponent(id)}/reject`, { note }),
+
+    portals: () => request<PortalInfo[]>("/api/credentials/portals"),
+    credentials: () => request<CredentialRecord[]>("/api/credentials"),
+    enrollCredential: (payload: CredentialEnroll) => post<CredentialRecord>("/api/credentials", payload),
+    deleteCredential: (portal: string, account: string) =>
+      request<CredentialDeleteResult>(`/api/credentials/${encodeURIComponent(portal)}/${encodeURIComponent(account)}`, { method: "DELETE" }),
   };
 }
 

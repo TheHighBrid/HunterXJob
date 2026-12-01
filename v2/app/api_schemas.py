@@ -81,6 +81,7 @@ class SettingsOut(Out):
     max_dry_runs_per_day: int
     max_applications_per_day: int
     min_match_score: int
+    min_salary_cad: int
     quiet_hours_start: str
     quiet_hours_end: str
     timezone: str
@@ -657,3 +658,35 @@ class SummaryOut(Out):
     review: ReviewSummaryOut
     cycles: CyclesSummaryOut
     history: list[HistoryDayOut]
+
+
+# ------------------------------------------------------------------ credentials
+
+
+class PortalInfoOut(Out):
+    portal_key: str
+    portal_name: str
+    portal_url: str
+    ats_platform: str
+    requires_auth: bool
+    enrolled_accounts: list[str]
+    enrolled: bool
+    notes: str
+
+
+class CredentialRecordOut(Out):
+    portal: str
+    account: str
+    keychain_item: str | None = None
+    sign_in_origin: str | None = None
+    created_at: str | None = None
+    expires_at: str | None = None
+    has_session_state: bool
+
+
+class CredentialDeleteOut(Out):
+    deleted: bool
+    portal: str
+    account: str
+    keychain_deleted: bool
+    session_cleared: bool

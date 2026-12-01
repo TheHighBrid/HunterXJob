@@ -1,9 +1,9 @@
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
-import { RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 
 import { api, describeError } from "@/api/client";
-import type { Backups, ServerSettings } from "@/api/types";
+import type { Backups, CredentialRecord, PortalInfo, ServerSettings } from "@/api/types";
 import { Banner } from "@/components/Banner";
 import { Card, Muted, Row } from "@/components/Card";
 import { LockBanner } from "@/components/LockBanner";
@@ -18,19 +18,30 @@ import { useTheme } from "@/theme";
 import { formatBytes, formatDateTime, parseList } from "@/utils/format";
 import { buildSettingsPatch, settingsToForm, type SettingsForm } from "@/settingsForm";
 
-type SettingsData = { settings: ServerSettings; backups: Backups };
+type SettingsData = {
+  settings: ServerSettings;
+  backups: Backups;
+  portals: PortalInfo[];
+  credentials: CredentialRecord[];
+};
 
 async function loadSettings(): Promise<SettingsData> {
-  const [settings, backups] = await Promise.all([api.settings(), api.backups()]);
-  return { settings, backups };
+  const [settings, backups, portals, credentials] = await Promise.all([
+    api.settings(),
+    api.backups(),
+    api.portals().catch(() => [] as PortalInfo[]),
+    api.credentials().catch(() => [] as CredentialRecord[]),
+  ]);
+  return { settings, backups, portals, credentials };
 }
 
-type NumberKey = "max_dry_runs_per_day" | "max_applications_per_day" | "min_match_score" | "cycle_interval_minutes" | "cycle_max_dry_runs" | "cycle_max_prepare" | "cycle_max_score";
+type NumberKey = "max_dry_runs_per_day" | "max_applications_per_day" | "min_match_score" | "min_salary_cad" | "cycle_interval_minutes" | "cycle_max_dry_runs" | "cycle_max_prepare" | "cycle_max_score";
 
 const NUMBER_FIELDS: { key: NumberKey; label: string; hint: string }[] = [
   { key: "max_dry_runs_per_day", label: "Dry-runs per day", hint: "0-100" },
   { key: "max_applications_per_day", label: "Applications per day", hint: "0-50 per day (autonomous live submission active)" },
   { key: "min_match_score", label: "Minimum match score", hint: "0-100" },
+  { key: "min_salary_cad", label: "Minimum salary (CAD)", hint: "annual CAD floor" },
   { key: "cycle_interval_minutes", label: "Cycle interval (min)", hint: "5-1440" },
   { key: "cycle_max_dry_runs", label: "Dry-runs per cycle", hint: "0-20" },
   { key: "cycle_max_prepare", label: "Drafts per cycle", hint: "0-20" },
@@ -289,6 +300,111 @@ function SourcesCard({ form, set, sources }: FormProps & { sources: ServerSettin
   );
 }
 
+function PortalAccountsCard({
+  portals,
+  credentials,
+  onChanged,
+}: {
+  portals: PortalInfo[];
+  credentials: CredentialRecord[];
+  onChanged: () => void;
+}) {
+  const theme = useTheme();
+  const inputStyle = useInputStyle();
+  const authPortals = useMemo(() => portals.filter((p) => p.requires_auth), [portals]);
+  const [selectedPortal, setSelectedPortal] = useState<string>("rbc");
+  const [account, setAccount] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function handleEnroll() {
+    if (!selectedPortal || !account.trim() || !password) {
+      notify("Missing fields", "Select a portal and enter both your account email and password.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.enrollCredential({ portal: selectedPortal, account: account.trim(), password });
+      setPassword("");
+      notify("Credential saved", `Stored ${selectedPortal} credential in macOS Keychain.`);
+      onChanged();
+    } catch (err) {
+      notify("Enroll failed", describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete(portal: string, acct: string) {
+    setBusy(true);
+    try {
+      await api.deleteCredential(portal, acct);
+      notify("Removed", `Removed ${portal} credential and cleared browser session.`);
+      onChanged();
+    } catch (err) {
+      notify("Delete failed", describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title={`Portal Accounts (${credentials.length})`}>
+      <Muted>Passwords are stored exclusively in the host macOS Keychain and never returned by the API.</Muted>
+      {credentials.map((cred) => (
+        <View key={`${cred.portal}:${cred.account}`} style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.label, { color: theme.text }]}>{cred.portal.toUpperCase()} · {cred.account}</Text>
+            <Muted>{cred.sign_in_origin ?? ""} · {cred.has_session_state ? "Session active" : "Keychain ready"}</Muted>
+          </View>
+          <PrimaryButton title="Remove" variant="secondary" disabled={busy} onPress={() => void handleDelete(cred.portal, cred.account)} />
+        </View>
+      ))}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 4 }}>
+        {(authPortals.length > 0 ? authPortals : portals).map((p) => {
+          const active = selectedPortal === p.portal_key;
+          return (
+            <Pressable
+              key={p.portal_key}
+              onPress={() => setSelectedPortal(p.portal_key)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: active ? theme.primary : theme.border,
+                backgroundColor: active ? theme.primary : theme.surfaceAlt,
+              }}
+            >
+              <Text style={{ color: active ? "#fff" : theme.text, fontSize: 12, fontWeight: "700" }}>
+                {p.portal_name}{p.enrolled ? " ✓" : ""}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+      <TextInput
+        value={account}
+        onChangeText={setAccount}
+        placeholder="Portal account / email"
+        placeholderTextColor={theme.textFaint}
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={inputStyle}
+      />
+      <TextInput
+        value={password}
+        onChangeText={setPassword}
+        placeholder="Portal password"
+        placeholderTextColor={theme.textFaint}
+        secureTextEntry
+        style={inputStyle}
+      />
+      <PrimaryButton title="Enroll in Keychain" loading={busy} onPress={() => void handleEnroll()} />
+    </Card>
+  );
+}
+
 function AiCard({ settings }: { settings: ServerSettings }) {
   return (
     <Card title="AI">
@@ -371,7 +487,7 @@ export default function SettingsScreen() {
     );
   }
 
-  const { settings, backups } = data;
+  const { settings, backups, portals, credentials } = data;
   return (
     <ScreenContainer>
       <ScrollView
@@ -383,6 +499,7 @@ export default function SettingsScreen() {
         <ConnectionCard />
         <SubscriptionCard />
         <ProfileCard />
+        <PortalAccountsCard portals={portals} credentials={credentials} onChanged={() => void reload()} />
         <SafetyCard settings={settings} />
         <AutomationCard form={form} set={set} timezone={settings.timezone} />
         <LimitsCard form={form} set={set} />

@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     allow_live_submission: bool = False
     max_applications_per_day: int = 5
     min_match_score: int = 60
+    min_salary_cad: int = Field(default=60000, ge=0, le=1_000_000)
     quiet_hours_start: str = "23:00"
     quiet_hours_end: str = "07:00"
     # IANA zone used for quiet hours and for "today" in the daily caps.

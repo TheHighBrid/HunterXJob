@@ -80,6 +80,7 @@ def deterministic_gate(
         company=job.company or "",
         location=job.location or "",
         remote=bool(job.remote),
+        salary_floor_cad=getattr(settings, "min_salary_cad", None),
     )
     report_payload: dict[str, object] = {
         "decision": report.decision.value,

@@ -14,6 +14,7 @@ const settings: ServerSettings = {
   max_dry_runs_per_day: 10,
   max_applications_per_day: 5,
   min_match_score: 60,
+  min_salary_cad: 60000,
   quiet_hours_start: "23:00",
   quiet_hours_end: "07:00",
   timezone: "America/Toronto",
@@ -35,7 +36,7 @@ const settings: ServerSettings = {
   backup_interval_hours: 24,
   backup_retention: 14,
   editable: [
-    "automation_enabled", "max_applications_per_day", "max_dry_runs_per_day", "min_match_score", "quiet_hours_start",
+    "automation_enabled", "max_applications_per_day", "max_dry_runs_per_day", "min_match_score", "min_salary_cad", "quiet_hours_start",
     "quiet_hours_end", "cycle_interval_minutes", "cycle_max_score", "cycle_max_prepare", "cycle_max_dry_runs",
     "target_locations", "target_keywords", "excluded_locations", "excluded_titles", "blacklisted_companies",
     "greenhouse_board_tokens", "lever_companies", "ashby_orgs",
@@ -64,5 +65,10 @@ describe("buildSettingsPatch", () => {
   it("sends edited source lists", () => {
     const form = { ...settingsToForm(settings), ashby_orgs: "cohere, wealthsimple", lever_companies: "pointclickcare" };
     expect(buildSettingsPatch(settings, form)).toEqual({ ashby_orgs: ["cohere", "wealthsimple"], lever_companies: ["pointclickcare"] });
+  });
+
+  it("sends edited min_salary_cad", () => {
+    const form = { ...settingsToForm(settings), min_salary_cad: "75000" };
+    expect(buildSettingsPatch(settings, form)).toEqual({ min_salary_cad: 75000 });
   });
 });

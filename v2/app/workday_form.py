@@ -92,15 +92,30 @@ def parse_workday_ref(url: str) -> WorkdayJobRef | None:
 
 
 def workday_ref_for_job(job: Any) -> WorkdayJobRef | None:
-    ref = parse_workday_ref(getattr(job, "url", "") or "")
+    url = getattr(job, "url", "") or ""
+    ref = parse_workday_ref(url)
     if ref is not None:
         return ref
+    from app.portal_mappings import match_portal_for_url
+
+    mapping = match_portal_for_url(url, getattr(job, "company", "") or "")
+    if mapping is not None and mapping.ats_platform == "workday":
+        tenant = str(mapping.ats_config.get("tenant") or mapping.portal_key)
+        site = str(mapping.ats_config.get("site") or tenant)
+        parsed_parts = [p for p in urlparse(url).path.split("/") if p and p.lower() != "apply"]
+        raw_last = parsed_parts[-1] if parsed_parts else ""
+        pid_from_url = raw_last.split("_")[-1] if "_" in raw_last else raw_last
+        pid = getattr(job, "external_id", None) or (pid_from_url if _ID_RE.match(pid_from_url) else "") or "job"
+        try:
+            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=url)
+        except ValueError:
+            pass
     source = (getattr(job, "source", "") or "").lower()
     if source == "workday":
         tenant = getattr(job, "board", None) or getattr(job, "company", None) or "company"
         pid = getattr(job, "external_id", None) or "job"
         try:
-            return WorkdayJobRef(tenant=tenant, company=tenant, posting_id=pid, url=getattr(job, "url", "") or "")
+            return WorkdayJobRef(tenant=tenant, company=tenant, posting_id=pid, url=url)
         except ValueError:
             return None
     return None

@@ -1573,6 +1573,19 @@ export interface components {
              */
             action: "requeue" | "withdraw";
         };
+        /** CredentialDeleteOut */
+        CredentialDeleteOut: {
+            /** Account */
+            account: string;
+            /** Deleted */
+            deleted: boolean;
+            /** Keychain Deleted */
+            keychain_deleted: boolean;
+            /** Portal */
+            portal: string;
+            /** Session Cleared */
+            session_cleared: boolean;
+        };
         /** CredentialEnrollIn */
         CredentialEnrollIn: {
             /** Account */
@@ -1585,6 +1598,23 @@ export interface components {
             portal: string;
             /** Sign In Origin */
             sign_in_origin?: string | null;
+        };
+        /** CredentialRecordOut */
+        CredentialRecordOut: {
+            /** Account */
+            account: string;
+            /** Created At */
+            created_at: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Has Session State */
+            has_session_state: boolean;
+            /** Keychain Item */
+            keychain_item: string | null;
+            /** Portal */
+            portal: string;
+            /** Sign In Origin */
+            sign_in_origin: string | null;
         };
         /** CycleOut */
         CycleOut: {
@@ -2415,6 +2445,25 @@ export interface components {
              */
             note: string;
         };
+        /** PortalInfoOut */
+        PortalInfoOut: {
+            /** Ats Platform */
+            ats_platform: string;
+            /** Enrolled */
+            enrolled: boolean;
+            /** Enrolled Accounts */
+            enrolled_accounts: string[];
+            /** Notes */
+            notes: string;
+            /** Portal Key */
+            portal_key: string;
+            /** Portal Name */
+            portal_name: string;
+            /** Portal Url */
+            portal_url: string;
+            /** Requires Auth */
+            requires_auth: boolean;
+        };
         /** ProfileFactOut */
         ProfileFactOut: {
             /** Category */
@@ -2763,6 +2812,8 @@ export interface components {
             max_dry_runs_per_day: number;
             /** Min Match Score */
             min_match_score: number;
+            /** Min Salary Cad */
+            min_salary_cad: number;
             /** Overridden */
             overridden: string[];
             /** Quiet Hours End */
@@ -2810,6 +2861,8 @@ export interface components {
             max_dry_runs_per_day?: number | null;
             /** Min Match Score */
             min_match_score?: number | null;
+            /** Min Salary Cad */
+            min_salary_cad?: number | null;
             /** Quiet Hours End */
             quiet_hours_end?: string | null;
             /** Quiet Hours Start */
@@ -3444,9 +3497,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["CredentialRecordOut"][];
                 };
             };
         };
@@ -3470,9 +3521,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CredentialRecordOut"];
                 };
             };
             /** @description Validation Error */
@@ -3501,9 +3550,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["PortalInfoOut"][];
                 };
             };
         };
@@ -3526,9 +3573,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CredentialDeleteOut"];
                 };
             };
             /** @description Validation Error */

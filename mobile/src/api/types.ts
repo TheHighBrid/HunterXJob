@@ -40,3 +40,7 @@ export type ProfileImport = Schemas["ProfileImportIn"];
 export type ProfileImportResult = Schemas["ProfileImportOut"];
 export type FactCategory = Schemas["FactCreateIn"]["category"];
 export type FactRemoved = Schemas["FactRemovedOut"];
+export type PortalInfo = Schemas["PortalInfoOut"];
+export type CredentialRecord = Schemas["CredentialRecordOut"];
+export type CredentialEnroll = Schemas["CredentialEnrollIn"];
+export type CredentialDeleteResult = Schemas["CredentialDeleteOut"];

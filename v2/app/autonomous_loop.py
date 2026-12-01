@@ -491,12 +491,26 @@ class AutonomousRunner:
             if optional_unmatched:
                 logger.info("Ignoring optional unmatched fields for %s: %s", job.title, optional_unmatched)
 
-            if required_unmatched or fill_res.fields_attempted == 0:
+            auth_blocked = bool(fill_res.error and "portal_auth_blocked" in fill_res.error)
+            if auth_blocked or required_unmatched or fill_res.fields_attempted == 0:
                 from app.evidence import record_evidence
                 from app.review_queue import open_task
                 from app.models import ReviewTask
 
                 err = fill_res.error or (f"Unmatched required fields: {required_unmatched}" if required_unmatched else "No form fields detected or attempted on page")
+                err_lower = err.lower()
+                if auth_blocked:
+                    if "mfa" in err_lower or "2fa" in err_lower or "verification code" in err_lower:
+                        reason_code = "mfa_required"
+                    elif "captcha" in err_lower:
+                        reason_code = "captcha_detected"
+                    else:
+                        reason_code = "login_required"
+                elif fill_res.unmatched_fields:
+                    reason_code = "ambiguous_question"
+                else:
+                    reason_code = "form_fetch_failed"
+
                 prev_stage = job.stage
                 job.stage = PipelineStage.needs_review.value
                 application.stage = PipelineStage.needs_review.value
@@ -517,7 +531,7 @@ class AutonomousRunner:
                     {
                         "ok": False,
                         "form": form_summary,
-                        "blockers": ["ambiguous_question"] if required_unmatched else ["form_fetch_failed"],
+                        "blockers": [reason_code],
                         "blocked_fields": blocked_items,
                         "planned": answers,
                     },
@@ -528,7 +542,7 @@ class AutonomousRunner:
                         job_id=job.id,
                         from_stage=prev_stage,
                         to_stage=PipelineStage.needs_review.value,
-                        message=f"Form fill held for review: {err[:200]}",
+                        message=f"Form fill held for review ({reason_code}): {err[:200]}",
                     )
                 )
                 existing_open = self.db.execute(
@@ -536,11 +550,20 @@ class AutonomousRunner:
                 ).scalars().first()
                 if existing_open is None:
                     detail_lines = [f"- [application] {b['label']} ({b['key']}, {'required' if b['required'] else 'optional'}): {b['reason']}" for b in blocked_items]
+                    if auth_blocked:
+                        task_title = f"Portal sign-in required for {job.title}"
+                        task_detail = (
+                            f"Portal authentication blocked ({err}). "
+                            f"Enroll or refresh credentials for '{portal_key or real_form.platform}' in Settings > Portal Accounts."
+                        )
+                    else:
+                        task_title = f"Missing or unmatched fields on {job.title}"
+                        task_detail = f"Blockers: {reason_code}\n" + ("\n".join(detail_lines) if detail_lines else err)
                     open_task(
                         self.db,
-                        reason_code="ambiguous_question" if fill_res.unmatched_fields else "form_fetch_failed",
-                        title=f"Missing or unmatched fields on {job.title}",
-                        detail=f"Blockers: ambiguous_question\n" + ("\n".join(detail_lines) if detail_lines else err),
+                        reason_code=reason_code,
+                        title=task_title,
+                        detail=task_detail,
                         application=application,
                         job=job,
                         url=job.url,
@@ -552,7 +575,7 @@ class AutonomousRunner:
                     confirmation_text=f"Form fill stopped for review: {err[:200]}",
                     final_url=job.url,
                     screenshot_path=str(sc_path) if sc_path.exists() else None,
-                    payload={"unmatched_fields": fill_res.unmatched_fields, "planned": answers},
+                    payload={"unmatched_fields": fill_res.unmatched_fields, "planned": answers, "reason_code": reason_code},
                     adapter_name=real_form.platform,
                     update_application=False,
                 )
@@ -572,7 +595,7 @@ class AutonomousRunner:
                     platform=real_form.platform,
                     score=float(job.final_score or 0.0),
                     stage=job.stage,
-                    status="fill_failed",
+                    status="portal_auth_blocked" if auth_blocked else "fill_failed",
                     submitted=False,
                     error=err,
                 )

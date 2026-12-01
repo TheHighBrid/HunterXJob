@@ -70,6 +70,11 @@ def detect_platform(url: str) -> str:
         return "quebec_emploi"
     if "mailto:" in url or url.startswith("mailto:"):
         return "email"
+    from app.portal_mappings import match_portal_for_url
+
+    mapping = match_portal_for_url(url)
+    if mapping is not None:
+        return mapping.ats_platform
     return "generic"
 
 

@@ -63,4 +63,26 @@ describe("createClient", () => {
     expect(result.submitted).toBe(false);
     expect(calls.map((call) => `${call.init?.method ?? "GET"} ${call.url}`)).toEqual(["POST http://vm.ts.net:8011/api/review-tasks/abc/approve"]);
   });
+
+  it("manages portal credentials without leaking passwords in GET/DELETE", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const client = createClient(
+      () => config,
+      recordingFetch(calls, 200, {
+        portal: "rbc",
+        account: "me@example.com",
+        keychain_item: "hunterxjob.rbc.me@example.com",
+        sign_in_origin: "https://jobs.rbc.com",
+        created_at: "2026-12-01T00:00:00Z",
+        expires_at: null,
+        has_session_state: false,
+      })
+    );
+    await client.enrollCredential({ portal: "rbc", account: "me@example.com", password: "secret" });
+    await client.deleteCredential("rbc", "me@example.com");
+    expect(calls.map((c) => `${c.init?.method ?? "GET"} ${c.url}`)).toEqual([
+      "POST http://vm.ts.net:8011/api/credentials",
+      "DELETE http://vm.ts.net:8011/api/credentials/rbc/me%40example.com",
+    ]);
+  });
 });

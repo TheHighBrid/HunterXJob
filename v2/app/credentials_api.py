@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.adapter_capability import get_capability
+from app.api_schemas import CredentialDeleteOut, CredentialRecordOut, PortalInfoOut
 from app.credential_store import (
     clear_session_state,
     get_default_store,
@@ -23,7 +24,12 @@ from app.credential_store import (
     storage_state_path,
 )
 from app.portal_mappings import ALL_PORTAL_MAPPINGS, get_portal_mapping
-from app.redirect_validator import RedirectOriginError, allowed_origins_for_tenant
+from app.redirect_validator import (
+    RedirectOriginError,
+    allowed_origins_for_tenant,
+    normalize_origin,
+    validate_redirect_origin,
+)
 from app.security import require_api_key
 
 router = APIRouter(
@@ -111,7 +117,7 @@ def _decorate_record(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@router.get("/portals")
+@router.get("/portals", response_model=list[PortalInfoOut])
 def list_supported_portals() -> list[dict[str, Any]]:
     """List supported Canadian bank, fintech, and government portals with enrollment status."""
     index = load_credential_index()
@@ -135,7 +141,7 @@ def list_supported_portals() -> list[dict[str, Any]]:
     ]
 
 
-@router.get("")
+@router.get("", response_model=list[CredentialRecordOut])
 def list_enrolled_credentials() -> list[dict[str, Any]]:
     """List enrolled credential references (metadata only; never returns passwords)."""
     index = load_credential_index()
@@ -146,7 +152,34 @@ def _has_unsafe_identifier_chars(value: str) -> bool:
     return any(ord(ch) < 32 for ch in value) or "/" in value or "\\" in value or ".." in value
 
 
-@router.post("")
+def allowed_origins_for_portal(portal: str) -> tuple[str, ...]:
+    """Return canonical allowed sign-in origins for a known portal or tenant."""
+    norm = (portal or "").strip().lower()
+    candidates: list[str] = list(allowed_origins_for_tenant(norm))
+    mapping = get_portal_mapping(norm)
+    if mapping is not None:
+        if mapping.portal_url:
+            candidates.append(mapping.portal_url)
+        if mapping.ats_platform == "workday":
+            tenant = str(mapping.ats_config.get("tenant") or "").strip().lower()
+            if tenant:
+                candidates.append(f"https://{tenant}.myworkdayjobs.com")
+                for idx in range(1, 6):
+                    candidates.append(f"https://{tenant}.wd{idx}.myworkdayjobs.com")
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            origin = normalize_origin(candidate)
+        except RedirectOriginError:
+            continue
+        if origin not in seen:
+            seen.add(origin)
+            normalized.append(origin)
+    return tuple(normalized)
+
+
+@router.post("", response_model=CredentialRecordOut)
 def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
     """Enroll or update a portal account in macOS Keychain."""
     portal = payload.portal.strip().lower()
@@ -159,6 +192,7 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
     mapping = get_portal_mapping(portal)
     cap = get_capability(portal)
     tenant_origins = allowed_origins_for_tenant(portal)
+    portal_origins = allowed_origins_for_portal(portal)
     origin = (
         payload.sign_in_origin
         or (mapping.portal_url if mapping else None)
@@ -166,6 +200,11 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
     )
     if not origin:
         raise HTTPException(400, "sign_in_origin is required for unmapped portals")
+
+    if portal_origins:
+        check = validate_redirect_origin(origin, allowed_origins=portal_origins)
+        if not check.allowed:
+            raise HTTPException(400, f"failed to store credential: {check.reason}")
 
     tenant_portal = portal if tenant_origins else None
     store = get_default_store()
@@ -201,7 +240,7 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
     return _decorate_record(entry)
 
 
-@router.delete("/{portal}/{account}")
+@router.delete("/{portal}/{account}", response_model=CredentialDeleteOut)
 def delete_enrolled_credential(portal: str, account: str) -> dict[str, Any]:
     """Delete a portal credential from macOS Keychain and clear its browser session."""
     norm_portal = portal.strip().lower()

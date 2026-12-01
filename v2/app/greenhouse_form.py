@@ -182,13 +182,24 @@ def ref_for_job(job: Any) -> GreenhouseJobRef | None:
     """Build a ref from a discovered ``Job`` row.
 
     Greenhouse discovery stores the board token in ``company`` and the job id
-    in ``external_id``; those are only trusted when ``source`` is greenhouse.
+    in ``external_id``; those are only trusted when ``source`` is greenhouse,
+    or when the posting URL resolves to a mapped Greenhouse employer portal.
     """
+    url = getattr(job, "url", "") or ""
     from_greenhouse = (getattr(job, "source", "") or "") == "greenhouse"
+    board_hint = getattr(job, "company", None) if from_greenhouse else None
+    job_id_hint = getattr(job, "external_id", None) if from_greenhouse else None
+    if not from_greenhouse:
+        from app.portal_mappings import match_portal_for_url
+
+        mapping = match_portal_for_url(url, getattr(job, "company", "") or "")
+        if mapping is not None and mapping.ats_platform == "greenhouse":
+            board_hint = str(mapping.ats_config.get("board_token") or "") or None
+            job_id_hint = getattr(job, "external_id", None)
     return parse_greenhouse_ref(
-        getattr(job, "url", "") or "",
-        board_hint=getattr(job, "company", None) if from_greenhouse else None,
-        job_id_hint=getattr(job, "external_id", None) if from_greenhouse else None,
+        url,
+        board_hint=board_hint,
+        job_id_hint=job_id_hint,
     )
 
 

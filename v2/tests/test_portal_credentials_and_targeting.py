@@ -410,3 +410,209 @@ def test_browser_filler_portal_auth_fails_closed_on_origin_mismatch_and_succeeds
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ------------------------------------------------------------------ mapped ATS refs, settings floor & auth handoff
+
+
+def test_mapped_portal_platform_and_ats_ref_resolution():
+    from app.adapter_runtime import detect_platform
+    from app.greenhouse_form import ref_for_job
+    from app.workday_form import workday_ref_for_job
+
+    assert detect_platform("https://jobs.td.com/en-CA/job/Fraud-Analyst_R999") == "workday"
+    assert detect_platform("https://jobs.rbc.com/ca/en/job/R-12345") == "workday"
+    assert detect_platform("https://careers.tangerine.ca/jobs/12345") == "greenhouse"
+    assert detect_platform("https://www.bankofcanada.ca/careers/jobs/101") == "workday"
+    assert detect_platform("https://www.canada.ca/en/revenue-agency/corporate/careers.html") == "gc_jobs"
+
+    rbc_job = SimpleNamespace(
+        url="https://jobs.rbc.com/ca/en/job/R-12345",
+        company="RBC",
+        source="generic",
+        external_id="R-12345",
+    )
+    wd_ref = workday_ref_for_job(rbc_job)
+    assert wd_ref is not None
+    assert wd_ref.tenant == "rbc"
+    assert wd_ref.company == "RBC"
+    assert wd_ref.posting_id == "R-12345"
+
+    tangerine_job = SimpleNamespace(
+        url="https://careers.tangerine.ca/jobs?gh_jid=445566",
+        company="Tangerine",
+        source="generic",
+        external_id=None,
+    )
+    gh_ref = ref_for_job(tangerine_job)
+    assert gh_ref is not None
+    assert gh_ref.board == "tangerine"
+    assert gh_ref.job_id == "445566"
+
+
+def test_mapped_bank_portal_rejects_off_origin_enrollment(isolated_credentials):
+    client, _store, _keychain, _fake_sec, _index_file, _sessions_dir = isolated_credentials
+
+    bad_rbc = client.post(
+        "/api/credentials",
+        headers=AUTH,
+        json={
+            "portal": "rbc",
+            "account": "me@example.com",
+            "password": "synthetic-value",
+            "sign_in_origin": "https://evil.example/login",
+        },
+    )
+    assert bad_rbc.status_code == 400
+
+    ok_wd = client.post(
+        "/api/credentials",
+        headers=AUTH,
+        json={
+            "portal": "rbc",
+            "account": "me@example.com",
+            "password": "synthetic-value",
+            "sign_in_origin": "https://rbc.wd3.myworkdayjobs.com/RBC",
+        },
+    )
+    assert ok_wd.status_code == 200
+    assert ok_wd.json()["sign_in_origin"] == "https://rbc.wd3.myworkdayjobs.com"
+
+
+def test_pipeline_deterministic_gate_uses_settings_min_salary_cad():
+    from app.decisioning import Decision
+    from app.models import Job
+    from app.pipeline import deterministic_gate
+
+    job = Job(
+        source="greenhouse",
+        external_id="9001",
+        title="Fraud Investigations Analyst",
+        company="Wealthsimple",
+        location="Ottawa, ON",
+        remote=False,
+        url="https://boards.greenhouse.io/wealthsimple/jobs/9001",
+        description="Investigate card fraud, chargebacks, and disputes. Compensation: CAD 70,000 - CAD 72,000.",
+    )
+    low_floor = Settings(_env_file=None, min_salary_cad=60000)
+    high_floor = Settings(_env_file=None, min_salary_cad=80000)
+
+    assert deterministic_gate(job, low_floor).decision is not Decision.REJECT
+    rejected = deterministic_gate(job, high_floor)
+    assert rejected.decision is Decision.REJECT
+    assert "compensation_below_floor" in (rejected.report or {}).get("vetoes", [])
+
+
+def test_browser_filler_detects_login_wall_without_enrolled_credential():
+    # Pure login page (no #app form inputs) should fail closed with login_required
+    class PureLoginHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            body = b"""<!doctype html><html><body>
+              <form id="login">
+                <input type="email" name="email" />
+                <input type="password" name="password" />
+                <button type="submit">Sign In</button>
+              </form>
+            </body></html>"""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    login_server = _ReusableServer(("127.0.0.1", 0), PureLoginHandler)
+    thread = threading.Thread(target=login_server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        login_url = f"http://127.0.0.1:{login_server.server_address[1]}/login"
+        res = asyncio.run(
+            fill_application_form(
+                url=login_url,
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+            )
+        )
+        assert res.success is False
+        assert res.error and res.error.startswith("portal_auth_blocked: login_required")
+    finally:
+        login_server.shutdown()
+        login_server.server_close()
+
+
+def test_autonomous_runner_classifies_portal_auth_blocked_review_task(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.autonomous_loop import AutonomousConfig, AutonomousRunner
+    from app.browser_filler import FormFillResult
+    from app.db import Base
+    from app.flags import ensure_flags
+    from app.form_engine import ControlType, FormControl
+    from app.greenhouse_form import RealForm
+    from app.models import Job, PipelineStage, ReviewTask
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    class FakeProvider:
+        def fetch(self, job):
+            return RealForm(
+                platform="workday",
+                source="workday",
+                url=job.url,
+                title=job.title,
+                controls=[
+                    FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True),
+                ],
+            )
+
+    async def fake_fill(**kwargs):
+        return FormFillResult(
+            url=kwargs["url"],
+            success=False,
+            fields_attempted=0,
+            fields_filled=0,
+            field_reports={},
+            unmatched_fields=["first_name"],
+            error="portal_auth_blocked: login_required (sign-in form detected)",
+        )
+
+    monkeypatch.setattr("app.autonomous_loop.fill_application_form", fake_fill)
+
+    with Session() as db:
+        ensure_flags(db)
+        job = Job(
+            source="workday",
+            external_id="R-777",
+            title="Fraud Analyst",
+            company="RBC",
+            location="Ottawa, ON",
+            remote=False,
+            url="https://jobs.rbc.com/ca/en/job/R-777",
+            description="Fraud analyst role",
+            platform="workday",
+            stage=PipelineStage.shortlisted.value,
+            final_score=90.0,
+        )
+        db.add(job)
+        db.commit()
+
+        runner = AutonomousRunner(
+            db=db,
+            settings=Settings(_env_file=None, artifact_dir=str(tmp_path)),
+            config=AutonomousConfig(output_dir=tmp_path, headless=True),
+            form_provider=FakeProvider(),
+        )
+        rec = runner.run_job(job)
+        assert rec.status == "portal_auth_blocked"
+        assert rec.stage == PipelineStage.needs_review.value
+
+        task = db.execute(select(ReviewTask).where(ReviewTask.job_id == job.id)).scalar_one()
+        assert task.reason_code == "login_required"
+        assert "Portal sign-in required" in task.title

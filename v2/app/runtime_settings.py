@@ -59,6 +59,7 @@ class SettingsPatch(BaseModel):
     max_applications_per_day: int | None = Field(default=None, ge=0, le=50)
     max_dry_runs_per_day: int | None = Field(default=None, ge=0, le=100)
     min_match_score: int | None = Field(default=None, ge=0, le=100)
+    min_salary_cad: int | None = Field(default=None, ge=0, le=1_000_000)
     quiet_hours_start: str | None = Field(default=None, pattern=HHMM)
     quiet_hours_end: str | None = Field(default=None, pattern=HHMM)
     cycle_interval_minutes: int | None = Field(default=None, ge=5, le=1440)
@@ -190,6 +191,7 @@ def settings_view(settings: Settings, overridden: list[str] | None = None) -> di
         "max_dry_runs_per_day": settings.max_dry_runs_per_day,
         "max_applications_per_day": settings.max_applications_per_day,
         "min_match_score": settings.min_match_score,
+        "min_salary_cad": settings.min_salary_cad,
         "quiet_hours_start": settings.quiet_hours_start,
         "quiet_hours_end": settings.quiet_hours_end,
         "timezone": settings.timezone,

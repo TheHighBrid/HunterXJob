@@ -402,6 +402,39 @@
         "title": "ClearUncertainHoldIn",
         "type": "object"
       },
+      "CredentialDeleteOut": {
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "keychain_deleted": {
+            "title": "Keychain Deleted",
+            "type": "boolean"
+          },
+          "portal": {
+            "title": "Portal",
+            "type": "string"
+          },
+          "session_cleared": {
+            "title": "Session Cleared",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "account",
+          "deleted",
+          "keychain_deleted",
+          "portal",
+          "session_cleared"
+        ],
+        "title": "CredentialDeleteOut",
+        "type": "object"
+      },
       "CredentialEnrollIn": {
         "properties": {
           "account": {
@@ -445,6 +478,77 @@
           "password"
         ],
         "title": "CredentialEnrollIn",
+        "type": "object"
+      },
+      "CredentialRecordOut": {
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "has_session_state": {
+            "title": "Has Session State",
+            "type": "boolean"
+          },
+          "keychain_item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keychain Item"
+          },
+          "portal": {
+            "title": "Portal",
+            "type": "string"
+          },
+          "sign_in_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sign In Origin"
+          }
+        },
+        "required": [
+          "account",
+          "created_at",
+          "expires_at",
+          "has_session_state",
+          "keychain_item",
+          "portal",
+          "sign_in_origin"
+        ],
+        "title": "CredentialRecordOut",
         "type": "object"
       },
       "CycleOut": {
@@ -2859,6 +2963,57 @@
         "title": "NoteIn",
         "type": "object"
       },
+      "PortalInfoOut": {
+        "properties": {
+          "ats_platform": {
+            "title": "Ats Platform",
+            "type": "string"
+          },
+          "enrolled": {
+            "title": "Enrolled",
+            "type": "boolean"
+          },
+          "enrolled_accounts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Enrolled Accounts",
+            "type": "array"
+          },
+          "notes": {
+            "title": "Notes",
+            "type": "string"
+          },
+          "portal_key": {
+            "title": "Portal Key",
+            "type": "string"
+          },
+          "portal_name": {
+            "title": "Portal Name",
+            "type": "string"
+          },
+          "portal_url": {
+            "title": "Portal Url",
+            "type": "string"
+          },
+          "requires_auth": {
+            "title": "Requires Auth",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ats_platform",
+          "enrolled",
+          "enrolled_accounts",
+          "notes",
+          "portal_key",
+          "portal_name",
+          "portal_url",
+          "requires_auth"
+        ],
+        "title": "PortalInfoOut",
+        "type": "object"
+      },
       "ProfileFactOut": {
         "properties": {
           "category": {
@@ -3974,6 +4129,10 @@
             "title": "Min Match Score",
             "type": "integer"
           },
+          "min_salary_cad": {
+            "title": "Min Salary Cad",
+            "type": "integer"
+          },
           "overridden": {
             "items": {
               "type": "string"
@@ -4039,6 +4198,7 @@
           "max_applications_per_day",
           "max_dry_runs_per_day",
           "min_match_score",
+          "min_salary_cad",
           "overridden",
           "quiet_hours_end",
           "quiet_hours_start",
@@ -4239,6 +4399,19 @@
               }
             ],
             "title": "Min Match Score"
+          },
+          "min_salary_cad": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Salary Cad"
           },
           "quiet_hours_end": {
             "anyOf": [
@@ -5129,8 +5302,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/CredentialRecordOut"
                   },
                   "title": "Response List Enrolled Credentials Api Credentials Get",
                   "type": "array"
@@ -5163,9 +5335,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Enroll Credential Api Credentials Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CredentialRecordOut"
                 }
               }
             },
@@ -5198,8 +5368,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/PortalInfoOut"
                   },
                   "title": "Response List Supported Portals Api Credentials Portals Get",
                   "type": "array"
@@ -5244,9 +5413,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Delete Enrolled Credential Api Credentials  Portal   Account  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CredentialDeleteOut"
                 }
               }
             },

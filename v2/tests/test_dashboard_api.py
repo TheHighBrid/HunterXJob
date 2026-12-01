@@ -45,6 +45,8 @@ def test_dashboard_renders_html(client_env):
     assert "Re-evaluate Against Vault" in response.text
     assert "Batch Approve" in response.text
     assert "select-all-tasks" in response.text
+    assert "Portal Accounts &amp; Keychain" in response.text
+    assert "Targeting &amp; Compensation Floor" in response.text
 
 
 def test_certification_dossier_endpoint(client_env):

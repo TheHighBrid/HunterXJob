@@ -738,6 +738,60 @@ def get_dashboard_html() -> str:
           </div>
         </div>
 
+        <!-- Portal Accounts & Keychain Credentials Card -->
+        <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-bold text-white">Portal Accounts &amp; Keychain</h3>
+              <p class="text-[11px] text-slate-400">Passwords are stored exclusively in macOS Keychain; only metadata is indexed.</p>
+            </div>
+            <span id="badge-portal-enrolled" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300">0 enrolled</span>
+          </div>
+
+          <div id="credentials-list" class="space-y-2 max-h-44 overflow-y-auto text-xs">
+            <div class="text-slate-500">Loading portal credentials...</div>
+          </div>
+
+          <div class="pt-3 border-t border-slate-800/80 space-y-2.5 text-xs">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select id="cred-portal-select" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-brand-500">
+                <option value="">Select portal...</option>
+              </select>
+              <input type="text" id="cred-account-input" placeholder="Account / email (e.g. me@example.com)" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-brand-500">
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input type="password" id="cred-password-input" placeholder="Portal password (Keychain only)" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-brand-500">
+              <input type="text" id="cred-origin-input" placeholder="Sign-in origin (optional for mapped)" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-brand-500">
+            </div>
+            <button onclick="enrollPortalCredential()" class="w-full py-1.5 px-3 rounded-lg text-xs font-semibold bg-brand-600 hover:bg-brand-500 text-white transition-colors">
+              Enroll Credential in Keychain
+            </button>
+          </div>
+        </div>
+
+        <!-- Targeting & Salary Floor Card -->
+        <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-bold text-white">Targeting &amp; Compensation Floor</h3>
+              <p class="text-[11px] text-slate-400">Deterministic gating floor (CAD) and minimum match score</p>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-400 mb-1">Min Salary Floor (CAD / yr)</label>
+              <input type="number" id="ops-min-salary-cad" min="0" max="1000000" step="1000" value="60000" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-brand-500 font-mono">
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-400 mb-1">Min Match Score (0-100)</label>
+              <input type="number" id="ops-min-match-score" min="0" max="100" value="60" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-brand-500 font-mono">
+            </div>
+          </div>
+          <button onclick="saveTargetingSettings()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors">
+            Save Targeting Floor
+          </button>
+        </div>
+
         <!-- Adapter Fleet & Health Matrix -->
         <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-5 space-y-4 md:col-span-2">
           <div class="flex items-center justify-between">
@@ -2487,18 +2541,135 @@ def get_dashboard_html() -> str:
 
     async function loadOps() {
       try {
-        const res = await fetch('/api/backups', { headers: authHeaders() });
-        if (!res.ok) return;
-        const data = await res.json();
-        const list = document.getElementById('backups-list');
-        list.innerHTML = (data.backups || []).slice(0, 5).map(b => `
-          <div class="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-            <span class="font-mono text-slate-300 text-[11px]">${escapeHtml(b.filename || b)}</span>
-            <span class="text-[10px] text-slate-500">Verified</span>
-          </div>
-        `).join('') || '<div class="text-slate-500">No backups found.</div>';
+        const [backupsRes, credsRes, portalsRes, settingsRes] = await Promise.all([
+          fetch('/api/backups', { headers: authHeaders() }),
+          fetch('/api/credentials', { headers: authHeaders() }),
+          fetch('/api/credentials/portals', { headers: authHeaders() }),
+          fetch('/api/settings', { headers: authHeaders() })
+        ]);
+        if (backupsRes.ok) {
+          const data = await backupsRes.json();
+          const list = document.getElementById('backups-list');
+          const items = data.items || data.backups || [];
+          list.innerHTML = items.slice(0, 5).map(b => `
+            <div class="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+              <span class="font-mono text-slate-300 text-[11px]">${escapeHtml(b.name || b.filename || b)}</span>
+              <span class="text-[10px] text-slate-500">Verified</span>
+            </div>
+          `).join('') || '<div class="text-slate-500">No backups found.</div>';
+        }
+        if (portalsRes.ok) {
+          const portals = await portalsRes.json();
+          const sel = document.getElementById('cred-portal-select');
+          if (sel) {
+            const currentVal = sel.value;
+            sel.innerHTML = '<option value="">Select portal...</option>' + portals.map(p => `
+              <option value="${escapeHtml(p.portal_key)}">${escapeHtml(p.portal_name)} (${escapeHtml(p.ats_platform)})${p.enrolled ? ' ✓' : ''}</option>
+            `).join('');
+            if (currentVal) sel.value = currentVal;
+          }
+        }
+        if (credsRes.ok) {
+          const creds = await credsRes.json();
+          const badge = document.getElementById('badge-portal-enrolled');
+          if (badge) badge.textContent = `${creds.length} enrolled`;
+          const list = document.getElementById('credentials-list');
+          if (list) {
+            list.innerHTML = creds.map(c => `
+              <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-bold text-white uppercase text-[10px] px-1.5 py-0.5 rounded bg-brand-500/20 text-brand-300">${escapeHtml(c.portal)}</span>
+                    <span class="font-mono text-slate-200 truncate">${escapeHtml(c.account)}</span>
+                  </div>
+                  <div class="text-[10px] text-slate-500 truncate mt-0.5">${escapeHtml(c.sign_in_origin || '')} · ${c.has_session_state ? 'Session active' : 'Keychain ready'}</div>
+                </div>
+                <button onclick="deletePortalCredential(${JSON.stringify(c.portal)}, ${JSON.stringify(c.account)})" class="px-2 py-1 rounded text-[10px] font-semibold bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 shrink-0">Remove</button>
+              </div>
+            `).join('') || '<div class="text-slate-500">No portal credentials enrolled yet.</div>';
+          }
+        }
+        if (settingsRes.ok) {
+          const s = await settingsRes.json();
+          const salEl = document.getElementById('ops-min-salary-cad');
+          const scoreEl = document.getElementById('ops-min-match-score');
+          if (salEl && typeof s.min_salary_cad === 'number') salEl.value = String(s.min_salary_cad);
+          if (scoreEl && typeof s.min_match_score === 'number') scoreEl.value = String(s.min_match_score);
+        }
       } catch (e) {
         console.error('Failed loading ops:', e);
+      }
+    }
+
+    async function enrollPortalCredential() {
+      const portal = document.getElementById('cred-portal-select')?.value.trim();
+      const account = document.getElementById('cred-account-input')?.value.trim();
+      const passwordInput = document.getElementById('cred-password-input');
+      const password = passwordInput?.value || '';
+      const signInOrigin = document.getElementById('cred-origin-input')?.value.trim();
+      if (!portal || !account || !password) {
+        toast('Portal, account, and password are required', 'warn');
+        return;
+      }
+      try {
+        const payload = { portal, account, password };
+        if (signInOrigin) payload.sign_in_origin = signInOrigin;
+        const res = await fetch('/api/credentials', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        if (passwordInput) passwordInput.value = '';
+        toast(`Enrolled ${portal} credential in Keychain`, 'success');
+        logConsole(`Portal credential enrolled for ${portal} (${account})`, 'success');
+        await loadOps();
+      } catch (e) {
+        toast('Credential enroll failed: ' + e.message, 'error');
+      }
+    }
+
+    async function deletePortalCredential(portal, account) {
+      try {
+        const res = await fetch(`/api/credentials/${encodeURIComponent(portal)}/${encodeURIComponent(account)}`, {
+          method: 'DELETE',
+          headers: authHeaders()
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        toast(`Removed ${portal} credential`, 'info');
+        logConsole(`Removed portal credential for ${portal} (${account})`, 'normal');
+        await loadOps();
+      } catch (e) {
+        toast('Credential remove failed: ' + e.message, 'error');
+      }
+    }
+
+    async function saveTargetingSettings() {
+      const minSalary = Number.parseInt(document.getElementById('ops-min-salary-cad')?.value || '', 10);
+      const minScore = Number.parseInt(document.getElementById('ops-min-match-score')?.value || '', 10);
+      const patch = {};
+      if (!Number.isNaN(minSalary)) patch.min_salary_cad = minSalary;
+      if (!Number.isNaN(minScore)) patch.min_match_score = minScore;
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'PATCH',
+          headers: authHeaders(),
+          body: JSON.stringify(patch)
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        toast('Targeting floor saved', 'success');
+        logConsole(`Updated targeting floor: CAD ${minSalary}, min score ${minScore}`, 'success');
+      } catch (e) {
+        toast('Failed saving targeting floor: ' + e.message, 'error');
       }
     }
 
