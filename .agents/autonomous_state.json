@@ -1,20 +1,20 @@
 {
-  "active_task": "Complete Phase 3 precision targeting, bilingual EN/FR fit scoring wiring, and 50-posting holdout verification",
+  "active_task": "Fix post-182dcbd CI, safety-sweep, OpenAPI snapshot, and loopback dry-run regressions in v2",
   "status": "done",
   "issue_id": 9,
-  "branch": "feat/phase3-targeting-holdout",
-  "commit": "7507d188aee96288230abdec7a6ac61c19694896",
-  "description": "Harden Phase 3 bilingual EN/FR role targeting and salary parsing in targeting.py, align compute_fit_score with verified evidence and mandatory credential gates in decisioning.py, wire Phase 3 targeting/fit scoring into pipeline.py, and execute the 50-posting mixed EN/FR holdout benchmark (>=90% relevant in top 20, zero hard-gate violations, zero unsupported claims).",
-  "started_at": "2026-11-28T12:18:00-05:00",
-  "last_updated": "2026-11-28T12:25:15-05:00",
+  "branch": "fix/post-182dcbd-ci-and-safety-sweep",
+  "commit": "5a860804719b12a2561f1ae8e941bb5ca91f09db",
+  "description": "Register new /api/credentials mutating routes in MUTATING_ROUTES and verify them in test_no_route_can_unlock_live_submission_or_record_a_submission, regenerate v2/openapi.json and mobile/src/api/schema.d.ts, fix loopback upload origin validation in browser_filler.py causing test_dryrun_greenhouse_unit failure, and prevent /api/diagnostics/export from dirtying evidence/hunterx-certification-dossier.json.",
+  "started_at": "2026-12-01T01:48:30-05:00",
+  "last_updated": "2026-12-01T01:52:45-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-11-28T12:18:00-05:00",
-      "note": "Created branch feat/phase3-targeting-holdout from feat/phase2-continuity-wiring. Audited Phase 3 modules (evidence_index.py, targeting.py, decisioning.py, pipeline.py) and identified gaps: bilingual EN/FR targeting/salary parsing, credential & accented-token handling in compute_fit_score, pipeline.py wiring, and missing 50-posting EN/FR holdout execution."
+      "timestamp": "2026-12-01T01:48:30-05:00",
+      "note": "Verified open issues #30/#31/#32 are already implemented on main. Ran pytest v2/tests and identified 4 failures after commit 182dcbd: test_mutating_route_inventory_is_reviewed (missing POST /api/credentials and DELETE /api/credentials/{portal}/{account}), test_openapi_snapshot_is_current (stale v2/openapi.json), test_dryrun_greenhouse_unit (loopback origin blocked by tenant allowlist in browser_filler.py), and test_evidence_ledger_extracts_live_submissions (hardcoded old company names + diagnostics export dirtying dossier)."
     },
     {
-      "timestamp": "2026-11-28T12:25:15-05:00",
-      "note": "Completed Phase 3 precision targeting, bilingual EN/FR fit scoring, pipeline wiring, and 50-posting EN/FR holdout verification (20/20 relevant in top 20, 0 hard-gate violations, 0 unsupported claims). Verified compileall, ruff (test_phase3_targeting_holdout.py), bandit (0 issues), and 143 pytest cases (89 across Phase 1-4/holdout/decisioning/pipeline/OpenAPI + 54 across cycle/remote API) pass. Committed as 7507d18."
+      "timestamp": "2026-12-01T01:52:45-05:00",
+      "note": "Completed all fixes on branch fix/post-182dcbd-ci-and-safety-sweep (commit 5a86080): registered POST /api/credentials and DELETE /api/credentials/{portal}/{account} in MUTATING_ROUTES with multi-param safety sweep and isolated credential store/index in test_remote_api.py; added secret redaction & ValueError->400 handling in credentials_api.py; fixed loopback upload origin validation in browser_filler.py; regenerated v2/openapi.json and mobile/src/api/schema.d.ts; prevented export_system_diagnostics in main.py from overwriting evidence/hunterx-certification-dossier.json; aligned test_evidence_ledger_extracts_live_submissions with >=5 submissions and >=3 distinct employers. Verified pytest v2/tests (805 passed, 1 skipped, 8 deselected), mobile typecheck + Jest (93 passed across 10 suites) + api:check, compileall, ruff on edited test files, and bandit -lll."
     }
   ]
 }
