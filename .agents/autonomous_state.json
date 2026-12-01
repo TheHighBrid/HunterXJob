@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden submission confirmation evidence, live submit guards, and evidence reconciliation",
+  "active_task": "Harden legal consent resolution, sensitive screening classification, and option derivation fail-closed guards",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/submission-evidence-and-confirmation-hardening",
-  "commit": "4f86792c4e0838cec734ed30128494551fb5800e",
-  "description": "Replace raw substring confirmation-URL matching with path-segment/query verification in v2/app/evidence.py and v2/app/evidence_reconciliation.py; guard pre-existing page markers/reference IDs, Workday next buttons, third-party Apply-with buttons, timeout_ms, and darwin osascript in v2/app/submission_engine.py; propagate final_url and prevent non-submission/failed ledger rows from marking sufficient=True in v2/app/browser_filler.py, v2/app/autonomous_loop.py, and v2/app/evidence_reconciliation.py; align resolve_task submission_uncertain cleanup in v2/app/review_actions.py.",
-  "started_at": "2026-12-01T17:07:35-05:00",
-  "last_updated": "2026-12-01T17:15:45-05:00",
+  "branch": "fix/legal-consent-and-screening-guards",
+  "commit": "c6b7b6db8bb0828c161e9fb8328a6607143c14c3",
+  "description": "Prevent sensitive legal, criminal, non-compete, background-check, export-control, and work-authorization questions from falling back to terms_consent or universal affirmative applicant consent across v2/app/form_engine.py, v2/app/option_derivation.py, v2/app/smartrecruiters_form.py, v2/app/workday_form.py, v2/app/breezy_form.py, v2/app/recruitee_form.py, v2/app/workable_form.py, and v2/app/canadian_gov_portals.py; fix inverted option_ids in v2/app/greenhouse_form.py; regenerate fixture_answer_coverage/gaps snapshots and add regression tests.",
+  "started_at": "2026-12-01T17:37:40-05:00",
+  "last_updated": "2026-12-01T17:45:45-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T17:07:35-05:00",
-      "note": "Verified clean baseline on fix/revalidation-truth-guard-and-material-verification (v2 pytest -q -m 'not gate1': 857 passed, 1 skipped, 8 deselected). Created branch fix/submission-evidence-and-confirmation-hardening and identified false-positive confirmation URL/text/button gaps across evidence.py, submission_engine.py, evidence_reconciliation.py, browser_filler.py, autonomous_loop.py, and review_actions.py."
+      "timestamp": "2026-12-01T17:37:40-05:00",
+      "note": "Verified clean baseline on fix/submission-evidence-and-confirmation-hardening (v2 pytest -q -m 'not gate1': 863 passed, 1 skipped, 8 deselected). Created branch fix/legal-consent-and-screening-guards and audited legal/consent/screening classification across form_engine.py, option_derivation.py, smartrecruiters_form.py, workday_form.py, breezy_form.py, recruitee_form.py, workable_form.py, and greenhouse_form.py."
     },
     {
-      "timestamp": "2026-12-01T17:15:45-05:00",
-      "note": "Committed 4f86792 on fix/submission-evidence-and-confirmation-hardening: replaced raw substring URL confirmation with is_confirmation_url() path-segment/query checks and added allow_sufficient=False guard in evidence.py; added pre-submit page marker/candidate_id delta checks, Workday bottom-navigation-next-button and third-party Apply-with button guards, timeout_ms polling bound, and darwin-guarded /usr/bin/osascript in submission_engine.py; classified non-submission ledger rows as DRY_RUN_LEDGER / CONFIRMED_NON_SUBMISSION in evidence_reconciliation.py; propagated final_url in browser_filler.py and guarded unconfirmed submissions in autonomous_loop.py; aligned resolve_task submission_uncertain cleanup in review_actions.py. Verified ruff, bandit -ll (0 findings on modified files), compileall, openapi --check, and full v2 pytest -q -m 'not gate1' (863 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-01T17:45:45-05:00",
+      "note": "Committed c6b7b6d on fix/legal-consent-and-screening-guards: added is_sensitive_legal_topic(), classify_legal_screening_key(), and _is_sensitive_control() in form_engine.py so criminal, background/credit/drug check, non-compete, post-employment restriction, export control, and auth questions never fall back to terms_consent or universal affirmative consent; fixed _consent_and_disclaimer() in option_derivation.py so negative answers never resolve to Yes/I agree on single-option controls; updated SmartRecruiters, Workday, Breezy, Recruitee, Workable, and Canadian gov portal parsers; fixed inverted option_ids in greenhouse_form.py; regenerated fixture_answer_coverage.json and fixture_answer_gaps.json (Asana export control and GitLab post-employment restrictions moved from false fill to review); verified bandit -ll (0 findings), compileall, ruff on modified test/core files, and full v2 pytest -q -m 'not gate1' (870 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
