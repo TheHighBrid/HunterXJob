@@ -392,3 +392,64 @@ def test_multipage_http_navigation_wizard_submits_with_upload_origin_check(wizar
     assert result.wizard_steps_completed == 2
     assert result.candidate_id == "HTTP-2026-4411"
     assert len(result.files_attached) == 1
+
+
+def test_workday_container_wrapped_automation_ids_and_radios(tmp_path):
+    html_file = tmp_path / "wd_wrapped.html"
+    html_file.write_text(
+        """<!DOCTYPE html>
+<html>
+<body>
+  <form id="wd-wrapped">
+    <div id="step-1" class="step-panel">
+      <div data-automation-id="legalNameSection_firstName">
+        <input type="text" />
+      </div>
+      <div data-automation-id="workAuth_authorized">
+        <label><input type="radio" name="auth_q" value="Yes" /> Yes</label>
+        <label><input type="radio" name="auth_q" value="No" /> No</label>
+      </div>
+      <button type="button" data-automation-id="bottom-navigation-next-button" onclick="document.getElementById('step-1').style.display='none';document.getElementById('step-2').style.display='block';">
+        Save and Continue
+      </button>
+    </div>
+    <div id="step-2" class="step-panel" style="display:none;">
+      <div data-automation-id="agreementCheckbox">
+        <input type="checkbox" />
+      </div>
+      <button type="submit" data-automation-id="bottom-navigation-next-button">Submit</button>
+    </div>
+  </form>
+  <script>
+    document.getElementById('wd-wrapped').addEventListener('submit', function(e) {
+      e.preventDefault();
+      document.body.innerHTML = '<h1>Application submitted!</h1><p>Reference ID: WD-WRAP-77</p>';
+    });
+  </script>
+</body>
+</html>""",
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(
+        fill_application_form(
+            url=f"file://{html_file}",
+            answers={
+                "first_name": "Avery",
+                "authorized_to_work": "Yes",
+                "terms_agreement": True,
+            },
+            required_fields=["first_name", "authorized_to_work", "terms_agreement"],
+            headless=True,
+            headed_pause_ms=0,
+            allow_live_submit=True,
+        )
+    )
+
+    assert result.success is True
+    assert result.submitted is True
+    assert result.wizard_steps_completed == 2
+    assert result.candidate_id == "WD-WRAP-77"
+    assert result.field_reports["first_name"].read_back_value == "Avery"
+    assert result.field_reports["authorized_to_work"].read_back_value is True
+    assert result.field_reports["terms_agreement"].read_back_value is True
