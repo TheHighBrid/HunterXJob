@@ -3,10 +3,10 @@
   "status": "done",
   "issue_id": 9,
   "branch": "feat/multistep-ats-wizard-and-submit-guard",
-  "commit": "cc29e583a09e84c74bac793476283323a470874b",
+  "commit": "e5cd066b0fb752455cf37614852f92736d74d8ec",
   "description": "Separate wizard step-advancement buttons (Save and Continue / Next / Suivant) from final submission selectors in v2/app/submission_engine.py; add bounded multi-step wizard traversal, Workday data-automation-id selector aliases, and per-step field/file filling in v2/app/browser_filler.py; add comprehensive multi-step Workday/wizard Playwright tests.",
   "started_at": "2026-12-01T07:07:20-05:00",
-  "last_updated": "2026-12-01T08:01:47-05:00",
+  "last_updated": "2026-12-01T08:19:30-05:00",
   "checkpoints": [
     {
       "timestamp": "2026-12-01T07:07:20-05:00",
@@ -19,6 +19,10 @@
     {
       "timestamp": "2026-12-01T08:01:47-05:00",
       "note": "Committed cc29e58 with _match_choice_in_elements deduplication and container unwrapping for data-automation-id/data-qa/data-testid/data-ui in v2/app/browser_filler.py. Verified compileall and targeted Playwright/API test suites (67 passed across test_browser_filler.py, test_multistep_wizard.py, test_smartrecruiters_and_workday.py, test_dryrun_new_units.py, and test_remote_api.py)."
+    },
+    {
+      "timestamp": "2026-12-01T08:19:30-05:00",
+      "note": "Committed e5cd066 adding test_workday_container_wrapped_automation_ids_and_radios in v2/tests/test_multistep_wizard.py. Verified full v2 suite after final edit: 68 passed (test_multistep_wizard.py, test_remote_api.py, test_browser_filler.py, test_captcha_and_submission.py, test_smartrecruiters_and_workday.py, test_autonomous_loop.py) and 832 passed, 1 skipped, 8 deselected across remaining v2/tests."
     }
   ]
 }
