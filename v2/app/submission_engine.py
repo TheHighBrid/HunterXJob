@@ -35,11 +35,11 @@ SUBMIT_BUTTON_SELECTORS = [
     'button[data-ui="application-form-submit"]',
     'button[data-test="apply-button"]',
     'button[data-qa="btn-submit"]',
-    'button.apply-button',
-    '#resumator-submit-btn',
-    'button[data-automation-id="bottom-navigation-next-button"]',
+    "button.apply-button",
+    "#resumator-submit-btn",
     'button[data-automation-id="page-navigation-submit-button"]',
     'button[data-automation-id="submit-button"]',
+    'button[data-automation-id="bottom-navigation-next-button"]',
     'button[type="submit"]',
     'input[type="submit"]',
     "#submit_app",
@@ -56,6 +56,134 @@ SUBMIT_BUTTON_SELECTORS = [
     'button:has-text("Apply now")',
     'button:has-text("Apply")',
 ]
+
+WIZARD_NEXT_SELECTORS = [
+    'button[data-automation-id="bottom-navigation-next-button"]',
+    'button[data-automation-id="page-navigation-next-button"]',
+    'button[data-qa="btn-next"]',
+    'button[data-ui="next-button"]',
+    'button:has-text("Save and Continue")',
+    'button:has-text("Save & Continue")',
+    'button:has-text("Next Step")',
+    'button:has-text("Next")',
+    'button:has-text("Continue")',
+    'button:has-text("Review")',
+    'button:has-text("Enregistrer et continuer")',
+    'button:has-text("Suivant")',
+    'button:has-text("Continuer")',
+    'input[type="submit"][value*="Next" i]',
+    'input[type="submit"][value*="Continue" i]',
+    'input[type="button"][value*="Next" i]',
+    'input[type="button"][value*="Continue" i]',
+    'a[role="button"]:has-text("Next")',
+    'a[role="button"]:has-text("Continue")',
+]
+
+_FINAL_SUBMIT_WORDS_RE = re.compile(
+    r"\b(?:submit|soumettre|postuler|send\s+application|complete\s+application|finish\s*(?:&|and)\s*submit|apply\s+now)\b",
+    re.IGNORECASE,
+)
+_WIZARD_NEXT_RE = re.compile(
+    r"^\s*(?:"
+    r"next(?:\s+(?:step|page))?(?:\s*[:(\-].*)?|"
+    r"save\s*(?:&|and)\s*continue(?:\s*[:(\-].*)?|"
+    r"continue(?:\s+(?:to\s+(?:next(?:\s+step)?|review|application)|[:(\-].*))?|"
+    r"proceed(?:\s+to\s+(?:next(?:\s+step)?|review|application))?|"
+    r"review(?:\s+(?:application|and\s+continue))?|"
+    r"suivant(?:\s*[:(\-].*)?|"
+    r"[ée]tape\s+suivante(?:\s*[:(\-].*)?|"
+    r"enregistrer\s+et\s+continuer(?:\s*[:(\-].*)?|"
+    r"continuer(?:\s*[:(\-].*)?"
+    r")\s*[\u2192\u203a\xbb>]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def is_wizard_next_text(text: str) -> bool:
+    """Return True when button text represents multi-step wizard progression rather than final submit."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return False
+    if _FINAL_SUBMIT_WORDS_RE.search(cleaned):
+        return False
+    return bool(_WIZARD_NEXT_RE.match(cleaned))
+
+
+def _iter_targets(page: Any) -> list[Any]:
+    targets = [page]
+    if hasattr(page, "frames"):
+        for frame in page.frames:
+            if frame not in targets:
+                targets.append(frame)
+    return targets
+
+
+async def _button_label(locator: Any) -> str:
+    """Extract normalized visible label/value from a button or input control."""
+    from playwright.async_api import Error as PlaywrightError
+
+    try:
+        tag = await locator.evaluate("el => el.tagName.toLowerCase()")
+    except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+        logger.debug("Button tag inspection fallback: %s", exc)
+        tag = "button"
+    if tag == "input":
+        val = (await locator.get_attribute("value")) or ""
+        aria = (await locator.get_attribute("aria-label")) or ""
+        return " ".join((val or aria).split())
+    try:
+        txt = (await locator.inner_text()) or ""
+    except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+        logger.debug("Button inner_text inspection fallback: %s", exc)
+        txt = ""
+    if not txt.strip():
+        txt = (await locator.get_attribute("aria-label")) or (await locator.get_attribute("value")) or ""
+    return " ".join(txt.split())
+
+
+async def locate_final_submit_button(page: Any) -> tuple[Any, str, str] | None:
+    """Find a visible final submit button, ignoring wizard step-advancement buttons."""
+    from playwright.async_api import Error as PlaywrightError
+
+    for target in _iter_targets(page):
+        for sel in SUBMIT_BUTTON_SELECTORS:
+            try:
+                loc = target.locator(sel)
+                count = min(await loc.count(), 6)
+                for idx in range(count):
+                    candidate = loc.nth(idx)
+                    if not await candidate.is_visible():
+                        continue
+                    label = await _button_label(candidate)
+                    if is_wizard_next_text(label):
+                        continue
+                    return candidate, sel, label
+            except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+                logger.debug("Submit selector %s skipped: %s", sel, exc)
+    return None
+
+
+async def locate_wizard_next_button(page: Any) -> tuple[Any, str, str] | None:
+    """Find a visible multi-step Next/Continue button when no final submit button is visible."""
+    from playwright.async_api import Error as PlaywrightError
+
+    if await locate_final_submit_button(page) is not None:
+        return None
+    for target in _iter_targets(page):
+        for sel in WIZARD_NEXT_SELECTORS:
+            try:
+                loc = target.locator(sel)
+                count = min(await loc.count(), 6)
+                for idx in range(count):
+                    candidate = loc.nth(idx)
+                    if not await candidate.is_visible():
+                        continue
+                    label = await _button_label(candidate)
+                    if is_wizard_next_text(label):
+                        return candidate, sel, label
+            except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+                logger.debug("Wizard next selector %s skipped: %s", sel, exc)
+    return None
 
 CANDIDATE_ID_PATTERNS = [
     re.compile(
@@ -164,22 +292,24 @@ async def execute_live_submission(
             error="Live submission is locked (allow_live_submit=False)",
         )
 
-    # 3. Locate the submit button
-    submit_loc = None
-    for sel in SUBMIT_BUTTON_SELECTORS:
-        loc = page.locator(sel)
-        if await loc.count() > 0 and await loc.first.is_visible():
-            submit_loc = loc.first
-            break
+    # 3. Locate the final submit button (never confuse wizard Next/Continue with Submit)
+    located = await locate_final_submit_button(page)
+    submit_loc = located[0] if located else None
 
     if not submit_loc:
+        wizard_next = await locate_wizard_next_button(page)
+        err_msg = (
+            f"Could not locate final submit button on application form (only wizard step button '{wizard_next[2]}' found)"
+            if wizard_next
+            else "Could not locate submit button on application form"
+        )
         return SubmissionResult(
             status="failed",
             success=False,
             final_url=current_url,
             captcha_detected=captcha_detected,
             captcha_resolved=captcha_resolved,
-            error="Could not locate submit button on application form",
+            error=err_msg,
         )
 
     # 4. Click Submit and wait for navigation / network response

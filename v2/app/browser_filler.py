@@ -90,7 +90,23 @@ class FormFillResult:
     candidate_id: str | None = None
     post_submit_screenshot_path: str | None = None
     post_submit_screenshot_sha256: str | None = None
+    wizard_steps_completed: int = 1
     error: str | None = None
+
+
+_WORKDAY_AUTOMATION_ALIASES: dict[str, tuple[str, ...]] = {
+    "first_name": ("legalNameSection_firstName", "firstName"),
+    "last_name": ("legalNameSection_lastName", "lastName"),
+    "phone": ("phone-number", "phoneNumber"),
+    "address_line1": ("addressSection_addressLine1", "addressLine1"),
+    "city": ("addressSection_city", "city"),
+    "postal_code": ("addressSection_postalCode", "postalCode"),
+    "country": ("addressSection_countryRegion", "country"),
+    "authorized_to_work": ("workAuth_authorized", "authorizedToWork"),
+    "require_sponsorship": ("workAuth_sponsorship", "requireSponsorship"),
+    "terms_agreement": ("agreementCheckbox", "termsAgreement"),
+    "terms_consent": ("agreementCheckbox", "privacyPolicy"),
+}
 
 
 def _file_record(path: Path, key: str) -> FileAttachmentRecord:
@@ -327,7 +343,11 @@ async def _find_input_in_target(
             pass
 
     # 3. data-automation-id (Workday), data-qa, data-testid, data-ui (Workable)
-    for k in (key, key_camel):
+    automation_candidates: list[str] = [key, key_camel]
+    for alias in _WORKDAY_AUTOMATION_ALIASES.get(key.lower(), ()):
+        if alias not in automation_candidates:
+            automation_candidates.append(alias)
+    for k in automation_candidates:
         for attr in ("data-automation-id", "data-qa", "data-testid", "data-ui"):
             loc = page.locator(f'[{attr}*="{k}" i]')
             try:
@@ -431,17 +451,24 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
         pass
 
     # Look for file inputs matching key or keywords
-    keywords = ["resume", "cv"] if "resume" in key.lower() or "cv" in key.lower() else ["cover", "letter"]
+    is_resume_key = "resume" in key.lower() or "cv" in key.lower()
+    keywords = ["resume", "cv"] if is_resume_key else ["cover", "letter"]
     for kw in keywords:
         loc = page.locator(
             f'input[type="file"][id*="{kw}" i], '
             f'input[type="file"][name*="{kw}" i], '
+            f'input[type="file"][data-automation-id*="{kw}" i], '
             f'input[type="file"][data-qa*="{kw}" i], '
             f'input[type="file"][data-ui*="{kw}" i], '
             f'[data-field-path*="{kw}" i] input[type="file"]'
         )
         if await loc.count() > 0:
             return loc.first, f'input[type="file"][keyword="{kw}"]'
+
+    if is_resume_key:
+        wd_file = page.locator('input[type="file"][data-automation-id*="file-upload" i]')
+        if await wd_file.count() > 0:
+            return wd_file.first, 'input[type="file"][data-automation-id*="file-upload"]'
 
     # Fallback to first available file input if only one exists
     all_file_inputs = page.locator('input[type="file"]')
@@ -948,6 +975,32 @@ async def launch_playwright_browser(playwright: Any, headless: bool = True) -> A
         raise
 
 
+async def _wizard_dom_signature(page: Any) -> str:
+    """Compute a lightweight signature of visible form state to detect multi-step wizard transitions."""
+    from playwright.async_api import Error as PlaywrightError
+
+    try:
+        return await page.evaluate(
+            """() => {
+              const isVis = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+              const controls = Array.from(document.querySelectorAll('input, select, textarea, button'))
+                .filter(isVis)
+                .map(el => `${el.tagName}:${el.getAttribute('name') || el.id || el.getAttribute('data-automation-id') || (el.innerText || '').trim().slice(0, 32)}`)
+                .slice(0, 40)
+                .join('|');
+              const headings = Array.from(document.querySelectorAll('h1, h2, h3, [data-automation-id*="header" i]'))
+                .filter(isVis)
+                .map(el => (el.innerText || '').trim().slice(0, 40))
+                .slice(0, 6)
+                .join('|');
+              return `${location.href}::${headings}::${controls}`;
+            }"""
+        )
+    except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+        logger.debug("Wizard DOM signature fallback: %s", exc)
+        return getattr(page, "url", "") or ""
+
+
 async def fill_application_form(
     url: str,
     answers: dict[str, Any],
@@ -968,6 +1021,8 @@ async def fill_application_form(
     portal_key: str | None = None,
     portal_account: str | None = None,
     portal_sessions_dir: Path | None = None,
+    allow_multistep_advance: bool | None = None,
+    max_wizard_steps: int = 8,
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
     from collections.abc import Collection
@@ -986,6 +1041,8 @@ async def fill_application_form(
     post_sc_sha256: str | None = None
     submit_error: str | None = None
     portal_auth_blocked = False
+    wizard_steps_completed = 1
+    can_advance_wizard = bool(allow_live_submit if allow_multistep_advance is None else allow_multistep_advance)
 
     # If target_fields is provided, filter answers and files down to only targeted fields
     items_to_fill = answers
@@ -1140,96 +1197,182 @@ async def fill_application_form(
             if not portal_auth_blocked:
                 # Fetch latest promoted champion harness in real time for dynamic selector overrides
                 champion_harness = get_current_champion_harness("hunterxjob")
+                pending_answers = {
+                    key: val
+                    for key, val in items_to_fill.items()
+                    if val is not None and val != "" and key.lower() not in upload_keys
+                }
+                attached_file_keys: set[str] = set()
+                upload_origin_verified_urls: set[str] = set()
 
-                # 1. Fill regular inputs, selects, and textareas
-                for key, val in items_to_fill.items():
-                    if val is None or val == "" or key.lower() in upload_keys:
-                        continue
-                    label_hint = labels.get(key, "")
-                    report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness)
-                    # If element wasn't found on the page and required_fields is specified
-                    if not report.matched and not report.selector_used:
-                        if required_fields is not None and key not in required_fields:
-                            # Extra unasked profile answer; do not penalize
+                def _verify_upload_origin_for_current_page() -> None:
+                    if not (target_files and verified_nav_url.startswith(("http://", "https://"))):
+                        return
+                    current_page_url = page.url
+                    if current_page_url in upload_origin_verified_urls:
+                        return
+                    from urllib.parse import urlsplit
+
+                    from app.adapter_runtime import detect_platform
+                    from app.redirect_validator import (
+                        _is_loopback_host,
+                        allowed_origins_for_tenant,
+                        validate_upload_origin,
+                    )
+
+                    nav_parts = urlsplit(verified_nav_url)
+                    is_loopback_target = (
+                        nav_parts.scheme.lower() == "http"
+                        and _is_loopback_host((nav_parts.hostname or "").lower().rstrip("."))
+                    )
+                    detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
+                    tenant_allow = () if is_loopback_target else allowed_origins_for_tenant(detected_tenant)
+                    validate_upload_origin(
+                        current_page_url,
+                        allowed_origins=tenant_allow or None,
+                        expected_origin=verified_nav_url if not tenant_allow else None,
+                        allow_loopback_http=is_loopback_target,
+                    )
+                    upload_origin_verified_urls.add(current_page_url)
+
+                _verify_upload_origin_for_current_page()
+
+                from app.submission_engine import locate_wizard_next_button
+
+                total_steps = max(1, max_wizard_steps) if can_advance_wizard else 1
+                for step_idx in range(1, total_steps + 1):
+                    step_hard_failures: list[str] = []
+
+                    # 1. Fill regular inputs, selects, and textareas visible on the current step
+                    for key, val in pending_answers.items():
+                        existing_report = field_reports.get(key)
+                        if existing_report and existing_report.matched:
                             continue
-                    field_reports[key] = report
-                    if not report.matched:
-                        unmatched.append(key)
+                        label_hint = labels.get(key, "")
+                        report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness)
+                        if report.matched:
+                            field_reports[key] = report
+                            if key in unmatched:
+                                unmatched.remove(key)
+                        elif report.selector_used:
+                            field_reports[key] = report
+                            step_hard_failures.append(key)
 
-            # 2. Attach files (e.g. resume, cover_letter)
-            if not portal_auth_blocked and target_files and verified_nav_url.startswith(("http://", "https://")):
-                from urllib.parse import urlsplit
+                    # 2. Attach files (e.g. resume, cover_letter) if file inputs are present on this step
+                    for file_key, file_val in target_files.items():
+                        if file_key in attached_file_keys:
+                            continue
+                        file_path = Path(file_val)
+                        if not file_path.is_file():
+                            logger.warning("File for %s does not exist: %s", file_key, file_val)
+                            continue
 
-                from app.adapter_runtime import detect_platform
-                from app.redirect_validator import (
-                    _is_loopback_host,
-                    allowed_origins_for_tenant,
-                    validate_upload_origin,
-                )
+                        file_loc, sel_used = await _find_file_input(page, file_key, harness=champion_harness)
+                        if file_loc:
+                            _verify_upload_origin_for_current_page()
+                            await file_loc.set_input_files(str(file_path))
+                            try:
+                                await file_loc.dispatch_event("change", timeout=1000)
+                            except Exception:
+                                pass
+                            record = _file_record(file_path, file_key)
+                            files_attached.append(record)
+                            attached_file_keys.add(file_key)
+                            file_report = FieldFillReport(
+                                key=file_key,
+                                control_type="file",
+                                selector_used=sel_used,
+                                attempted_value=file_path.name,
+                                read_back_value=file_path.name,
+                                matched=True,
+                            )
+                            field_reports[file_key] = file_report
+                            aliases = (
+                                (file_key, "_systemfield_resume", "resume_file", "cv")
+                                if file_key == "resume"
+                                else (file_key,)
+                            )
+                            for alias in aliases:
+                                if alias in unmatched:
+                                    unmatched.remove(alias)
+                                if alias in field_reports and alias != file_key:
+                                    field_reports[alias] = FieldFillReport(
+                                        key=alias,
+                                        control_type="file",
+                                        selector_used=sel_used,
+                                        attempted_value=file_path.name,
+                                        read_back_value=file_path.name,
+                                        matched=True,
+                                    )
 
-                nav_parts = urlsplit(verified_nav_url)
-                is_loopback_target = (
-                    nav_parts.scheme.lower() == "http"
-                    and _is_loopback_host((nav_parts.hostname or "").lower().rstrip("."))
-                )
-                detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
-                tenant_allow = () if is_loopback_target else allowed_origins_for_tenant(detected_tenant)
-                validate_upload_origin(
-                    page.url,
-                    allowed_origins=tenant_allow or None,
-                    expected_origin=verified_nav_url if not tenant_allow else None,
-                    allow_loopback_http=is_loopback_target,
-                )
+                    wizard_steps_completed = step_idx
 
-            if not portal_auth_blocked:
+                    if not can_advance_wizard or step_idx >= total_steps or step_hard_failures:
+                        break
+
+                    next_info = await locate_wizard_next_button(page)
+                    if next_info is None:
+                        break
+
+                    from playwright.async_api import Error as PlaywrightError
+
+                    next_btn, _next_sel, next_label = next_info
+                    pre_sig = await _wizard_dom_signature(page)
+                    try:
+                        await next_btn.scroll_into_view_if_needed()
+                    except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+                        logger.debug("Scroll into view skipped for wizard button: %s", exc)
+                    await next_btn.click()
+                    try:
+                        await page.wait_for_load_state("networkidle", timeout=4000)
+                    except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+                        logger.debug("Networkidle wait finished after wizard click: %s", exc)
+                    await asyncio.sleep(0.35)
+                    post_sig = await _wizard_dom_signature(page)
+                    if post_sig == pre_sig:
+                        await asyncio.sleep(0.5)
+                        post_sig = await _wizard_dom_signature(page)
+                    if post_sig == pre_sig:
+                        submit_error = submit_error or (
+                            f"Wizard step {step_idx} did not advance after clicking '{next_label}'"
+                        )
+                        break
+
+                # Finalize any fields or files that were never located on any step
+                for key, val in pending_answers.items():
+                    if key in field_reports:
+                        if not field_reports[key].matched and key not in unmatched:
+                            unmatched.append(key)
+                        continue
+                    if required_fields is not None and key not in required_fields:
+                        continue
+                    field_reports[key] = FieldFillReport(
+                        key=key,
+                        control_type="unknown",
+                        selector_used="",
+                        attempted_value=val,
+                        read_back_value=None,
+                        matched=False,
+                        error=f"Could not locate input element for key '{key}'",
+                    )
+                    unmatched.append(key)
+
                 for file_key, file_val in target_files.items():
+                    if file_key in attached_file_keys:
+                        continue
                     file_path = Path(file_val)
                     if not file_path.is_file():
-                        logger.warning("File for %s does not exist: %s", file_key, file_val)
                         continue
-
-                    file_loc, sel_used = await _find_file_input(page, file_key, harness=champion_harness)
-                    if file_loc:
-                        await file_loc.set_input_files(str(file_path))
-                        try:
-                            await file_loc.dispatch_event("change", timeout=1000)
-                        except Exception:
-                            pass
-                        record = _file_record(file_path, file_key)
-                        files_attached.append(record)
-                        file_report = FieldFillReport(
-                            key=file_key,
-                            control_type="file",
-                            selector_used=sel_used,
-                            attempted_value=file_path.name,
-                            read_back_value=file_path.name,
-                            matched=True,
-                        )
-                        field_reports[file_key] = file_report
-                        aliases = (file_key, "_systemfield_resume", "resume_file", "cv") if file_key == "resume" else (file_key,)
-                        for alias in aliases:
-                            if alias in unmatched:
-                                unmatched.remove(alias)
-                            if alias in field_reports and alias != file_key:
-                                field_reports[alias] = FieldFillReport(
-                                    key=alias,
-                                    control_type="file",
-                                    selector_used=sel_used,
-                                    attempted_value=file_path.name,
-                                    read_back_value=file_path.name,
-                                    matched=True,
-                                )
-                    else:
-                        unmatched.append(file_key)
-                        field_reports[file_key] = FieldFillReport(
-                            key=file_key,
-                            control_type="file",
-                            selector_used="",
-                            attempted_value=file_path.name,
-                            read_back_value=None,
-                            matched=False,
-                            error="File input not found",
-                        )
+                    unmatched.append(file_key)
+                    field_reports[file_key] = FieldFillReport(
+                        key=file_key,
+                        control_type="file",
+                        selector_used="",
+                        attempted_value=file_path.name,
+                        read_back_value=None,
+                        matched=False,
+                        error="File input not found",
+                    )
 
             # 2b. Verify all required_fields were filled and matched
             if required_fields is not None:
@@ -1343,5 +1486,6 @@ async def fill_application_form(
         candidate_id=candidate_id,
         post_submit_screenshot_path=str(post_submit_screenshot_path) if post_submit_screenshot_path else None,
         post_submit_screenshot_sha256=post_sc_sha256,
+        wizard_steps_completed=wizard_steps_completed,
         error=submit_error,
     )
