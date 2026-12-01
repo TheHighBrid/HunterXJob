@@ -1,20 +1,20 @@
 {
-  "active_task": "Wire mapped portal ATS/ref detection, portal origin allowlists, auth-handoff classification, configurable min_salary_cad, and Portal Accounts UI across v2, dashboard, and mobile",
+  "active_task": "Wire SmartRecruiters discovery/API, Workday cluster host preservation, Tier 1/2 liveness API probes, medium-tier ATS form fetchers, and autofill_api Truth Guard & PII hardening",
   "status": "done",
   "issue_id": 9,
-  "branch": "feat/portal-wiring-salary-floor-and-ui",
-  "commit": "9cafb275e2623a480581c1d854b51e4763e3efae",
-  "description": "End-to-end integration of Canadian bank/fintech/government portal mappings, portal credential security & UI, auth-handoff classification, and configurable min_salary_cad across v2 backend, web dashboard, and mobile client.",
-  "started_at": "2026-12-01T02:37:00-05:00",
-  "last_updated": "2026-12-01T02:44:00-05:00",
+  "branch": "feat/ats-discovery-liveness-and-autofill-hardening",
+  "commit": "e0035db883f89da4733d2478b597dd4f7ee01bee",
+  "description": "End-to-end wiring for SmartRecruiters discovery and JSON form API, Workday cluster host preservation + CXS parsing, medium-tier ATS form fetchers (BambooHR, Teamtailor, Rippling, Pinpoint, JazzHR), read-only API liveness probes (Workable, Breezy, Recruitee, SmartRecruiters), runtime settings/UI parity for new job sources, and autofill_api Truth Guard & PII hardening.",
+  "started_at": "2026-12-01T03:09:20-05:00",
+  "last_updated": "2026-12-01T03:21:30-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T02:37:00-05:00",
-      "note": "Audited repo state (812 unit + 8 Gate 1 tests + 93 mobile tests passing; issues #30-#32 already fixed in codebase). Identified disconnected wiring: (1) mapped bank/gov vanity domains in portal_mappings.py are not resolved by detect_platform/workday_ref_for_job/ref_for_job; (2) credentials_api.py lacks mapped portal origin enforcement for banks without TENANT_CAPABILITIES origins; (3) AutonomousRunner misclassifies portal_auth_blocked as form_fetch_failed instead of login_required/mfa_required; (4) min_salary_cad is not wired through Settings/RuntimeSettings/pipeline/mobile; (5) Web dashboard & mobile app lack Portal Accounts & Credentials UI despite /api/credentials endpoints. Created branch feat/portal-wiring-salary-floor-and-ui."
+      "timestamp": "2026-12-01T03:09:20-05:00",
+      "note": "Verified baseline test suite (817 passed, 1 skipped, 8 deselected on feat/portal-wiring-salary-floor-and-ui). Identified remaining wiring & safety gaps: (1) discovery.py lacks SmartRecruiters discovery and Settings/runtime_settings/mobile/dashboard do not expose workable/breezy/recruitee/smartrecruiters sources; (2) SmartRecruiters/Workday form fetchers lack public JSON API parsing and WorkdayJobRef drops wdN cluster hosts; (3) real_forms.py raises form_unavailable for BambooHR/Teamtailor/Rippling/Pinpoint/JazzHR despite ADAPTER_CATALOG registration; (4) job_liveness.py lacks JSON API probes for Workable/Breezy/Recruitee/SmartRecruiters; (5) autofill_api.py falls back to hardcoded personal PII when profile is empty, skips Truth Guard enforcement, and skips dedup canonical_id/fingerprinting on log-application. Created branch feat/ats-discovery-liveness-and-autofill-hardening."
     },
     {
-      "timestamp": "2026-12-01T02:44:00-05:00",
-      "note": "Completed all changes and committed 9cafb27 on feat/portal-wiring-salary-floor-and-ui: wired match_portal_for_url into adapter_runtime.detect_platform, workday_form.workday_ref_for_job, and greenhouse_form.ref_for_job; added allowed_origins_for_portal validation + typed Out schemas (PortalInfoOut, CredentialRecordOut, CredentialDeleteOut) in credentials_api.py and api_schemas.py; added login-wall detection in browser_filler.py and login_required/mfa_required/captcha_detected classification in AutonomousRunner; wired Settings.min_salary_cad through runtime_settings.py, pipeline.deterministic_gate, dashboard_template.py, and mobile settings; added Portal Accounts & Keychain UI in dashboard_template.py (node -c OK) and mobile/app/(tabs)/settings.tsx + client.ts; regenerated v2/openapi.json and mobile/src/api/schema.d.ts. Verified: pytest v2/tests (817 passed, 1 skipped, 8 deselected), pytest tests/test_remote_api.py (33 passed), pytest -m gate1 (8 passed), bandit -lll (0 issues), mobile typecheck + api:check + Jest (99 passed)."
+      "timestamp": "2026-12-01T03:21:30-05:00",
+      "note": "Completed all changes and committed e0035db on feat/ats-discovery-liveness-and-autofill-hardening: removed hardcoded PII fallbacks and wired Truth Guard fail-closed enforcement, portal scoping, and dedup fingerprinting/linking in autofill_api.py; added SmartRecruiters public JSON API fallback + smartrecruiters_jobs and generic_feed_jobs discovery in smartrecruiters_form.py/discovery.py/config.py; preserved Workday wdN cluster hosts + CXS JSON parsing in workday_form.py; added medium_ats_forms.py and wired BambooHR/Teamtailor/Rippling/Pinpoint/JazzHR in real_forms.py; added read-only JSON liveness probes for Workable/Breezy/Recruitee/SmartRecruiters in job_liveness.py; exposed workable/breezy/recruitee/smartrecruiters sources in runtime_settings.py, api_schemas.py, openapi.json, and mobile Settings UI; added 8 unit tests in test_ats_wiring_and_autofill_hardening.py. Verified: pytest -q -m 'not gate1' (825 passed, 1 skipped, 8 deselected), pytest -m gate1 (8 passed), pytest test_remote_api.py (33 passed), compileall + bandit -lll (0 issues) + ruff check (0 issues on changed modules), mobile api:check + typecheck + Jest (99 passed)."
     }
   ]
 }
