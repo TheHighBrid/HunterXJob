@@ -1,20 +1,20 @@
 {
-  "active_task": "Remove hardcoded candidate PII/narratives in KnowledgeBook & vault catalog, switch Ollama client to httpx, and harden autofill API file-input & log-application deduplication",
+  "active_task": "Harden manual review policy revalidation, Truth Guard credential matching & annotations, and autonomous material verification",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/knowledge-book-and-autofill-hardening",
-  "commit": "d8ddfe437eb4726710177b8db35c5f900f674a65",
-  "description": "Replace hardcoded candidate PII, employers, and credentials in v2/app/knowledge_book.py with dynamic VerifiedProfile synthesis; replace urllib.request.urlopen with httpx.post (Bandit B310 fix); harden v2/app/autofill_api.py evaluate_form_fields against file-input leakage and log_external_application against URL/path truncation collisions and unvalidated URLs; hydrate /api/vault/catalog and dashboard_template.py from verified_profile(db).",
-  "started_at": "2026-12-01T14:37:00-05:00",
-  "last_updated": "2026-12-01T14:44:30-05:00",
+  "branch": "fix/revalidation-truth-guard-and-material-verification",
+  "commit": "3ac80b1b70fa6041be5292a8fb070b2e5a6f83fa",
+  "description": "Enforce kill-switch, submission-stage, blacklist, materials_ready, and Truth Guard gates in v2/app/manual_review_policy_revalidation.py while persisting resolved answers and fixing ReviewTask detail/matching bugs; wire check_resume/check_cover_letter and path-traversal guards into v2/app/autonomous_material_verification.py; fix F821 undefined annotations and P.Eng/bar credential matching in v2/app/truth_guard.py and v2/app/browser_filler.py.",
+  "started_at": "2026-12-01T15:07:00-05:00",
+  "last_updated": "2026-12-01T15:12:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T14:37:00-05:00",
-      "note": "Verified clean baseline on fix/follow-up-dispatch-and-inbox-safety (v2 pytest: 850 passed, 1 skipped, 8 deselected; mobile Jest: 10 suites, 99 passed, typecheck clean). Created branch fix/knowledge-book-and-autofill-hardening and set active_task."
+      "timestamp": "2026-12-01T15:07:00-05:00",
+      "note": "Verified clean baseline on fix/knowledge-book-and-autofill-hardening (v2 pytest -m 'not gate1': 853 passed, 1 skipped, 8 deselected; mobile Jest: 10 suites, 99 passed, typecheck clean). Created branch fix/revalidation-truth-guard-and-material-verification and set status to in_progress."
     },
     {
-      "timestamp": "2026-12-01T14:44:30-05:00",
-      "note": "Committed d8ddfe4 on fix/knowledge-book-and-autofill-hardening: replaced hardcoded PII/employers/credentials in KnowledgeBook with dynamic VerifiedProfile synthesis and profile-owned Truth Guard overrides for languages, clearances, certifications, citizenship, and location; switched Ollama calls to httpx.post (eliminating Bandit B310); guarded autofill evaluate against file-input leakage and hardened log-application URL validation and SHA-256 deduplication; hydrated /api/vault/catalog and dashboard_template.py from verified_profile(db). Verified node -c on 2 dashboard inline scripts, bandit -ll (0 findings on knowledge_book.py and autofill_api.py), compileall, and full v2 pytest -q -m 'not gate1' (853 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-01T15:12:00-05:00",
+      "note": "Committed 3ac80b1 on fix/revalidation-truth-guard-and-material-verification: hardened manual_review_policy_revalidation.py (kill-switch, submission-stage, blacklist, materials_ready, and Truth Guard gates; persisted resolved answers into app.answers_json; fixed non-existent task.resolution_note and substring key matching; isolated per-task batch errors); wired check_resume/check_cover_letter and job_id path-traversal guards into autonomous_material_verification.py; fixed F821 undefined annotations in truth_guard.py and browser_filler.py and P.Eng/bar credential matching in truth_guard.py. Verified ruff, bandit -ll (0 findings), compileall, and full v2 pytest -q -m 'not gate1' (857 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
