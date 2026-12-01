@@ -262,6 +262,38 @@
   background: #475569;
 }
 
+.hunterx-drawer-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.hunterx-drawer-actions .hunterx-drawer-btn {
+  flex: 1;
+}
+
+.hunterx-drawer-btn-log {
+  background: #065f46;
+  color: #ecfdf5;
+}
+.hunterx-drawer-btn-log:hover {
+  background: #047857;
+}
+
+.hx-source-warn {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.hunterx-review-required {
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25) !important;
+}
+
+.hunterx-review-tag-warn {
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
 .hx-ready-hint {
   font-size: 10px;
   color: #10b981;

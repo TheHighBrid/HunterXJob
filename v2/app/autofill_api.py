@@ -185,9 +185,17 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
                 val = contact["phone"]
                 source = "verified_profile:phone"
                 conf = 1.0
-        elif "linkedin" in low and contact.get("linkedin"):
-            val = contact["linkedin"]
+        elif "linkedin" in low and (contact.get("linkedin_url") or contact.get("linkedin")):
+            val = contact.get("linkedin_url") or contact.get("linkedin")
             source = "verified_profile:linkedin"
+            conf = 1.0
+        elif "github" in low and (contact.get("github_url") or contact.get("github")):
+            val = contact.get("github_url") or contact.get("github")
+            source = "verified_profile:github"
+            conf = 1.0
+        elif ("website" in low or "portfolio" in low) and (contact.get("website_url") or contact.get("website")):
+            val = contact.get("website_url") or contact.get("website")
+            source = "verified_profile:website"
             conf = 1.0
 
         if val is None:

@@ -14,11 +14,25 @@ document.addEventListener("DOMContentLoaded", async () => {
   const profileEmail = document.getElementById("profile-email");
   const profilePhone = document.getElementById("profile-phone");
   const profileLocation = document.getElementById("profile-location");
+  const profileWorkAuth = document.getElementById("profile-work-auth");
+  const profileLanguages = document.getElementById("profile-languages");
 
   const vaultFilter = document.getElementById("vault-filter");
   const vaultTbody = document.getElementById("vault-tbody");
 
-  let currentProfile = {};
+  const EMPTY_PROFILE = { contact: {}, full_name: "", facts: [] };
+
+  async function tryFetchBundledJson(relPath, fallbackValue) {
+    try {
+      const res = await fetch(chrome.runtime.getURL(relPath));
+      if (!res.ok) return fallbackValue;
+      return await res.json();
+    } catch {
+      return fallbackValue;
+    }
+  }
+
+  let currentProfile = { ...EMPTY_PROFILE };
   let currentVault = {};
 
   // Load saved settings
@@ -26,19 +40,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (stored.daemonUrl) daemonUrlInput.value = stored.daemonUrl;
   if (stored.apiKey) apiKeyInput.value = stored.apiKey;
 
-  if (stored.profile) {
-    currentProfile = stored.profile;
-  } else {
-    const pRes = await fetch(chrome.runtime.getURL("data/default_profile.json"));
-    currentProfile = await pRes.json();
-  }
-
-  if (stored.vault) {
-    currentVault = stored.vault;
-  } else {
-    const vRes = await fetch(chrome.runtime.getURL("data/default_vault.json"));
-    currentVault = await vRes.json();
-  }
+  currentProfile = stored.profile || await tryFetchBundledJson("data/default_profile.json", { ...EMPTY_PROFILE });
+  currentVault = stored.vault || await tryFetchBundledJson("data/default_vault.json", {});
 
   renderProfile(currentProfile);
   renderVault(currentVault);
@@ -50,7 +53,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       apiKey: apiKeyInput.value.trim(),
     }, () => {
       btnSave.textContent = "Saved ✓";
-      setTimeout(() => btnSave.textContent = "Save Settings", 2000);
+      setTimeout(() => { btnSave.textContent = "Save Settings"; }, 2000);
     });
   });
 
@@ -60,19 +63,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     testStatus.style.color = "#94a3b8";
 
     try {
-      const url = daemonUrlInput.value.trim() || "http://localhost:8000";
+      const url = (daemonUrlInput.value.trim() || "http://localhost:8000").replace(/\/+$/, "");
       const headers = {};
       if (apiKeyInput.value.trim()) headers["X-API-Key"] = apiKeyInput.value.trim();
 
-      const res = await fetch(`${url}/api/health`, { headers, signal: AbortSignal.timeout(2000) });
+      const res = await fetch(`${url}/api/auth/check`, { headers, signal: AbortSignal.timeout(2000) });
       if (res.ok) {
-        testStatus.textContent = "Connected successfully! ✓";
+        testStatus.textContent = "Connected & authenticated! ✓";
         testStatus.style.color = "#10b981";
       } else {
         testStatus.textContent = `Daemon error (Status: ${res.status})`;
         testStatus.style.color = "#ef4444";
       }
-    } catch (err) {
+    } catch {
       testStatus.textContent = "Cannot reach daemon. Is './hunterx daemon' running?";
       testStatus.style.color = "#f59e0b";
     }
@@ -82,26 +85,26 @@ document.addEventListener("DOMContentLoaded", async () => {
   btnSyncDaemon.addEventListener("click", async () => {
     btnSyncDaemon.textContent = "Syncing...";
     try {
-      const url = daemonUrlInput.value.trim() || "http://localhost:8000";
+      const url = (daemonUrlInput.value.trim() || "http://localhost:8000").replace(/\/+$/, "");
       const headers = {};
       if (apiKeyInput.value.trim()) headers["X-API-Key"] = apiKeyInput.value.trim();
 
       const res = await fetch(`${url}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(3000) });
       if (res.ok) {
         const bundle = await res.json();
-        currentProfile = bundle.profile;
-        currentVault = bundle.vault;
+        currentProfile = bundle.profile || { ...EMPTY_PROFILE };
+        currentVault = bundle.vault || {};
         chrome.storage.local.set({ profile: currentProfile, vault: currentVault });
         renderProfile(currentProfile);
         renderVault(currentVault);
         btnSyncDaemon.textContent = "Synced ✓";
-        setTimeout(() => btnSyncDaemon.textContent = "↻ Sync from Running Daemon", 2000);
+        setTimeout(() => { btnSyncDaemon.textContent = "↻ Sync from Running Daemon"; }, 2000);
       } else {
-        alert("Failed to sync from daemon: Status " + res.status);
+        alert(`Failed to sync from daemon: Status ${res.status}`);
         btnSyncDaemon.textContent = "↻ Sync from Running Daemon";
       }
-    } catch (e) {
-      alert("Error reaching daemon at " + daemonUrlInput.value);
+    } catch {
+      alert(`Error reaching daemon at ${daemonUrlInput.value}`);
       btnSyncDaemon.textContent = "↻ Sync from Running Daemon";
     }
   });
@@ -109,12 +112,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Reset to Defaults
   btnResetDefaults.addEventListener("click", async () => {
     if (confirm("Reset profile and vault to bundled defaults?")) {
-      const [pRes, vRes] = await Promise.all([
-        fetch(chrome.runtime.getURL("data/default_profile.json")),
-        fetch(chrome.runtime.getURL("data/default_vault.json")),
+      const [pData, vData] = await Promise.all([
+        tryFetchBundledJson("data/default_profile.json", { ...EMPTY_PROFILE }),
+        tryFetchBundledJson("data/default_vault.json", {}),
       ]);
-      currentProfile = await pRes.json();
-      currentVault = await vRes.json();
+      currentProfile = pData;
+      currentVault = vData;
       chrome.storage.local.set({ profile: currentProfile, vault: currentVault });
       renderProfile(currentProfile);
       renderVault(currentVault);
@@ -127,21 +130,37 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   function renderProfile(profile) {
-    const c = profile.contact || {};
-    profileName.textContent = profile.full_name || `${c.first_name || ""} ${c.last_name || ""}`;
+    const c = (profile && profile.contact) || {};
+    const facts = (profile && Array.isArray(profile.facts)) ? profile.facts : [];
+    const name = (profile && profile.full_name) || `${c.first_name || ""} ${c.last_name || ""}`.trim();
+    profileName.textContent = name || "Not synced";
     profileEmail.textContent = c.email || "Not set";
     profilePhone.textContent = c.phone || "Not set";
     profileLocation.textContent = c.location || "Not set";
+
+    if (profileWorkAuth) {
+      const auths = facts
+        .filter((f) => f && f.category === "work_authorization" && f.data && f.data.authorized)
+        .map((f) => `${f.data.country}${f.data.status ? ` (${f.data.status})` : ""}`);
+      profileWorkAuth.textContent = auths.length ? auths.join(", ") : "Not verified";
+    }
+
+    if (profileLanguages) {
+      const langs = facts
+        .filter((f) => f && f.category === "language" && f.data && f.data.name)
+        .map((f) => `${f.data.name}${f.data.proficiency ? ` (${f.data.proficiency})` : ""}`);
+      profileLanguages.textContent = langs.length ? langs.join(", ") : "Not verified";
+    }
   }
 
   function renderVault(vault, query = "") {
     vaultTbody.innerHTML = "";
     const filter = query.toLowerCase();
 
-    const keys = Object.keys(vault).sort();
+    const keys = Object.keys(vault || {}).sort();
     for (const key of keys) {
       const item = vault[key];
-      const valStr = String(item.value || "");
+      const valStr = String((item && item.value) || "");
       if (filter && !key.toLowerCase().includes(filter) && !valStr.toLowerCase().includes(filter)) {
         continue;
       }
@@ -150,8 +169,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       tr.innerHTML = `
         <td><strong>${escapeHtml(key)}</strong></td>
         <td>${escapeHtml(valStr)}</td>
-        <td><span class="badge-scope">${escapeHtml(item.scope || "global")}</span></td>
-        <td>${Math.round((item.confidence || 1.0) * 100)}%</td>
+        <td><span class="badge-scope">${escapeHtml((item && item.scope) || "global")}</span></td>
+        <td>${Math.round(((item && item.confidence) || 1.0) * 100)}%</td>
       `;
       vaultTbody.appendChild(tr);
     }

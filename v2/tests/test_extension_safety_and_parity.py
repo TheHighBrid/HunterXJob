@@ -1,0 +1,277 @@
+"""Tests for extension PII removal, local Truth Guard, ATS/portal detection parity, and daemon evaluate wiring."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from starlette.testclient import TestClient
+
+from app import main
+from app.config import Settings, get_settings
+from app.db import Base, get_db
+from app.models import ProfileFact
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+EXT_DIR = REPO_ROOT / "extension"
+KEY = "k" * 40
+HEADERS = {"X-API-Key": KEY}
+
+
+def _require_node() -> str:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node executable not available")
+    return node
+
+
+def test_extension_js_files_pass_node_syntax_check():
+    node = _require_node()
+    js_files = sorted(EXT_DIR.rglob("*.js"))
+    assert len(js_files) >= 7
+    for js_file in js_files:
+        proc = subprocess.run([node, "-c", str(js_file)], capture_output=True, text=True, check=False)  # noqa: S603
+        assert proc.returncode == 0, f"node -c failed for {js_file}: {proc.stderr}"
+
+
+def test_extension_code_and_html_contain_no_hardcoded_pii():
+    pii_markers = (
+        "mohamed",
+        "melato.ca",
+        "324-7677",
+        "k1p 1j1",
+        "la cité",
+        "la cite",
+        "scotiabank - tangerine",
+    )
+    checked_files = list(EXT_DIR.rglob("*.js")) + list(EXT_DIR.rglob("*.html"))
+    assert checked_files
+    for path in checked_files:
+        text = path.read_text(encoding="utf-8").lower()
+        for marker in pii_markers:
+            assert marker not in text, f"Found hardcoded PII marker {marker!r} in {path.relative_to(REPO_ROOT)}"
+
+
+def test_extension_engine_never_fabricates_pii_and_enforces_truth_guard():
+    node = _require_node()
+    engine_path = EXT_DIR / "content" / "autofill_engine.js"
+    script = f"""
+    const assert = require("assert");
+    const {{ AutofillEngine }} = require({json.dumps(str(engine_path))});
+
+    (async () => {{
+      const engine = new AutofillEngine();
+      // Empty profile + over-permissive vault
+      await engine.init(
+        {{ contact: {{}}, full_name: "", facts: [] }},
+        {{
+          cpa_designation: {{ value: "Yes", confidence: 1.0 }},
+          security_clearance: {{ value: "Secret clearance", confidence: 1.0 }},
+          work_authorization_US: {{ value: "Yes", confidence: 1.0 }}
+        }}
+      );
+
+      // 1. Contact fields must return null (never fabricate PII)
+      assert.strictEqual(engine.matchFieldAnswer("First Name", "text"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Last Name", "text"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Email Address", "email"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Phone Number", "tel"), null);
+      assert.strictEqual(engine.matchFieldAnswer("LinkedIn URL", "url"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Postal Code", "text"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Current Employer", "text"), null);
+
+      // 2. Truth Guard fails closed on unverified designation, clearance, and US work auth
+      const cpa = engine.matchFieldAnswer("Do you hold an active CPA designation?", "radio");
+      assert.strictEqual(cpa.value, "No");
+      assert.ok(cpa.source.includes("Truth Guard"));
+      assert.strictEqual(cpa.review_required, true);
+
+      const clearance = engine.matchFieldAnswer("Do you hold a valid Government Security Clearance?", "text");
+      assert.strictEqual(clearance.value, "I do not have security clearance");
+      assert.ok(clearance.source.includes("Truth Guard"));
+
+      const usAuth = engine.matchFieldAnswer("Are you legally authorized to work in the United States?", "radio");
+      assert.strictEqual(usAuth.value, "No");
+
+      // 3. Verified facts resolve truthfully
+      await engine.init(
+        {{
+          full_name: "Alex Taylor",
+          contact: {{
+            first_name: "Alex",
+            last_name: "Taylor",
+            email: "alex@example.com",
+            phone: "555-0100",
+            location: "Ottawa, Ontario, Canada",
+            linkedin_url: "https://linkedin.com/in/alextaylor"
+          }},
+          facts: [
+            {{ category: "certification", data: {{ name: "CPA", issuer: "CPA Ontario" }} }},
+            {{ category: "work_authorization", data: {{ country: "CA", authorized: true, requires_sponsorship: false, status: "Canadian Citizen" }} }},
+            {{ category: "employment", data: {{ employer: "Northwind Bank", title: "Fraud Analyst", current: true }} }},
+            {{ category: "education", data: {{ institution: "Carleton University", degree: "B.Com", field_of_study: "Finance", end: "2020-05" }} }}
+          ]
+        }},
+        {{ cpa_designation: {{ value: "Yes", confidence: 1.0 }} }}
+      );
+
+      assert.strictEqual(engine.matchFieldAnswer("First Name", "text").value, "Alex");
+      assert.strictEqual(engine.matchFieldAnswer("Email", "email").value, "alex@example.com");
+      assert.strictEqual(engine.matchFieldAnswer("LinkedIn", "url").value, "https://linkedin.com/in/alextaylor");
+      assert.strictEqual(engine.matchFieldAnswer("City", "text").value, "Ottawa");
+      assert.strictEqual(engine.matchFieldAnswer("Current Employer", "text").value, "Northwind Bank");
+      assert.strictEqual(engine.matchFieldAnswer("University", "text").value, "Carleton University");
+      assert.strictEqual(engine.matchFieldAnswer("Graduation Year", "text").value, "2020");
+      assert.strictEqual(engine.matchFieldAnswer("Are you legally authorized to work in Canada?", "radio").value, "Yes");
+      assert.strictEqual(engine.matchFieldAnswer("Do you hold an active CPA designation?", "radio").value, "Yes");
+
+      // 4. applyEvaluatedAnswers bridges daemon /api/autofill/evaluate results to DOM
+      const dispatched = [];
+      let setVal = "";
+      const fakeInput = {{
+        tagName: "INPUT",
+        type: "text",
+        id: "linkedin_field",
+        name: "linkedin_url",
+        value: "",
+        classList: {{ add: () => {{}} }},
+        setAttribute: () => {{}},
+        getAttribute: () => "text",
+        dispatchEvent: (ev) => dispatched.push(ev.type),
+      }};
+      global.window = {{
+        HTMLInputElement: {{ prototype: {{}} }},
+        HTMLTextAreaElement: {{ prototype: {{}} }},
+      }};
+      global.Event = class Event {{ constructor(type) {{ this.type = type; }} }};
+      const fakeScanned = [{{
+        kind: "text",
+        element: fakeInput,
+        controlType: "url",
+        descriptor: {{ id: "linkedin_field", name: "linkedin_url", label: "LinkedIn", control_type: "url", options: [] }}
+      }}];
+      const evalReport = engine.applyEvaluatedAnswers(null, {{
+        answers: [{{
+          field_id: "linkedin_field",
+          value: "https://linkedin.com/in/alextaylor",
+          matched_option: null,
+          source: "verified_profile:linkedin",
+          confidence: 1.0,
+          review_required: false
+        }}]
+      }}, fakeScanned);
+      setVal = fakeInput.value;
+      assert.strictEqual(evalReport.evaluatedByDaemon, true);
+      assert.strictEqual(evalReport.filled.length, 1);
+      assert.strictEqual(setVal, "https://linkedin.com/in/alextaylor");
+      assert.ok(dispatched.includes("input") && dispatched.includes("change"));
+    }})().catch((err) => {{ console.error(err); process.exit(1); }});
+    """
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
+    assert proc.returncode == 0, f"Node engine test failed:\n{proc.stderr}\n{proc.stdout}"
+
+
+def test_extension_detectors_cover_all_ats_and_mapped_canadian_portals():
+    node = _require_node()
+    detectors_path = EXT_DIR / "content" / "detectors.js"
+    cases = [
+        ("https://apply.workable.com/acme/j/ABC123/", "workable"),
+        ("https://acme.breezy.hr/p/pos-1", "breezy"),
+        ("https://acme.recruitee.com/o/analyst", "recruitee"),
+        ("https://acme.bamboohr.com/careers/42", "bamboohr"),
+        ("https://acme.teamtailor.com/jobs/123-role", "teamtailor"),
+        ("https://ats.rippling.com/acme/jobs/999", "rippling"),
+        ("https://acme.pinpointhq.com/postings/55", "pinpoint"),
+        ("https://acme.applytojob.com/apply/abc", "jazzhr"),
+        ("https://jobs.smartrecruiters.com/Acme/777", "smartrecruiters"),
+        ("https://acme.wd3.myworkdayjobs.com/en-US/Ext/job/123", "workday"),
+        ("https://jobs.td.com/en-CA/job/456", "workday"),
+        ("https://www.bankofcanada.ca/careers/posting-1", "workday"),
+        ("https://careers.wealthsimple.com/jobs/123", "greenhouse"),
+        ("https://careers.icims.com/jobs/123/apply", "icims"),
+        ("https://fa-prod.oraclecloud.com/hcmUI/CandidateExperience", "oracle"),
+        ("https://emploisfp-psjobs.cfp-psc.gc.ca/psrs-srfp/applicant/page1800?poster=1", "gc_jobs"),
+        ("https://www.gojobs.gov.on.ca/Preview.aspx?JobID=12", "ops_careers"),
+        ("https://cityofottawa.hua.hrsmart.com/hr/ats/Posting/view/99", "ottawa_careers"),
+        ("https://gatineau.cvmanager.com/cvm5/display.asp?id=88", "gatineau_careers"),
+        ("https://quebecemploi.gouv.qc.ca/offre-emploi/77", "quebec_emploi"),
+    ]
+    script = f"""
+    const assert = require("assert");
+    const {{ HunterXDetectors }} = require({json.dumps(str(detectors_path))});
+    const cases = {json.dumps(cases)};
+    for (const [rawUrl, expectedId] of cases) {{
+      const u = new URL(rawUrl);
+      const res = HunterXDetectors.detectPlatform(
+        {{ hostname: u.hostname, pathname: u.pathname, href: u.href }},
+        {{ title: "", querySelector: () => null }}
+      );
+      assert.strictEqual(res.id, expectedId, `Expected ${{expectedId}} for ${{rawUrl}}, got ${{res.id}}`);
+    }}
+    """
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
+    assert proc.returncode == 0, f"Node detector test failed:\n{proc.stderr}\n{proc.stdout}"
+
+
+def test_autofill_evaluate_resolves_linkedin_github_website_urls():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    settings = Settings(_env_file=None, api_key=KEY)
+
+    with Session() as db:
+        for field, val in (
+            ("first_name", "Alex"),
+            ("last_name", "Taylor"),
+            ("email", "alex@example.com"),
+            ("linkedin_url", "https://linkedin.com/in/alextaylor"),
+            ("github_url", "https://github.com/alextaylor"),
+            ("website_url", "https://alextaylor.example"),
+        ):
+            db.add(
+                ProfileFact(
+                    key=f"contact:{field}",
+                    category="contact",
+                    source="manual",
+                    provenance="test",
+                    verified=True,
+                    data_json=json.dumps({"field": field, "value": val}),
+                )
+            )
+        db.commit()
+
+    def _get_db():
+        with Session() as session:
+            yield session
+
+    main.app.dependency_overrides[get_settings] = lambda: settings
+    main.app.dependency_overrides[get_db] = _get_db
+    try:
+        client = TestClient(main.app, client=("127.0.0.1", 50000))
+        res = client.post(
+            "/api/autofill/evaluate",
+            headers=HEADERS,
+            json={
+                "url": "https://careers.wealthsimple.com/jobs/123",
+                "platform": "generic",
+                "fields": [
+                    {"id": "li", "name": "linkedin", "label": "LinkedIn Profile", "control_type": "url"},
+                    {"id": "gh", "name": "github", "label": "GitHub", "control_type": "url"},
+                    {"id": "web", "name": "website", "label": "Personal Website", "control_type": "url"},
+                ],
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["platform"] == "greenhouse"
+        answers = {a["field_id"]: a for a in body["answers"]}
+        assert answers["li"]["value"] == "https://linkedin.com/in/alextaylor"
+        assert answers["gh"]["value"] == "https://github.com/alextaylor"
+        assert answers["web"]["value"] == "https://alextaylor.example"
+    finally:
+        main.app.dependency_overrides.clear()

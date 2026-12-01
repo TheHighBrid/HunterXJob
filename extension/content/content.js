@@ -1,45 +1,58 @@
 /**
  * HunterXJob Content Script Coordinator
  * Bridges browser runtime messages, hotkey keyboard shortcuts,
- * dynamic SPA multi-step transitions, and candidate profile synchronization.
+ * dynamic SPA multi-step transitions, and daemon API integration.
  */
 (() => {
+  const EMPTY_PROFILE = { contact: {}, full_name: "", facts: [] };
+
+  async function getDaemonConfig() {
+    try {
+      const config = await chrome.storage.local.get(["daemonUrl", "apiKey"]);
+      const baseUrl = (config.daemonUrl || "http://localhost:8000").replace(/\/+$/, "");
+      const headers = { "Content-Type": "application/json" };
+      if (config.apiKey) headers["X-API-Key"] = config.apiKey;
+      return { baseUrl, headers };
+    } catch {
+      return { baseUrl: "http://localhost:8000", headers: { "Content-Type": "application/json" } };
+    }
+  }
+
+  async function tryFetchBundledJson(relPath, fallbackValue) {
+    try {
+      const url = chrome.runtime.getURL(relPath);
+      const res = await fetch(url);
+      if (!res.ok) return fallbackValue;
+      return await res.json();
+    } catch {
+      return fallbackValue;
+    }
+  }
+
   async function loadData() {
     let profile = null;
     let vault = null;
 
     // 1. Try chrome.storage.local first
     try {
-      const stored = await chrome.storage.local.get(["profile", "vault", "daemonUrl", "apiKey"]);
-      if (stored.profile && stored.vault) {
-        profile = stored.profile;
-        vault = stored.vault;
-      }
+      const stored = await chrome.storage.local.get(["profile", "vault"]);
+      if (stored.profile) profile = stored.profile;
+      if (stored.vault) vault = stored.vault;
     } catch (e) {
       console.warn("[HunterXJob] Storage lookup fallback:", e);
     }
 
-    // 2. If missing, load bundled default files
-    if (!profile || !vault) {
-      try {
-        const pUrl = chrome.runtime.getURL("data/default_profile.json");
-        const vUrl = chrome.runtime.getURL("data/default_vault.json");
-        const [pRes, vRes] = await Promise.all([fetch(pUrl), fetch(vUrl)]);
-        profile = await pRes.json();
-        vault = await vRes.json();
-        chrome.storage.local.set({ profile, vault });
-      } catch (err) {
-        console.error("[HunterXJob] Failed to load default bundled profile/vault:", err);
-      }
+    // 2. Load bundled files independently (default_profile.json is optional/gitignored)
+    if (!profile) {
+      profile = await tryFetchBundledJson("data/default_profile.json", { ...EMPTY_PROFILE });
+    }
+    if (!vault) {
+      vault = await tryFetchBundledJson("data/default_vault.json", {});
     }
 
     // 3. Opportunistic background sync with local HunterXJob daemon if running
     try {
-      const config = await chrome.storage.local.get(["daemonUrl", "apiKey"]);
-      const baseUrl = config.daemonUrl || "http://localhost:8000";
-      const headers = { "Content-Type": "application/json" };
-      if (config.apiKey) headers["X-API-Key"] = config.apiKey;
-
+      const { baseUrl, headers } = await getDaemonConfig();
       const syncRes = await fetch(`${baseUrl}/api/autofill/bundle`, {
         method: "GET",
         headers,
@@ -56,11 +69,80 @@
         }
       }
     } catch {
-      // Local daemon is not running; standalone portable mode remains fully active.
+      // Local daemon is not running; standalone portable mode remains active.
     }
 
     return { profile, vault };
   }
+
+  async function evaluateWithDaemon(container) {
+    if (!window.HunterXEngine) return null;
+    const scanned = window.HunterXEngine.extractFieldDescriptors(container);
+    if (!scanned.length) return null;
+
+    const platform = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : { id: "generic" };
+    const { baseUrl, headers } = await getDaemonConfig();
+
+    try {
+      const res = await fetch(`${baseUrl}/api/autofill/evaluate`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          url: window.location.href,
+          platform: platform.id || "generic",
+          fields: scanned.map((s) => s.descriptor),
+        }),
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!res.ok) return null;
+      const evalResult = await res.json();
+      return window.HunterXEngine.applyEvaluatedAnswers(container, evalResult, scanned);
+    } catch {
+      return null;
+    }
+  }
+
+  async function runAutofill(container) {
+    const target = container || (window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body);
+    const daemonReport = await evaluateWithDaemon(target);
+    if (daemonReport) return daemonReport;
+    if (window.HunterXEngine) {
+      return window.HunterXEngine.autofill(target);
+    }
+    return { filled: [], skipped: [], total: 0, evaluatedByDaemon: false };
+  }
+
+  async function logApplicationToDaemon(fieldsFilledCount = 0, notes = "") {
+    const meta = window.HunterXDetectors
+      ? window.HunterXDetectors.extractJobMetadata()
+      : { title: document.title, company: window.location.hostname, url: window.location.href, platform: "generic" };
+    const { baseUrl, headers } = await getDaemonConfig();
+    const res = await fetch(`${baseUrl}/api/autofill/log-application`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: meta.title || document.title || "Application",
+        company: meta.company || window.location.hostname,
+        url: meta.url || window.location.href,
+        platform: meta.platform || "generic",
+        location: "",
+        fields_filled_count: Number(fieldsFilledCount) || 0,
+        notes: notes || "Logged via HunterXJob Extension",
+      }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) {
+      throw new Error(`Daemon returned HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  window.HunterXDaemon = {
+    getDaemonConfig,
+    evaluateWithDaemon,
+    runAutofill,
+    logApplicationToDaemon,
+  };
 
   async function bootstrap() {
     const { profile, vault } = await loadData();
@@ -79,18 +161,15 @@
 
     // In-page keyboard shortcut listener (Alt+Shift+F & Alt+Shift+R)
     window.addEventListener("keydown", (e) => {
-      // Alt+Shift+F (or Option+Shift+F on Mac)
       if (e.altKey && e.shiftKey && (e.key === "F" || e.key === "f" || e.code === "KeyF")) {
         e.preventDefault();
         if (window.HunterXHUD) {
           window.HunterXHUD.triggerAutofill();
-        } else if (window.HunterXEngine) {
-          const container = window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body;
-          window.HunterXEngine.autofill(container);
+        } else {
+          runAutofill();
         }
       }
 
-      // Alt+Shift+R (or Option+Shift+R on Mac)
       if (e.altKey && e.shiftKey && (e.key === "R" || e.key === "r" || e.code === "KeyR")) {
         e.preventDefault();
         if (window.HunterXHUD) {
@@ -104,10 +183,8 @@
       if (request.action === "HUNTERX_TRIGGER_AUTOFILL") {
         if (window.HunterXHUD) {
           window.HunterXHUD.triggerAutofill().then((report) => sendResponse({ success: true, report }));
-        } else if (window.HunterXEngine) {
-          const container = window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body;
-          const report = window.HunterXEngine.autofill(container);
-          sendResponse({ success: true, report });
+        } else {
+          runAutofill().then((report) => sendResponse({ success: true, report }));
         }
         return true;
       }
@@ -120,14 +197,24 @@
         return true;
       }
 
+      if (request.action === "HUNTERX_LOG_APPLICATION") {
+        const count = (window.HunterXEngine && window.HunterXEngine.activeReport && window.HunterXEngine.activeReport.filled)
+          ? window.HunterXEngine.activeReport.filled.length
+          : 0;
+        logApplicationToDaemon(count, request.notes || "")
+          .then((result) => sendResponse({ success: true, result }))
+          .catch((err) => sendResponse({ success: false, error: String(err.message || err) }));
+        return true;
+      }
+
       if (request.action === "HUNTERX_GET_PAGE_INFO") {
         const meta = window.HunterXDetectors ? window.HunterXDetectors.extractJobMetadata() : {};
-        const platform = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : {};
+        const plat = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : {};
         const container = window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body;
         const inputCount = container.querySelectorAll("input, textarea, select, [role='combobox']").length;
         sendResponse({
           meta,
-          platform,
+          platform: plat,
           inputCount,
           lastReport: window.HunterXEngine ? window.HunterXEngine.activeReport : null,
         });
@@ -135,7 +222,7 @@
       }
     });
 
-    // Observe DOM mutations for multi-step applications (e.g. Next step clicked on LinkedIn/Indeed)
+    // Observe DOM mutations for multi-step applications
     const observer = new MutationObserver(() => {
       const openDialog = document.querySelector(".jobs-easy-apply-modal, #ia-container, dialog[open]");
       if (openDialog && window.HunterXHUD && !document.getElementById("hunterx-floating-hud")) {

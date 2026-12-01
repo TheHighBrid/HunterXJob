@@ -3,17 +3,45 @@
  * Identifies active job application platforms, foreground modal forms, and metadata.
  */
 (() => {
-  window.HunterXDetectors = {
-    detectPlatform() {
-      const host = window.location.hostname.toLowerCase();
-      const path = window.location.pathname.toLowerCase();
+  const MAPPED_WORKDAY_PORTALS = [
+    { match: "jobs.td.com", name: "TD Bank (Workday)" },
+    { match: "jobs.rbc.com", name: "RBC (Workday)" },
+    { match: "careers.bmo.com", name: "BMO (Workday)" },
+    { match: "careers.scotiabank.com", name: "Scotiabank (Workday)" },
+    { match: "careers.cibc.com", name: "CIBC (Workday)" },
+    { match: "carrieres.nbc.ca", name: "National Bank (Workday)" },
+    { match: "emplois.desjardins.com", name: "Desjardins (Workday)" },
+    { match: "careers.payments.ca", name: "Payments Canada (Workday)" },
+    { match: "bankofcanada.ca", name: "Bank of Canada (Workday)", pathIncludes: "career" },
+  ];
+
+  const MAPPED_GREENHOUSE_PORTALS = [
+    { match: "careers.tangerine.ca", name: "Tangerine (Greenhouse)" },
+    { match: "careers.eqbank.ca", name: "EQ Bank (Greenhouse)" },
+    { match: "careers.wealthsimple.com", name: "Wealthsimple (Greenhouse)" },
+    { match: "careers.interac.ca", name: "Interac (Greenhouse)" },
+  ];
+
+  function matchesPortal(host, path, entry) {
+    const hostOk = host === entry.match || host.endsWith(`.${entry.match}`);
+    if (!hostOk) return false;
+    if (entry.pathIncludes && !path.includes(entry.pathIncludes)) return false;
+    return true;
+  }
+
+  const detectors = {
+    detectPlatform(loc = window.location, doc = document) {
+      const host = String((loc && loc.hostname) || "").toLowerCase();
+      const path = String((loc && loc.pathname) || "").toLowerCase();
+      const href = String((loc && loc.href) || "").toLowerCase();
+      const hasSel = (sel) => Boolean(doc && typeof doc.querySelector === "function" && doc.querySelector(sel) !== null);
 
       // 1. LinkedIn
       if (host.includes("linkedin.com")) {
         return {
           id: "linkedin",
           name: "LinkedIn Easy Apply",
-          isJobPage: path.includes("/jobs/") || document.querySelector(".jobs-easy-apply-modal") !== null,
+          isJobPage: path.includes("/jobs/") || hasSel(".jobs-easy-apply-modal"),
           rootSelector: ".jobs-easy-apply-modal, .jobs-apply-form, [data-view-name*='easy-apply'], form",
         };
       }
@@ -23,53 +51,94 @@
         return {
           id: "indeed",
           name: "Indeed Smart Apply",
-          isJobPage: host.includes("apply") || path.includes("/viewjob") || document.querySelector("#ia-container, .ia-BasePage") !== null,
+          isJobPage: host.includes("apply") || path.includes("/viewjob") || hasSel("#ia-container, .ia-BasePage"),
           rootSelector: "#ia-container, .ia-BasePage, div[data-testid='smart-apply-container'], form",
         };
       }
 
       // 3. Canadian Federal Government (GC Jobs / Emplois GC)
-      if (host.includes("jobs.gc.ca") || host.includes("emploisfp-psjobs.cfp-psc.gc.ca") || host.includes("psjobs-emploisfp.cfp-psc.gc.ca") || (host.includes("canada.ca") && path.includes("jobs"))) {
+      if (
+        host.includes("jobs.gc.ca") ||
+        host.includes("emploisfp-psjobs.cfp-psc.gc.ca") ||
+        host.includes("psjobs-emploisfp.cfp-psc.gc.ca") ||
+        (host.includes("canada.ca") && (path.includes("jobs") || path.includes("revenue-agency/corporate/careers")))
+      ) {
         return {
           id: "gc_jobs",
-          name: "Government of Canada (GC Jobs) 🇨🇦",
+          name: "Government of Canada (GC Jobs)",
           isJobPage: true,
           rootSelector: "#frmApplication, .wb-frm, form[action*='process'], main, form",
         };
       }
 
       // 4. Ontario Public Service (OPS)
-      if (host.includes("gojobs.gov.on.ca")) {
+      if (host.includes("gojobs.gov.on.ca") || (host.includes("ontario.ca") && path.includes("careers"))) {
         return {
-          id: "ops",
-          name: "Ontario Public Service (OPS) 🇨🇦",
+          id: "ops_careers",
+          name: "Ontario Public Service (OPS)",
           isJobPage: true,
           rootSelector: "#applyForm, #jobQuestions, form",
         };
       }
 
-      // 5. City of Ottawa / Ville de Gatineau / Canadian Municipal
-      if (host.includes("cityofottawa.hua.hrsmart.com") || (host.includes("ottawa.ca") && path.includes("jobs")) || host.includes("gatineau.cvmanager.com") || (host.includes("gatineau.ca") && path.includes("emploi"))) {
+      // 5. City of Ottawa / Ville de Gatineau
+      if (host.includes("cityofottawa.hua.hrsmart.com") || host.includes("ottawa.dayforcehcm.com") || (host.includes("ottawa.ca") && path.includes("jobs"))) {
         return {
-          id: "ncr_municipal",
-          name: host.includes("gatineau") ? "Ville de Gatineau (Municipal) 🇨🇦" : "City of Ottawa (Municipal) 🇨🇦",
+          id: "ottawa_careers",
+          name: "City of Ottawa (Municipal)",
+          isJobPage: true,
+          rootSelector: "#frmApply, #formApplication, form",
+        };
+      }
+      if (host.includes("gatineau.cvmanager.com") || (host.includes("gatineau.ca") && (path.includes("emploi") || path.includes("carriere")))) {
+        return {
+          id: "gatineau_careers",
+          name: "Ville de Gatineau (Municipal)",
           isJobPage: true,
           rootSelector: "#frmApply, #formApplication, form",
         };
       }
 
-      // 6. Canada Job Bank / Guichet-Emplois / Provincial Banks
-      if (host.includes("jobbank.gc.ca") || host.includes("workbc.ca") || host.includes("quebecemploi.gouv.qc.ca")) {
+      // 6. Québec Emploi / Canada Job Bank
+      if (host.includes("quebecemploi.gouv.qc.ca") || host.includes("emploiquebec.gouv.qc.ca")) {
+        return {
+          id: "quebec_emploi",
+          name: "Québec Emploi",
+          isJobPage: true,
+          rootSelector: "#job-apply-form, .apply-form, form",
+        };
+      }
+      if (host.includes("jobbank.gc.ca") || host.includes("workbc.ca")) {
         return {
           id: "jobbank_ca",
-          name: "Canada Job Bank / Provincial Portal 🇨🇦",
+          name: "Canada Job Bank / Provincial Portal",
           isJobPage: true,
           rootSelector: "#job-apply-form, .apply-form, form",
         };
       }
 
-      // 7. Workday
-      if (host.includes("myworkdayjobs.com") || document.querySelector("[data-automation-id='applicationPage']") !== null) {
+      // 7. Mapped Canadian Bank/Fintech Portals -> Underlying ATS
+      const mappedWorkday = MAPPED_WORKDAY_PORTALS.find((p) => matchesPortal(host, path, p));
+      if (mappedWorkday) {
+        return {
+          id: "workday",
+          name: mappedWorkday.name,
+          isJobPage: true,
+          rootSelector: "[data-automation-id='applicationPage'], [data-automation-id='formFieldContainer'], main, form",
+        };
+      }
+      const mappedGreenhouse = MAPPED_GREENHOUSE_PORTALS.find((p) => matchesPortal(host, path, p));
+      if (mappedGreenhouse) {
+        return {
+          id: "greenhouse",
+          name: mappedGreenhouse.name,
+          isJobPage: true,
+          rootSelector: "#application_form, form[id*='greenhouse'], form",
+        };
+      }
+
+      // 8. Workday
+      if (host.includes("myworkdayjobs.com") || hasSel("[data-automation-id='applicationPage']")) {
         return {
           id: "workday",
           name: "Workday Enterprise",
@@ -78,8 +147,8 @@
         };
       }
 
-      // 8. Ashby
-      if (host.includes("ashbyhq.com") || document.querySelector("[data-field-path]") !== null) {
+      // 9. Ashby
+      if (host.includes("ashbyhq.com") || hasSel("[data-field-path]")) {
         return {
           id: "ashby",
           name: "Ashby HQ",
@@ -88,8 +157,8 @@
         };
       }
 
-      // 9. Greenhouse
-      if (host.includes("greenhouse.io") || document.querySelector("#application_form, form[id*='greenhouse']") !== null) {
+      // 10. Greenhouse
+      if (host.includes("greenhouse.io") || href.includes("gh_jid=") || hasSel("#application_form, form[id*='greenhouse']")) {
         return {
           id: "greenhouse",
           name: "Greenhouse",
@@ -98,8 +167,8 @@
         };
       }
 
-      // 10. Lever
-      if (host.includes("lever.co") || document.querySelector(".application-form, #application-form") !== null) {
+      // 11. Lever
+      if (host.includes("lever.co") || hasSel(".application-form, #application-form")) {
         return {
           id: "lever",
           name: "Lever",
@@ -108,8 +177,8 @@
         };
       }
 
-      // 11. SmartRecruiters
-      if (host.includes("smartrecruiters.com") || document.querySelector("spl-application-form") !== null) {
+      // 12. SmartRecruiters
+      if (host.includes("smartrecruiters.com") || hasSel("spl-application-form")) {
         return {
           id: "smartrecruiters",
           name: "SmartRecruiters",
@@ -118,8 +187,43 @@
         };
       }
 
+      // 13. Low-tier & Medium-tier ATS Platforms
+      if (host.includes("workable.com")) {
+        return { id: "workable", name: "Workable", isJobPage: true, rootSelector: "form[data-ui='application-form'], form" };
+      }
+      if (host.includes("breezy.hr")) {
+        return { id: "breezy", name: "Breezy HR", isJobPage: true, rootSelector: "form.application-form, form" };
+      }
+      if (host.includes("recruitee.com")) {
+        return { id: "recruitee", name: "Recruitee", isJobPage: true, rootSelector: "form[data-testid='offer-application-form'], form" };
+      }
+      if (host.includes("bamboohr.com")) {
+        return { id: "bamboohr", name: "BambooHR", isJobPage: true, rootSelector: "form[action*='careers'], form" };
+      }
+      if (host.includes("teamtailor.com")) {
+        return { id: "teamtailor", name: "Teamtailor", isJobPage: true, rootSelector: "form[action*='applications'], form" };
+      }
+      if (host.includes("rippling.com")) {
+        return { id: "rippling", name: "Rippling ATS", isJobPage: true, rootSelector: "form, main" };
+      }
+      if (host.includes("pinpointhq.com")) {
+        return { id: "pinpoint", name: "Pinpoint", isJobPage: true, rootSelector: "form.application-form, form" };
+      }
+      if (host.includes("applytojob.com") || host.includes("jazzhr.com") || host.includes("jazz.co")) {
+        return { id: "jazzhr", name: "JazzHR", isJobPage: true, rootSelector: "#resumator-apply-form, form" };
+      }
+
+      // 14. Enterprise ATS (iCIMS, Oracle / Taleo)
+      if (host.includes("icims.com")) {
+        return { id: "icims", name: "iCIMS", isJobPage: true, rootSelector: "#iCIMS_MainForm, form" };
+      }
+      if (host.includes("oraclecloud.com") || host.includes("taleo.net")) {
+        return { id: "oracle", name: "Oracle / Taleo", isJobPage: true, rootSelector: "form" };
+      }
+
       // Fallback: Generic job application form
-      const hasJobIndicators = /job|career|apply|application|candidate|recruit/i.test(document.title + " " + window.location.href);
+      const title = (doc && doc.title) || "";
+      const hasJobIndicators = /job|career|apply|application|candidate|recruit/i.test(`${title} ${href}`);
       return {
         id: "generic",
         name: hasJobIndicators ? "Job Application Portal" : "Web Form",
@@ -129,20 +233,17 @@
     },
 
     getForegroundContainer() {
-      // Look for open dialogs / modal containers first (top priority for Indeed/LinkedIn)
       const openDialog = document.querySelector("dialog[open], [role='dialog']:not([aria-hidden='true']), .modal.show, .jobs-easy-apply-modal, #ia-container");
       if (openDialog && openDialog.offsetParent !== null) {
         return openDialog;
       }
 
-      // Next look for the platform-specific root
       const platform = this.detectPlatform();
       if (platform.rootSelector) {
         const found = document.querySelector(platform.rootSelector);
         if (found) return found;
       }
 
-      // Default to visible form or body
       const form = document.querySelector("form");
       return form || document.body;
     },
@@ -189,6 +290,13 @@
         url: window.location.href,
         platform: this.detectPlatform().id,
       };
-    }
+    },
   };
+
+  if (typeof window !== "undefined") {
+    window.HunterXDetectors = detectors;
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { HunterXDetectors: detectors };
+  }
 })();

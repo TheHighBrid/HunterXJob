@@ -1,7 +1,7 @@
 /**
  * HunterXJob In-Page Floating HUD & Review Drawer
  * Provides immediate on-screen access to autofill, detection status,
- * and a pre-submission review panel right inside the job application page.
+ * daemon evaluation + application logging, and a pre-submission review panel.
  */
 (() => {
   class FloatingHUD {
@@ -21,7 +21,6 @@
     render() {
       const platform = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : { name: "Job Form", id: "generic" };
 
-      // Root HUD Container
       this.hudEl = document.createElement("div");
       this.hudEl.id = "hunterx-floating-hud";
       this.hudEl.className = "hunterx-hud-container";
@@ -64,7 +63,10 @@
             <!-- Items injected dynamically -->
           </div>
           <div class="hunterx-drawer-footer">
-            <button class="hunterx-drawer-btn" id="hunterx-drawer-btn-refill">↻ Re-scan Form</button>
+            <div class="hunterx-drawer-actions">
+              <button class="hunterx-drawer-btn" id="hunterx-drawer-btn-refill">↻ Re-scan Form</button>
+              <button class="hunterx-drawer-btn hunterx-drawer-btn-log" id="hunterx-drawer-btn-log">✓ Log Applied</button>
+            </div>
             <span class="hx-ready-hint">✓ Ready to send? Review above and click Submit in the form.</span>
           </div>
         </div>
@@ -81,6 +83,7 @@
       const minimizeBtn = this.hudEl.querySelector("#hunterx-btn-minimize");
       const closeDrawerBtn = this.hudEl.querySelector("#hunterx-drawer-close");
       const refillBtn = this.hudEl.querySelector("#hunterx-drawer-btn-refill");
+      const logBtn = this.hudEl.querySelector("#hunterx-drawer-btn-log");
 
       if (fillBtn) {
         fillBtn.addEventListener("click", () => this.triggerAutofill());
@@ -98,6 +101,9 @@
       }
       if (refillBtn) {
         refillBtn.addEventListener("click", () => this.triggerAutofill());
+      }
+      if (logBtn) {
+        logBtn.addEventListener("click", () => this.triggerLogApplication());
       }
     }
 
@@ -130,10 +136,16 @@
       }
 
       const container = window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body;
-      const report = window.HunterXEngine ? window.HunterXEngine.autofill(container) : { filled: [], skipped: [] };
+      let report;
+      if (window.HunterXDaemon && typeof window.HunterXDaemon.runAutofill === "function") {
+        report = await window.HunterXDaemon.runAutofill(container);
+      } else if (window.HunterXEngine) {
+        report = window.HunterXEngine.autofill(container);
+      } else {
+        report = { filled: [], skipped: [] };
+      }
       this.lastReport = report;
 
-      // Update Fill Button & Count
       if (fillBtn) {
         fillBtn.innerHTML = `<span>Filled!</span> <kbd class="hx-kbd">⌥⇧F</kbd>`;
         setTimeout(() => {
@@ -141,38 +153,61 @@
         }, 2000);
       }
 
-      // Update Review Button
       const reviewBtn = this.hudEl.querySelector("#hunterx-btn-review");
       const countEl = this.hudEl.querySelector("#hunterx-count-filled");
+      const badgeEl = this.hudEl.querySelector("#hunterx-review-badge");
       if (reviewBtn && countEl) {
         countEl.textContent = report.filled.length;
         reviewBtn.style.display = "inline-flex";
       }
+      if (badgeEl) {
+        badgeEl.textContent = report.evaluatedByDaemon ? "Daemon Truth Guard" : "Standalone Mode";
+      }
 
-      // Show toast
       this.showToast(`⚡ HunterXJob filled ${report.filled.length} fields. Please review before sending!`);
-
-      // Open review drawer automatically on first fill so user sees review list
       this.reviewDrawerEl.style.display = "flex";
       this.renderReviewItems(report);
 
       return report;
     }
 
+    async triggerLogApplication() {
+      const logBtn = this.hudEl.querySelector("#hunterx-drawer-btn-log");
+      if (!window.HunterXDaemon || typeof window.HunterXDaemon.logApplicationToDaemon !== "function") {
+        this.showToast("Daemon client unavailable.");
+        return;
+      }
+      if (logBtn) {
+        logBtn.disabled = true;
+        logBtn.textContent = "Logging...";
+      }
+      try {
+        const filledCount = this.lastReport && Array.isArray(this.lastReport.filled) ? this.lastReport.filled.length : 0;
+        await window.HunterXDaemon.logApplicationToDaemon(filledCount);
+        if (logBtn) logBtn.textContent = "✓ Logged";
+        this.showToast("✓ Application logged to HunterXJob DB (dedup checked).");
+      } catch (err) {
+        if (logBtn) logBtn.textContent = "✓ Log Applied";
+        this.showToast(`Could not log to daemon: ${err && err.message ? err.message : "offline"}`);
+      } finally {
+        if (logBtn) logBtn.disabled = false;
+      }
+    }
+
     renderReviewItems(report) {
       const listEl = this.hudEl.querySelector("#hunterx-review-list");
       if (!listEl) return;
 
-      if (!report || report.filled.length === 0) {
+      if (!report || (report.filled.length === 0 && (!report.skipped || report.skipped.length === 0))) {
         listEl.innerHTML = `<div class="hx-empty-state">No matching form fields were detected in the active container.</div>`;
         return;
       }
 
-      const itemsHtml = report.filled.map(item => `
+      const filledHtml = report.filled.map((item) => `
         <div class="hx-review-row">
           <div class="hx-review-field">
             <span class="hx-field-name">${escapeHtml(item.label || "Field")}</span>
-            <span class="hx-field-source">${escapeHtml(item.source)}</span>
+            <span class="hx-field-source ${item.review_required ? "hx-source-warn" : ""}">${escapeHtml(item.source)}</span>
           </div>
           <div class="hx-review-val" title="${escapeHtml(String(item.value))}">
             ${escapeHtml(String(item.value))}
@@ -180,7 +215,17 @@
         </div>
       `).join("");
 
-      listEl.innerHTML = itemsHtml;
+      const skippedHtml = (report.skipped || []).map((item) => `
+        <div class="hx-review-row hx-review-row-skipped">
+          <div class="hx-review-field">
+            <span class="hx-field-name">${escapeHtml(item.label || "Field")}</span>
+            <span class="hx-field-source hx-source-warn">Skipped</span>
+          </div>
+          <div class="hx-review-val">${escapeHtml(item.reason || "Needs manual answer")}</div>
+        </div>
+      `).join("");
+
+      listEl.innerHTML = filledHtml + skippedHtml;
     }
 
     showToast(message) {
@@ -196,7 +241,10 @@
     }
 
     makeDraggable(handle) {
-      let posX = 0, posY = 0, mouseX = 0, mouseY = 0;
+      let posX = 0;
+      let posY = 0;
+      let mouseX = 0;
+      let mouseY = 0;
       handle.onmousedown = (e) => {
         if (e.target.tagName.toLowerCase() === "button" || e.target.closest("button")) return;
         e.preventDefault();
@@ -206,12 +254,12 @@
           document.onmouseup = null;
           document.onmousemove = null;
         };
-        document.onmousemove = (e) => {
-          e.preventDefault();
-          posX = mouseX - e.clientX;
-          posY = mouseY - e.clientY;
-          mouseX = e.clientX;
-          mouseY = e.clientY;
+        document.onmousemove = (ev) => {
+          ev.preventDefault();
+          posX = mouseX - ev.clientX;
+          posY = mouseY - ev.clientY;
+          mouseX = ev.clientX;
+          mouseY = ev.clientY;
           this.hudEl.style.top = (this.hudEl.offsetTop - posY) + "px";
           this.hudEl.style.left = (this.hudEl.offsetLeft - posX) + "px";
           this.hudEl.style.right = "auto";

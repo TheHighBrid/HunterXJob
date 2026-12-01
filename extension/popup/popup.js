@@ -4,6 +4,10 @@
 document.addEventListener("DOMContentLoaded", async () => {
   const statusIndicator = document.getElementById("status-indicator");
   const statusText = document.getElementById("status-text");
+  const candidateAvatar = document.getElementById("candidate-avatar");
+  const candidateName = document.getElementById("candidate-name");
+  const candidateMeta = document.getElementById("candidate-meta");
+  const candidateTags = document.getElementById("candidate-tags");
   const platformBadge = document.getElementById("platform-badge");
   const jobTitleEl = document.getElementById("job-title");
   const jobCompanyEl = document.getElementById("job-company");
@@ -13,15 +17,75 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnOpenOptions = document.getElementById("btn-open-options");
   const toastArea = document.getElementById("toast-area");
 
-  // Check daemon connection
+  function renderCandidateCard(profile) {
+    if (!profile || typeof profile !== "object") return;
+    const c = profile.contact || {};
+    const fullName = (profile.full_name || `${c.first_name || ""} ${c.last_name || ""}`).trim();
+    if (fullName) {
+      candidateName.textContent = fullName;
+      const initials = fullName
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part[0].toUpperCase())
+        .join("");
+      candidateAvatar.textContent = initials || "HX";
+      candidateMeta.textContent = c.location || c.email || "Verified Profile Loaded";
+    } else {
+      candidateAvatar.textContent = "HX";
+      candidateName.textContent = "No Profile Synced";
+      candidateMeta.textContent = "Connect daemon or sync via ./hunterx extension sync";
+    }
+
+    const facts = Array.isArray(profile.facts) ? profile.facts : [];
+    const tags = ['<span class="tag">🛡 Truth Guard Active</span>'];
+    const caAuth = facts.find((f) => f && f.category === "work_authorization" && f.data && f.data.country === "CA" && f.data.authorized);
+    if (caAuth) {
+      tags.unshift(`<span class="tag">🇨🇦 ${escapeHtml(caAuth.data.status || "Authorized (CA)")}</span>`);
+    }
+    const langCount = facts.filter((f) => f && f.category === "language").length;
+    if (langCount > 0) {
+      tags.push(`<span class="tag">🗣 ${langCount} Verified Language(s)</span>`);
+    }
+    candidateTags.innerHTML = tags.join("");
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // Render cached profile first
+  const stored = await chrome.storage.local.get(["daemonUrl", "apiKey", "profile"]);
+  if (stored.profile) {
+    renderCandidateCard(stored.profile);
+  }
+
+  // Check daemon connection and opportunistically sync bundle
   try {
-    const config = await chrome.storage.local.get(["daemonUrl", "apiKey"]);
-    const baseUrl = config.daemonUrl || "http://localhost:8000";
-    const res = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) });
+    const baseUrl = (stored.daemonUrl || "http://localhost:8000").replace(/\/+$/, "");
+    const headers = {};
+    if (stored.apiKey) headers["X-API-Key"] = stored.apiKey;
+    const res = await fetch(`${baseUrl}/api/health`, { headers, signal: AbortSignal.timeout(1000) });
     if (res.ok) {
       statusIndicator.classList.remove("offline");
       statusText.textContent = "Daemon Live";
       statusIndicator.title = `Connected to local HunterXJob daemon at ${baseUrl}`;
+      try {
+        const bundleRes = await fetch(`${baseUrl}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(1200) });
+        if (bundleRes.ok) {
+          const bundle = await bundleRes.json();
+          if (bundle.profile) {
+            chrome.storage.local.set({ profile: bundle.profile, vault: bundle.vault || {} });
+            renderCandidateCard(bundle.profile);
+          }
+        }
+      } catch {
+        // Ignore bundle sync errors if API key is not configured yet
+      }
     } else {
       setStandaloneMode();
     }
@@ -32,7 +96,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   function setStandaloneMode() {
     statusIndicator.classList.add("offline");
     statusText.textContent = "Standalone (Portable)";
-    statusIndicator.title = "Operating portably with embedded verified profile & answer vault.";
+    statusIndicator.title = "Operating portably without live daemon connection.";
   }
 
   // Get active tab info
@@ -42,7 +106,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (chrome.runtime.lastError || !response) {
         platformBadge.textContent = "Page Ready";
         jobTitleEl.textContent = tab.title || "Foreground Tab";
-        jobCompanyEl.textContent = new URL(tab.url || "about:blank").hostname;
+        try {
+          jobCompanyEl.textContent = new URL(tab.url || "about:blank").hostname;
+        } catch {
+          jobCompanyEl.textContent = "";
+        }
         inputCountEl.textContent = "Ready to scan";
         return;
       }
