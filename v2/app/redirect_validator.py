@@ -11,7 +11,9 @@ from __future__ import annotations
 import ipaddress
 from collections.abc import Iterable
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
+
+import httpx
 
 from app.adapter_capability import get_capability
 
@@ -237,6 +239,75 @@ def validate_redirect_chain(
     return verified_origins
 
 
+def _is_private_or_reserved_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return True
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return _is_private_or_reserved_ip(addr.ipv4_mapped)
+    return False
+
+
+def is_private_or_reserved_host(host: str) -> bool:
+    """Return True if ``host`` is a loopback, private, link-local, or internal address/name."""
+    cleaned = (host or "").strip().lower().rstrip(".")
+    if not cleaned:
+        return True
+    if cleaned == "localhost" or cleaned.endswith((".localhost", ".local", ".internal", ".localdomain")):
+        return True
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    return _is_private_or_reserved_ip(addr)
+
+
+def validate_public_https_url(
+    url: str,
+    *,
+    allow_loopback_http: bool = False,
+) -> str:
+    """Validate that ``url`` targets a public HTTPS origin (fail-closed against SSRF)."""
+    origin = normalize_origin(url, allow_loopback_http=allow_loopback_http)
+    host = (urlsplit(url.strip()).hostname or "").lower().rstrip(".")
+    if allow_loopback_http and _is_loopback_host(host):
+        return origin
+    if is_private_or_reserved_host(host):
+        raise RedirectOriginError(f"private or reserved host forbidden: {host}")
+    return origin
+
+
+def safe_https_get(
+    client: httpx.Client,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    max_redirects: int = 5,
+    allow_loopback_http: bool = False,
+) -> httpx.Response:
+    """Issue a read-only GET following at most ``max_redirects`` public-HTTPS hops."""
+    current = (url or "").strip()
+    validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
+    for hop in range(max_redirects + 1):
+        response = client.get(current, headers=headers, follow_redirects=False)
+        if response.status_code not in {301, 302, 303, 307, 308}:
+            return response
+        location = (response.headers.get("location") or "").strip()
+        if not location:
+            return response
+        if hop >= max_redirects:
+            raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
+        current = urljoin(current, location)
+        validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
+    raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
+
+
 def validate_upload_origin(
     page_url: str,
     *,
@@ -259,8 +330,11 @@ __all__ = [
     "OriginValidationResult",
     "RedirectOriginError",
     "allowed_origins_for_tenant",
+    "is_private_or_reserved_host",
     "normalize_origin",
     "require_allowed_origin",
+    "safe_https_get",
+    "validate_public_https_url",
     "validate_redirect_chain",
     "validate_redirect_origin",
     "validate_upload_origin",

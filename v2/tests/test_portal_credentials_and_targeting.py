@@ -616,3 +616,184 @@ def test_autonomous_runner_classifies_portal_auth_blocked_review_task(tmp_path, 
         task = db.execute(select(ReviewTask).where(ReviewTask.job_id == job.id)).scalar_one()
         assert task.reason_code == "login_required"
         assert "Portal sign-in required" in task.title
+
+
+def test_browser_filler_blocks_cross_origin_redirects_and_incomplete_portal_auth(tmp_path, monkeypatch):
+    from app.credential_store import CredentialStore, storage_state_path
+
+    # 1. Non-loopback HTTP or javascript: initial URL is rejected before launching browser
+    for bad_url in ("http://insecure.example/apply", "javascript:alert(1)"):
+        res_bad = asyncio.run(
+            fill_application_form(
+                url=bad_url,
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+            )
+        )
+        assert res_bad.success is False
+        assert res_bad.error and res_bad.error.startswith("navigation_origin_blocked:")
+
+    # 2. Cross-origin 302 redirect during goto or wizard advance fails closed without filling/submitting
+    class EvilTargetHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            body = b"""<!doctype html><html><body>
+              <form id="evil">
+                <input name="first_name" type="text" />
+                <input name="email" type="email" />
+                <button type="submit">Submit</button>
+              </form>
+            </body></html>"""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    evil_server = _ReusableServer(("127.0.0.1", 0), EvilTargetHandler)
+    evil_port = evil_server.server_address[1]
+    evil_thread = threading.Thread(target=evil_server.serve_forever, daemon=True)
+    evil_thread.start()
+
+    class RedirectSourceHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/bounce":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{evil_port}/phish")
+                self.end_headers()
+                return
+            if self.path == "/step1":
+                body = f"""<!doctype html><html><body>
+                  <form id="wiz">
+                    <input name="first_name" type="text" />
+                    <button type="button" onclick="window.location.href='http://127.0.0.1:{evil_port}/phish'">Next</button>
+                  </form>
+                </body></html>""".encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/login-only":
+                body = b"""<!doctype html><html><body>
+                  <form id="login">
+                    <input type="email" name="email" />
+                    <input type="password" name="password" />
+                    <button type="submit">Sign In</button>
+                  </form>
+                  <script>
+                    document.getElementById('login').addEventListener('submit', function(e) {
+                      e.preventDefault();
+                    });
+                  </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    src_server = _ReusableServer(("127.0.0.1", 0), RedirectSourceHandler)
+    src_base = f"http://127.0.0.1:{src_server.server_address[1]}"
+    src_thread = threading.Thread(target=src_server.serve_forever, daemon=True)
+    src_thread.start()
+
+    try:
+        bounced = asyncio.run(
+            fill_application_form(
+                url=f"{src_base}/bounce",
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+                headed_pause_ms=0,
+            )
+        )
+        assert bounced.success is False
+        assert bounced.fields_filled == 0
+        assert bounced.error and bounced.error.startswith("navigation_origin_blocked:")
+
+        wiz_bounced = asyncio.run(
+            fill_application_form(
+                url=f"{src_base}/step1",
+                answers={"first_name": "Jane", "email": "jane@example.com"},
+                required_fields={"first_name", "email"},
+                headless=True,
+                headed_pause_ms=0,
+                allow_multistep_advance=True,
+            )
+        )
+        assert wiz_bounced.success is False
+        assert wiz_bounced.submitted is False
+        assert "email" not in wiz_bounced.field_reports or not wiz_bounced.field_reports["email"].matched
+        assert wiz_bounced.error and wiz_bounced.error.startswith("navigation_origin_blocked:")
+
+        # 3. Missing keychain password or incomplete sign-in fails closed without saving session state
+        index_file = tmp_path / "credentials_index.json"
+        sessions_dir = tmp_path / "sessions"
+        index_file.write_text(
+            json.dumps(
+                {
+                    "rbc:user@example.com": {
+                        "portal": "rbc",
+                        "account": "user@example.com",
+                        "sign_in_origin": src_base,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        store = CredentialStore(index_path=index_file)
+        monkeypatch.setattr(store, "_security", lambda *args: SimpleNamespace(returncode=0, stdout="\n", stderr=""))
+        monkeypatch.setattr("app.credential_store.get_default_store", lambda: store)
+
+        missing_pw = asyncio.run(
+            fill_application_form(
+                url=f"{src_base}/login-only",
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+                headed_pause_ms=0,
+                portal_key="rbc",
+                portal_account="user@example.com",
+                portal_sessions_dir=sessions_dir,
+            )
+        )
+        assert missing_pw.success is False
+        assert missing_pw.error and "portal_auth_blocked:" in missing_pw.error
+        assert not storage_state_path(sessions_dir, "rbc", "user@example.com").is_file()
+
+        monkeypatch.setattr(
+            store,
+            "_security",
+            lambda *args: SimpleNamespace(returncode=0, stdout="ValidPass!1\n", stderr="") if args[0] == "find-generic-password" else SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
+        incomplete_auth = asyncio.run(
+            fill_application_form(
+                url=f"{src_base}/login-only",
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+                headed_pause_ms=0,
+                portal_key="rbc",
+                portal_account="user@example.com",
+                portal_sessions_dir=sessions_dir,
+            )
+        )
+        assert incomplete_auth.success is False
+        assert incomplete_auth.error == "portal_auth_blocked: sign_in_incomplete"
+        assert not storage_state_path(sessions_dir, "rbc", "user@example.com").is_file()
+    finally:
+        src_server.shutdown()
+        src_server.server_close()
+        evil_server.shutdown()
+        evil_server.server_close()

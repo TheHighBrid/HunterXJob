@@ -1035,6 +1035,47 @@ async def _wizard_dom_signature(page: Any) -> str:
         return getattr(page, "url", "") or ""
 
 
+def _verify_page_origin(
+    current_page_url: str,
+    verified_nav_url: str,
+    *,
+    verified_iframe_tenant: str | None = None,
+    portal_key: str | None = None,
+) -> None:
+    """Ensure ``current_page_url`` remains on a trusted origin (fail-closed)."""
+    if not (verified_nav_url or "").startswith(("http://", "https://")):
+        return
+    from urllib.parse import urlsplit
+
+    from app.adapter_runtime import detect_platform
+    from app.redirect_validator import (
+        _is_loopback_host,
+        allowed_origins_for_tenant,
+        normalize_origin,
+        require_allowed_origin,
+    )
+
+    nav_parts = urlsplit(verified_nav_url)
+    is_loopback_target = (
+        nav_parts.scheme.lower() == "http"
+        and _is_loopback_host((nav_parts.hostname or "").lower().rstrip("."))
+    )
+    expected_norm = normalize_origin(verified_nav_url, allow_loopback_http=is_loopback_target)
+    allowed: list[str] = [expected_norm]
+    if not is_loopback_target:
+        detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
+        allowed.extend(allowed_origins_for_tenant(detected_tenant))
+        if portal_key:
+            from app.credentials_api import allowed_origins_for_portal
+
+            allowed.extend(allowed_origins_for_portal(portal_key))
+    require_allowed_origin(
+        current_page_url,
+        allowed_origins=allowed,
+        allow_loopback_http=is_loopback_target,
+    )
+
+
 async def fill_application_form(
     url: str,
     answers: dict[str, Any],
@@ -1062,6 +1103,8 @@ async def fill_application_form(
     from contextlib import AsyncExitStack
     from playwright.async_api import async_playwright
 
+    from app.redirect_validator import RedirectOriginError, normalize_origin
+
     labels = labels or {}
     files = files or {}
     field_reports: dict[str, FieldFillReport] = {}
@@ -1075,8 +1118,21 @@ async def fill_application_form(
     post_sc_sha256: str | None = None
     submit_error: str | None = None
     portal_auth_blocked = False
+    nav_origin_blocked = False
     wizard_steps_completed = 1
     can_advance_wizard = bool(allow_live_submit if allow_multistep_advance is None else allow_multistep_advance)
+
+    if not (url or "").strip().startswith("file://"):
+        try:
+            normalize_origin(url, allow_loopback_http=True)
+        except RedirectOriginError as exc:
+            return FormFillResult(
+                url=url,
+                success=False,
+                fields_attempted=0,
+                fields_filled=0,
+                error=f"navigation_origin_blocked: {exc}",
+            )
 
     # If target_fields is provided, filter answers and files down to only targeted fields
     items_to_fill = answers
@@ -1160,8 +1216,20 @@ async def fill_application_form(
             except Exception as e:
                 logger.warning("Navigation warning for %s: %s", url, e)
 
+            try:
+                _verify_page_origin(
+                    page.url,
+                    verified_nav_url,
+                    verified_iframe_tenant=verified_iframe_tenant,
+                    portal_key=portal_key,
+                )
+            except RedirectOriginError as exc:
+                nav_origin_blocked = True
+                submit_error = f"navigation_origin_blocked: {exc}"
+                logger.warning("Navigation origin blocked for %s: %s", url, exc)
+
             # Authenticate into enrolled career portal if a sign-in form is presented
-            if portal_key and portal_account:
+            if not nav_origin_blocked and portal_key and portal_account:
                 from urllib.parse import urlsplit
 
                 from app.credential_store import (
@@ -1169,7 +1237,6 @@ async def fill_application_form(
                     redact_secrets,
                     write_restricted_storage_state,
                 )
-                from app.redirect_validator import RedirectOriginError
 
                 parsed_entry = urlsplit(url)
                 is_loopback_entry = (parsed_entry.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
@@ -1182,7 +1249,10 @@ async def fill_application_form(
                             sign_in_origin=page.url,
                             allow_loopback_http=is_loopback_entry,
                         )
-                        if secret_pw:
+                        if not secret_pw:
+                            portal_auth_blocked = True
+                            submit_error = "portal_auth_blocked: missing_portal_password"
+                        else:
                             user_loc = page.locator(
                                 'input[type="email"]:visible, input[name*="user" i]:visible, '
                                 'input[name*="email" i]:visible, input[data-automation-id="email"]:visible'
@@ -1201,20 +1271,34 @@ async def fill_application_form(
                                     await page.wait_for_load_state("networkidle", timeout=6000)
                                 except Exception:
                                     await asyncio.sleep(2.0)
-                                state_payload = await context.storage_state()
-                                write_restricted_storage_state(
-                                    session_base,
-                                    portal_key,
-                                    portal_account,
-                                    json.dumps(state_payload),
+                                _verify_page_origin(
+                                    page.url,
+                                    verified_nav_url,
+                                    verified_iframe_tenant=verified_iframe_tenant,
+                                    portal_key=portal_key,
                                 )
+                                remaining_pw = page.locator('input[type="password"]:visible')
+                                app_inputs_after = page.locator(
+                                    'input[type="file"], input[name*="first_name" i]:visible, input[id*="first_name" i]:visible'
+                                )
+                                if await remaining_pw.count() > 0 and await app_inputs_after.count() == 0:
+                                    portal_auth_blocked = True
+                                    submit_error = "portal_auth_blocked: sign_in_incomplete"
+                                else:
+                                    state_payload = await context.storage_state()
+                                    write_restricted_storage_state(
+                                        session_base,
+                                        portal_key,
+                                        portal_account,
+                                        json.dumps(state_payload),
+                                    )
                 except (RedirectOriginError, RuntimeError, ValueError) as exc:
                     portal_auth_blocked = True
                     submit_error = f"portal_auth_blocked: {redact_secrets(str(exc))}"
                     logger.warning("Portal sign-in blocked for %s: %s", portal_key, submit_error)
                 except Exception as exc:
                     logger.warning("Portal sign-in skipped for %s: %s", portal_key, exc)
-            else:
+            elif not nav_origin_blocked:
                 try:
                     pw_input = page.locator('input[type="password"]:visible')
                     app_inputs = page.locator(
@@ -1228,7 +1312,7 @@ async def fill_application_form(
                 except Exception:
                     pass
 
-            if not portal_auth_blocked:
+            if not portal_auth_blocked and not nav_origin_blocked:
                 # Fetch latest promoted champion harness in real time for dynamic selector overrides
                 champion_harness = get_current_champion_harness("hunterxjob")
                 pending_answers = {
@@ -1375,6 +1459,17 @@ async def fill_application_form(
                             f"Wizard step {step_idx} did not advance after clicking '{next_label}'"
                         )
                         break
+                    try:
+                        _verify_page_origin(
+                            page.url,
+                            verified_nav_url,
+                            verified_iframe_tenant=verified_iframe_tenant,
+                            portal_key=portal_key,
+                        )
+                    except RedirectOriginError as exc:
+                        nav_origin_blocked = True
+                        submit_error = f"navigation_origin_blocked: {exc}"
+                        break
 
                 # Finalize any fields or files that were never located on any step
                 for key, val in pending_answers.items():
@@ -1428,9 +1523,20 @@ async def fill_application_form(
             blocking_unmatched = [
                 k for k in unmatched if required_fields is None or k in required_fields
             ]
-            if not portal_auth_blocked and allow_live_submit and blocking_unmatched:
+            if not portal_auth_blocked and not nav_origin_blocked and allow_live_submit and blocking_unmatched:
                 submit_error = f"Blocked live submit due to unmatched required fields: {blocking_unmatched}"
-            if not portal_auth_blocked and allow_live_submit and not blocking_unmatched:
+            if not portal_auth_blocked and not nav_origin_blocked and allow_live_submit and not blocking_unmatched:
+                try:
+                    _verify_page_origin(
+                        page.url,
+                        verified_nav_url,
+                        verified_iframe_tenant=verified_iframe_tenant,
+                        portal_key=portal_key,
+                    )
+                except RedirectOriginError as exc:
+                    nav_origin_blocked = True
+                    submit_error = f"navigation_origin_blocked: {exc}"
+            if not portal_auth_blocked and not nav_origin_blocked and allow_live_submit and not blocking_unmatched:
                 from app.captcha_bridge import detect_captcha, inject_captcha_token
                 from app.submission_engine import execute_live_submission as _default_submit
 
@@ -1504,7 +1610,7 @@ async def fill_application_form(
 
     if allow_live_submit:
         success = success and submitted
-    if portal_auth_blocked:
+    if portal_auth_blocked or nav_origin_blocked:
         success = False
 
     return FormFillResult(

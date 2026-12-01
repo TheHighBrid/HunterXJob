@@ -336,3 +336,37 @@ def test_generic_feed_jobs_and_settings_source_lists(api_env, monkeypatch):
     assert body["smartrecruiters_companies"] == ["AcmeCorp"]
     assert body["sources"]["smartrecruiters_companies"] == 1
     assert client.patch("/api/settings", headers=HEADERS, json={"smartrecruiters_companies": ["https://bad"]}).status_code == 422
+
+
+def test_liveness_and_medium_ats_block_ssrf_redirects():
+    from app.greenhouse_form import FormFetchError
+    from app.medium_ats_forms import MediumATSJobRef, fetch_medium_ats_form
+
+    visited_liveness: list[str] = []
+
+    def ssrf_liveness(request: httpx.Request) -> httpx.Response:
+        visited_liveness.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "http://127.0.0.1:8000/api/health"})
+
+    job = Job(source="generic", board="x", external_id="1", title="T", company="C", location="", url="https://careers.example.com/jobs/1")
+    with httpx.Client(transport=httpx.MockTransport(ssrf_liveness)) as client:
+        obs = probe_posting(job, client=client)
+    assert obs.outcome == UNKNOWN
+    assert obs.signal == "unsafe_redirect"
+    assert visited_liveness == ["https://careers.example.com/jobs/1"]
+
+    visited_medium: list[str] = []
+
+    def ssrf_medium(request: httpx.Request) -> httpx.Response:
+        visited_medium.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://169.254.169.254/latest/meta-data/"})
+
+    ref = MediumATSJobRef(platform="bamboohr", company="acme", posting_id="55")
+    with (
+        httpx.Client(transport=httpx.MockTransport(ssrf_medium)) as client,
+        pytest.raises(FormFetchError) as exc_info,
+    ):
+        fetch_medium_ats_form("bamboohr", ref, client=client)
+    assert exc_info.value.reason_code == "form_fetch_failed"
+    assert "unsafe redirect" in exc_info.value.detail
+    assert visited_medium == ["https://acme.bamboohr.com/careers/55"]

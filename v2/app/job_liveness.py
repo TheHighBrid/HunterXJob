@@ -44,6 +44,7 @@ from app.lever_form import LEVER_API_HOST, USER_AGENT, lever_ref_for_job
 from app.liveness import Liveness, classify_liveness
 from app.models import Job, LivenessCheck, PipelineStage, ReviewTask
 from app.recruitee_form import RECRUITEE_HOST_SUFFIX, recruitee_ref_for_job
+from app.redirect_validator import RedirectOriginError, safe_https_get
 from app.review_queue import open_task
 from app.smartrecruiters_form import smartrecruiters_ref_for_job
 from app.workable_form import WORKABLE_HOST, workable_ref_for_job
@@ -147,7 +148,10 @@ def _page_probe(http: httpx.Client, job: Job) -> Observation:
     url = job.url or ""
     if not url.startswith("https://"):
         return Observation(UNKNOWN, "unsupported_url", None, "posting URL is not https; not checked")
-    response = http.get(url, headers={"Accept": "text/html", "User-Agent": USER_AGENT}, follow_redirects=True)
+    try:
+        response = safe_https_get(http, url, headers={"Accept": "text/html", "User-Agent": USER_AGENT})
+    except RedirectOriginError as exc:
+        return Observation(UNKNOWN, "unsafe_redirect", None, str(exc)[:300])
     result = classify_liveness(response.status_code, str(response.url), response.text[:200_000])
     if result.status is Liveness.EXPIRED:
         return Observation(GONE, "page_closed_signal", response.status_code, result.reason)

@@ -21,8 +21,11 @@ from app.credential_store import (
 from app.redirect_validator import (
     RedirectOriginError,
     allowed_origins_for_tenant,
+    is_private_or_reserved_host,
     normalize_origin,
     require_allowed_origin,
+    safe_https_get,
+    validate_public_https_url,
     validate_redirect_chain,
     validate_redirect_origin,
     validate_upload_origin,
@@ -266,3 +269,67 @@ def test_session_isolation_permissions_and_signout(tmp_path):
             isolated_profile_dir(base, bad_input, "alice@example.com")
         with pytest.raises(ValueError):
             isolated_profile_dir(base, "ashby", bad_input)
+
+
+def test_validate_public_https_url_and_safe_https_get_block_ssrf():
+    import httpx
+
+    assert is_private_or_reserved_host("169.254.169.254") is True
+    assert is_private_or_reserved_host("127.0.0.1") is True
+    assert is_private_or_reserved_host("::ffff:127.0.0.1") is True
+    assert is_private_or_reserved_host("metadata.internal") is True
+    assert is_private_or_reserved_host("careers.example.com") is False
+
+    assert validate_public_https_url("HTTPS://Careers.Example.com:443/jobs/1") == "https://careers.example.com"
+    assert validate_public_https_url("http://127.0.0.1:8080/apply", allow_loopback_http=True) == "http://127.0.0.1:8080"
+
+    for bad_url in (
+        "http://careers.example.com/jobs/1",
+        "https://127.0.0.1/admin",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.5/internal",
+        "https://[::1]/",
+        "https://localhost/health",
+        "https://service.internal/secret",
+        "https://user:pass@careers.example.com/jobs/1",
+        "javascript:alert(1)",
+    ):
+        with pytest.raises(RedirectOriginError):
+            validate_public_https_url(bad_url)
+
+    # Valid multi-hop HTTPS redirect succeeds
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"Location": "https://careers.example.org/final"})
+        return httpx.Response(200, text="ok")
+
+    with httpx.Client(transport=httpx.MockTransport(ok_handler)) as client:
+        resp = safe_https_get(client, "https://careers.example.com/start")
+        assert resp.status_code == 200
+        assert resp.text == "ok"
+
+    # SSRF redirect to link-local / loopback / HTTP downgrade is blocked before issuing hop
+    visited: list[str] = []
+
+    def ssrf_handler(request: httpx.Request) -> httpx.Response:
+        visited.append(str(request.url))
+        if request.url.host == "evil.example":
+            return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+        return httpx.Response(200, text="SECRET")
+
+    with httpx.Client(transport=httpx.MockTransport(ssrf_handler)) as client, pytest.raises(RedirectOriginError):
+        safe_https_get(client, "https://evil.example/job")
+    assert visited == ["https://evil.example/job"]
+
+    # Too many redirects fails closed
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(
+                    302, headers={"Location": f"https://loop.example/hop/{int(r.url.path.rsplit('/', 1)[-1]) + 1}"}
+                )
+            )
+        ) as client,
+        pytest.raises(RedirectOriginError, match="maximum redirect"),
+    ):
+        safe_https_get(client, "https://loop.example/hop/0", max_redirects=3)

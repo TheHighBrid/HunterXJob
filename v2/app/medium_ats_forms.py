@@ -14,6 +14,7 @@ import httpx
 
 from app.form_engine import ControlType, FormControl, detect_handoff, parse_controls
 from app.greenhouse_form import FormFetchError, RealForm
+from app.redirect_validator import RedirectOriginError, safe_https_get
 
 MEDIUM_ATS_PLATFORMS = frozenset({"bamboohr", "teamtailor", "rippling", "pinpoint", "jazzhr"})
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -163,9 +164,13 @@ def fetch_medium_ats_form(
     if not ref.apply_url.startswith("https://"):
         raise FormFetchError("form_unavailable", f"{platform} URL must be https://")
     owns_client = client is None
-    http = client or httpx.Client(timeout=timeout, follow_redirects=True)
+    http = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
-        resp = http.get(ref.apply_url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
+        resp = safe_https_get(
+            http,
+            ref.apply_url,
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
+        )
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"{platform} posting not found: HTTP {resp.status_code}")
         if resp.status_code == 403:
@@ -173,6 +178,8 @@ def fetch_medium_ats_form(
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from {platform}")
         return parse_medium_ats_form(platform, resp.text, ref, title=job_title)
+    except RedirectOriginError as exc:
+        raise FormFetchError("form_fetch_failed", f"{platform} unsafe redirect blocked: {exc}") from exc
     except httpx.TransportError as exc:
         raise FormFetchError("form_fetch_failed", f"network error from {platform}: {exc}") from exc
     finally:
