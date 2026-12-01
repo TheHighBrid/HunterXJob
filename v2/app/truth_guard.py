@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.answer_vault import Disposition
 from app.profile import Fact, VerifiedProfile
@@ -330,6 +331,88 @@ UNVERIFIED_CREDENTIAL_PATTERNS = {
 }
 
 
+_NEGATIVE_ANSWER_RE = re.compile(
+    r"^(?:no\b|false\b|0\b|none\b|n/?a\b|i\s+do\s+not\b|do\s+not\b|don'?t\b|not\s+applicable\b|no\s+clearance\b)",
+    re.IGNORECASE,
+)
+_AFFIRMATIVE_ANSWER_EXACT = frozenset({"yes", "true", "1", "i do", "currently hold", "oui"})
+_AFFIRMATIVE_CRED_HINT_RE = re.compile(
+    r"\b(?:top\s+secret|secret\s+clearance|reliability\s+status|cpa|cfa|p\.?eng|pmp|bar\s+admission|licensed\s+(?:lawyer|attorney))\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_profile_credentials(profile: Any) -> tuple[set[str], set[str]]:
+    """Return normalized (certifications, clearances) sets from a VerifiedProfile or dict."""
+    if hasattr(profile, "of"):
+        certs = {(f.data.get("name") or "").strip().lower() for f in profile.of("certification")}
+        clearances = {
+            (f.data.get("level") or f.data.get("name") or "").strip().lower()
+            for f in profile.of("clearance")
+        }
+    elif isinstance(profile, dict):
+        certs = {
+            (c.get("name") if isinstance(c, dict) else str(c)).strip().lower()
+            for c in profile.get("certifications", [])
+        }
+        clearances = {
+            (c.get("level") or c.get("name") if isinstance(c, dict) else str(c)).strip().lower()
+            for c in profile.get("clearances", [])
+        }
+    else:
+        return set(), set()
+    return {c for c in certs if c}, {c for c in clearances if c}
+
+
+def _has_verified_credential(
+    cred_name: str,
+    pattern: re.Pattern[str],
+    profile_certs: set[str],
+    profile_clearances: set[str],
+) -> bool:
+    """Check whether the candidate's verified profile holds the given credential."""
+    if cred_name == "security_clearance":
+        return bool(profile_clearances)
+    return any(bool(pattern.search(cert)) or cert == cred_name for cert in profile_certs)
+
+
+def _is_affirmative_credential_answer(val: Any) -> bool:
+    """Return True when a form answer affirms or claims a credential."""
+    val_str = str(val).strip().lower()
+    if not val_str or _NEGATIVE_ANSWER_RE.match(val_str):
+        return False
+    return val_str in _AFFIRMATIVE_ANSWER_EXACT or bool(_AFFIRMATIVE_CRED_HINT_RE.search(val_str))
+
+
+def _iter_credential_violations(
+    answers: dict[str, Any],
+    profile: VerifiedProfile | Any,
+    labels: dict[str, str] | None = None,
+) -> list[tuple[str, str, str, str]]:
+    """Return (key, label_text, cred_name, safe_fallback) for unverified credential claims."""
+    labels = labels or {}
+    profile_certs, profile_clearances = _extract_profile_credentials(profile)
+    findings: list[tuple[str, str, str, str]] = []
+
+    for key, val in answers.items():
+        if val is None or not _is_affirmative_credential_answer(val):
+            continue
+        label_text = labels.get(key, key)
+        full_context = f"{key} {label_text}"
+        for cred_name, pattern in UNVERIFIED_CREDENTIAL_PATTERNS.items():
+            if not pattern.search(full_context):
+                continue
+            if _has_verified_credential(cred_name, pattern, profile_certs, profile_clearances):
+                continue
+            safe_fallback = (
+                "I do not have security clearance"
+                if cred_name == "security_clearance"
+                else "No"
+            )
+            findings.append((key, label_text, cred_name, safe_fallback))
+    return findings
+
+
 def audit_form_answers(
     answers: dict[str, Any],
     profile: VerifiedProfile,
@@ -339,56 +422,11 @@ def audit_form_answers(
 
     Fail-closed: An unknown fact or credential must never become affirmative.
     """
-    labels = labels or {}
-    violations: list[str] = []
-
-    if hasattr(profile, "of"):
-        profile_certs = {
-            (f.data.get("name") or "").lower() for f in profile.of("certification")
-        }
-        profile_clearances = {
-            (f.data.get("level") or f.data.get("name") or "").lower() for f in profile.of("clearance")
-        }
-    elif isinstance(profile, dict):
-        profile_certs = {
-            (c.get("name") if isinstance(c, dict) else str(c)).lower()
-            for c in profile.get("certifications", [])
-        }
-        profile_clearances = {
-            (c.get("level") or c.get("name") if isinstance(c, dict) else str(c)).lower()
-            for c in profile.get("clearances", [])
-        }
-    else:
-        profile_certs = set()
-        profile_clearances = set()
-
-    for key, val in answers.items():
-        if val is None:
-            continue
-        val_str = str(val).strip().lower()
-        is_affirmative = val_str in ("yes", "true", "1", "i do", "currently hold") or any(
-            aff in val_str for aff in ("top secret", "secret clearance", "cpa", "cfa", "p.eng", "pmp")
-        )
-        if not is_affirmative:
-            continue
-
-        label_text = labels.get(key, key)
-        full_context = f"{key} {label_text}"
-
-        for cred_name, pattern in UNVERIFIED_CREDENTIAL_PATTERNS.items():
-            if pattern.search(full_context):
-                if cred_name == "security_clearance":
-                    has_verified = bool(profile_clearances)
-                else:
-                    has_verified = any(cred_name in c or c in cred_name for c in profile_certs)
-
-                if not has_verified:
-                    violations.append(
-                        f"Truth Guard violation: Answer for {key!r} ({label_text!r}) claims {cred_name.upper()} "
-                        f"but no verified {cred_name.upper()} fact exists in profile"
-                    )
-
-    return violations
+    return [
+        f"Truth Guard violation: Answer for {key!r} ({label_text!r}) claims {cred_name.upper()} "
+        f"but no verified {cred_name.upper()} fact exists in profile"
+        for key, label_text, cred_name, _safe_fallback in _iter_credential_violations(answers, profile, labels)
+    ]
 
 
 def enforce_answer_truthfulness(
@@ -397,58 +435,13 @@ def enforce_answer_truthfulness(
     labels: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Enforce truthfulness on answers: override false claims to fail-closed negatives."""
-    labels = labels or {}
     sanitized = dict(answers)
     corrections: list[str] = []
-
-    if hasattr(profile, "of"):
-        profile_certs = {
-            (f.data.get("name") or "").lower() for f in profile.of("certification")
-        }
-        profile_clearances = {
-            (f.data.get("level") or f.data.get("name") or "").lower() for f in profile.of("clearance")
-        }
-    elif isinstance(profile, dict):
-        profile_certs = {
-            (c.get("name") if isinstance(c, dict) else str(c)).lower()
-            for c in profile.get("certifications", [])
-        }
-        profile_clearances = {
-            (c.get("level") or c.get("name") if isinstance(c, dict) else str(c)).lower()
-            for c in profile.get("clearances", [])
-        }
-    else:
-        profile_certs = set()
-        profile_clearances = set()
-
-    for key, val in list(sanitized.items()):
-        if val is None:
-            continue
-        val_str = str(val).strip().lower()
-        is_affirmative = val_str in ("yes", "true", "1", "i do", "currently hold") or any(
-            aff in val_str for aff in ("top secret", "secret clearance", "cpa", "cfa", "p.eng", "pmp")
+    for key, _label_text, cred_name, safe_fallback in _iter_credential_violations(sanitized, profile, labels):
+        sanitized[key] = safe_fallback
+        corrections.append(
+            f"Overrode unverified {cred_name.upper()} claim on {key!r} to {safe_fallback!r}"
         )
-        if not is_affirmative:
-            continue
-
-        label_text = labels.get(key, key)
-        full_context = f"{key} {label_text}"
-
-        for cred_name, pattern in UNVERIFIED_CREDENTIAL_PATTERNS.items():
-            if pattern.search(full_context):
-                if cred_name == "security_clearance":
-                    has_verified = bool(profile_clearances)
-                    safe_fallback = "I do not have security clearance"
-                else:
-                    has_verified = any(cred_name in c or c in cred_name for c in profile_certs)
-                    safe_fallback = "No"
-
-                if not has_verified:
-                    sanitized[key] = safe_fallback
-                    corrections.append(
-                        f"Overrode unverified {cred_name.upper()} claim on {key!r} to {safe_fallback!r}"
-                    )
-
     return sanitized, corrections
 
 

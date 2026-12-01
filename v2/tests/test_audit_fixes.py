@@ -183,3 +183,35 @@ def test_blacklisted_wealthsimple_and_1password_rejected():
     rep_cohere = evaluate_job(cohere_job, ctx)
     assert rep_cohere.decision is Decision.REJECT
     assert "blacklisted_company" in rep_cohere.vetoes
+
+
+def test_truth_guard_credential_matching_and_type_hints():
+    from typing import get_type_hints
+
+    from app.browser_filler import fill_application_form
+
+    # Runtime type hint resolution must not fail with NameError (F821 regression check).
+    assert "answers" in get_type_hints(audit_form_answers)
+    assert "target_fields" in get_type_hints(fill_application_form)
+
+    # Verified P.Eng must satisfy p_eng check; unrelated Bartender cert must NOT satisfy bar admission;
+    # explicit negative answers mentioning CPA must not be treated as affirmative.
+    profile = VerifiedProfile([
+        Fact("contact", "contact", {"first_name": "Alex", "last_name": "Doe"}),
+        Fact("cert_peng", "certification", {"name": "P.Eng."}),
+        Fact("cert_bar", "certification", {"name": "Bartender Certificate"}),
+    ])
+    answers = {
+        "peng_q": "Yes",
+        "bar_q": "Yes",
+        "cpa_q": "No, I do not hold a CPA",
+    }
+    labels = {
+        "peng_q": "Do you hold a Professional Engineer (P.Eng) license?",
+        "bar_q": "Do you have Bar Admission as a licensed attorney?",
+        "cpa_q": "Do you hold a CPA designation?",
+    }
+    violations = audit_form_answers(answers, profile, labels=labels)
+    assert len(violations) == 1
+    assert "BAR" in violations[0]
+

@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1057,7 +1058,6 @@ async def fill_application_form(
     max_wizard_steps: int = 8,
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
-    from collections.abc import Collection
     from contextlib import AsyncExitStack
     from playwright.async_api import async_playwright
 
