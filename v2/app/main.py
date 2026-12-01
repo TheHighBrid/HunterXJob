@@ -128,6 +128,7 @@ class InboxEmailIn(BaseModel):
     subject: str
     body: str
     received_at: str | None = None
+    message_id: str | None = None
 
 
 @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
@@ -656,6 +657,7 @@ def match_inbox_email(payload: InboxEmailIn, db: DbSession) -> dict[str, object]
         subject=payload.subject,
         body=payload.body,
         date=dt or datetime.now(UTC),
+        message_id=payload.message_id,
     )
     result = process_inbox_email(db, email)
     return {
@@ -667,6 +669,7 @@ def match_inbox_email(payload: InboxEmailIn, db: DbSession) -> dict[str, object]
         "extracted_reference_id": result.extracted_reference_id,
         "extracted_links": result.extracted_links,
         "summary": result.summary,
+        "deduplicated": result.deduplicated,
     }
 
 
@@ -702,6 +705,16 @@ class FollowUpDispatchIn(BaseModel):
     dry_run: bool = False
 
 
+def _resolve_job_artifact_dir(current: Settings, job_id: str) -> Path:
+    if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id or "\x00" in job_id:
+        raise HTTPException(400, "Invalid job_id")
+    out_dir = Path(getattr(current, "artifact_dir", None) or "/tmp/hunterx_autonomous").resolve()
+    job_dir = (out_dir / f"job_{job_id}").resolve()
+    if not job_dir.is_relative_to(out_dir) or job_dir == out_dir:
+        raise HTTPException(400, "Invalid job_id")
+    return job_dir
+
+
 @api.post("/api/follow-ups/{task_id}/dispatch")
 def dispatch_follow_up(
     task_id: str,
@@ -709,7 +722,7 @@ def dispatch_follow_up(
     db: DbSession,
     current: CurrentSettings,
 ) -> dict[str, object]:
-    from app.follow_up import dispatch_follow_up_email
+    from app.follow_up import FollowUpDispatchError, dispatch_follow_up_email
 
     try:
         res = dispatch_follow_up_email(
@@ -721,16 +734,18 @@ def dispatch_follow_up(
             smtp_password=getattr(current, "smtp_password", None),
             recipient_email=payload.recipient_email,
             dry_run=payload.dry_run,
+            from_email=getattr(current, "smtp_from_email", None),
         )
         return res
+    except FollowUpDispatchError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
     except ValueError as exc:
-        raise HTTPException(404, str(exc))
+        raise HTTPException(404, str(exc)) from exc
 
 
 @api.get("/api/jobs/{job_id}/artifacts")
 def list_job_artifacts(job_id: str, current: CurrentSettings) -> dict[str, object]:
-    out_dir = Path(getattr(current, "artifact_dir", None) or "/tmp/hunterx_autonomous")
-    job_dir = out_dir / f"job_{job_id}"
+    job_dir = _resolve_job_artifact_dir(current, job_id)
     files = []
     if job_dir.is_dir():
         for p in sorted(job_dir.glob("*")):
@@ -751,8 +766,8 @@ def get_job_artifact(job_id: str, artifact_name: str, current: CurrentSettings):
     if artifact_name not in allowed:
         raise HTTPException(400, "Invalid artifact name requested")
 
-    out_dir = Path(getattr(current, "artifact_dir", None) or "/tmp/hunterx_autonomous")
-    file_path = out_dir / f"job_{job_id}" / artifact_name
+    job_dir = _resolve_job_artifact_dir(current, job_id)
+    file_path = job_dir / artifact_name
     if not file_path.is_file():
         raise HTTPException(404, f"Artifact '{artifact_name}' not found for job {job_id}")
 

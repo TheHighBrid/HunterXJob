@@ -88,6 +88,7 @@ class EmailMatchResult:
     extracted_reference_id: str | None = None
     extracted_links: list[str] = field(default_factory=list)
     summary: str = ""
+    deduplicated: bool = False
 
 
 def classify_email_intent(subject: str, body: str) -> EmailIntent:
@@ -196,6 +197,32 @@ def match_email_to_application(db: Session, email: EmailMessage) -> EmailMatchRe
     )
 
 
+_TERMINAL_NO_REJECTION_STAGES = frozenset({
+    PipelineStage.rejected.value,
+    PipelineStage.closed.value,
+    PipelineStage.withdrawn.value,
+})
+
+
+def _already_processed_message(db: Session, job_id: str, message_id: str | None) -> bool:
+    if not message_id:
+        return False
+    events = db.execute(
+        select(PipelineEvent).where(
+            PipelineEvent.job_id == job_id,
+            PipelineEvent.payload_json.is_not(None),
+        )
+    ).scalars().all()
+    for event in events:
+        try:
+            payload = json.loads(event.payload_json or "{}")
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and payload.get("message_id") == message_id:
+            return True
+    return False
+
+
 def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
     """Match email and execute lifecycle state transitions and review tasks."""
     result = match_email_to_application(db, email)
@@ -207,6 +234,19 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
     if not app or not job:
         return result
 
+    if _already_processed_message(db, job.id, email.message_id):
+        result.deduplicated = True
+        result.summary = f"{result.summary} (already processed)"
+        return result
+
+    base_payload: dict[str, Any] = {
+        "sender": email.sender,
+        "subject": email.subject,
+        "intent": result.intent.value,
+    }
+    if email.message_id:
+        base_payload["message_id"] = email.message_id
+
     # 1. Confirmation: update confirmation record
     if result.intent == EmailIntent.CONFIRMATION:
         db.add(PipelineEvent(
@@ -214,7 +254,7 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
             from_stage=job.stage,
             to_stage=job.stage,
             message=f"Email receipt confirmed from {email.sender}: {email.subject[:100]}",
-            payload_json=json.dumps({"sender": email.sender, "subject": email.subject, "intent": "confirmation"}),
+            payload_json=json.dumps(base_payload),
         ))
         db.commit()
 
@@ -233,7 +273,7 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
             from_stage=job.stage,
             to_stage=job.stage,
             message=f"Interview invitation received from {job.company}",
-            payload_json=json.dumps({"sender": email.sender, "links": result.extracted_links}),
+            payload_json=json.dumps({**base_payload, "links": result.extracted_links}),
         ))
         db.commit()
 
@@ -252,20 +292,34 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
             from_stage=job.stage,
             to_stage=job.stage,
             message=f"Assessment requested by {job.company}",
+            payload_json=json.dumps({**base_payload, "links": result.extracted_links}),
         ))
         db.commit()
 
     # 4. Rejection
     elif result.intent == EmailIntent.REJECTION:
-        old_stage = job.stage
-        app.stage = PipelineStage.rejected.value
-        job.stage = PipelineStage.rejected.value
-        db.add(PipelineEvent(
-            job_id=job.id,
-            from_stage=old_stage,
-            to_stage=PipelineStage.rejected.value,
-            message=f"Rejection email received from {job.company}",
-        ))
-        db.commit()
+        if job.stage not in _TERMINAL_NO_REJECTION_STAGES:
+            old_stage = job.stage
+            app.stage = PipelineStage.rejected.value
+            job.stage = PipelineStage.rejected.value
+            now = datetime.now(UTC)
+            open_follow_ups = db.execute(
+                select(ReviewTask).where(
+                    ReviewTask.application_id == app.id,
+                    ReviewTask.status == "open",
+                    ReviewTask.reason_code.like("follow_up_%"),
+                )
+            ).scalars().all()
+            for task in open_follow_ups:
+                task.status = "dismissed"
+                task.resolved_at = now
+            db.add(PipelineEvent(
+                job_id=job.id,
+                from_stage=old_stage,
+                to_stage=PipelineStage.rejected.value,
+                message=f"Rejection email received from {job.company}",
+                payload_json=json.dumps(base_payload),
+            ))
+            db.commit()
 
     return result

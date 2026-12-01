@@ -83,12 +83,14 @@ def test_inbox_matcher_endpoint(client_env):
         "sender": "recruiting@cohere.com",
         "subject": "Thank you for applying to Cohere",
         "body": "Hi Mohamed, thank you for applying to Cohere! We have received your application.",
+        "message_id": "<msg-cohere-1@cohere.com>",
     }
     response = client_env.post("/api/inbox/match", json=payload, headers=HEADERS)
     assert response.status_code == 200
     data = response.json()
     assert "intent" in data
     assert data["intent"] == "confirmation"
+    assert data["deduplicated"] is False
 
 
 def test_follow_ups_due_endpoint(client_env):
@@ -118,6 +120,11 @@ def test_job_artifacts_endpoints(client_env, tmp_path):
     res_file = client_env.get("/api/jobs/test-123/artifacts/post_submit.png", headers=HEADERS)
     assert res_file.status_code == 200
     assert res_file.headers.get("content-type") == "image/png"
+
+    # Reject traversal job_id
+    assert client_env.get("/api/jobs/../artifacts", headers=HEADERS).status_code in (400, 404)
+    assert client_env.get("/api/jobs/foo..bar/artifacts/post_submit.png", headers=HEADERS).status_code == 400
+    assert client_env.get("/api/jobs/../artifacts/post_submit.png", headers=HEADERS).status_code in (400, 404)
 
 
 def test_export_system_diagnostics(client_env):

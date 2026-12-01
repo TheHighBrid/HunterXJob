@@ -9,22 +9,48 @@ and generates polite, personalized check-in messages grounded in verified profil
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.materials import JobContext, skill_names
+from app.flags import kill_switch_engaged
 from app.models import Application, Job, PipelineEvent, PipelineStage, ReviewTask, SubmissionEvidence
-from app.profile import VerifiedProfile
+from app.profile import VerifiedProfile, verified_profile
 
 logger = logging.getLogger(__name__)
 
 FIRST_FOLLOW_UP_DAYS = 7
 SECOND_FOLLOW_UP_DAYS = 14
 MAX_FOLLOW_UPS = 2
+
+_EMAIL_RE = re.compile(r"^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$")
+
+
+class FollowUpDispatchError(ValueError):
+    """Raised when a follow-up email dispatch is refused or invalid."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def _clean_header_value(value: str, field_name: str) -> str:
+    cleaned = (value or "").strip()
+    if "\r" in cleaned or "\n" in cleaned:
+        raise FollowUpDispatchError(400, f"Invalid {field_name}: newline characters are not permitted")
+    return cleaned
+
+
+def _validate_email(value: str | None, field_name: str) -> str:
+    cleaned = _clean_header_value(value or "", field_name)
+    if not cleaned or not _EMAIL_RE.match(cleaned):
+        raise FollowUpDispatchError(400, f"A valid {field_name} address is required")
+    return cleaned
 
 
 @dataclass
@@ -93,13 +119,19 @@ def generate_follow_up_draft(
     )
 
 
-def count_previous_follow_ups(db: Session, job_id: str) -> int:
-    """Count how many follow-up events have already been generated for this job."""
+def count_previous_follow_ups(db: Session, job_id: str, application_id: str | None = None) -> int:
+    """Count how many follow-up events or tasks have already been generated for this job/application."""
     events = db.execute(select(PipelineEvent).where(
         PipelineEvent.job_id == job_id,
         PipelineEvent.message.like("Scheduled follow-up #%"),
     )).scalars().all()
-    return len(events)
+    task_query = select(ReviewTask).where(ReviewTask.reason_code.like("follow_up_%_due"))
+    if application_id:
+        task_query = task_query.where(ReviewTask.application_id == application_id)
+    else:
+        task_query = task_query.where(ReviewTask.job_id == job_id)
+    tasks = db.execute(task_query).scalars().all()
+    return max(len(events), len(tasks))
 
 
 def get_due_follow_ups(
@@ -127,7 +159,7 @@ def get_due_follow_ups(
         sub_evidence = db.execute(select(SubmissionEvidence).where(
             SubmissionEvidence.application_id == app.id,
             SubmissionEvidence.kind == "submission",
-            SubmissionEvidence.sufficient == True,
+            SubmissionEvidence.sufficient.is_(True),
         ).order_by(SubmissionEvidence.created_at.desc())).first()
 
         if not sub_evidence or not sub_evidence[0].created_at:
@@ -138,7 +170,7 @@ def get_due_follow_ups(
             submitted_at = submitted_at.replace(tzinfo=UTC)
 
         days_elapsed = (now - submitted_at).days
-        prev_count = count_previous_follow_ups(db, job.id)
+        prev_count = count_previous_follow_ups(db, job.id, application_id=app.id)
 
         # Check cadence
         if prev_count == 0 and days_elapsed >= FIRST_FOLLOW_UP_DAYS:
@@ -159,12 +191,22 @@ def process_due_follow_ups(
     created_tasks: list[ReviewTask] = []
 
     for app, job, follow_up_num in due:
+        reason_code = f"follow_up_{follow_up_num}_due"
+        existing = db.execute(
+            select(ReviewTask).where(
+                ReviewTask.application_id == app.id,
+                ReviewTask.reason_code == reason_code,
+            )
+        ).scalars().first()
+        if existing is not None:
+            continue
+
         draft = generate_follow_up_draft(profile, job, app, follow_up_number=follow_up_num)
 
         task = ReviewTask(
             application_id=app.id,
             job_id=job.id,
-            reason_code=f"follow_up_{follow_up_num}_due",
+            reason_code=reason_code,
             title=f"Follow-up #{follow_up_num} Due: {job.company} - {job.title}",
             detail=f"Subject: {draft.subject}\n\n{draft.body}",
         )
@@ -201,31 +243,52 @@ def dispatch_follow_up_email(
     smtp_password: str | None = None,
     recipient_email: str | None = None,
     dry_run: bool = False,
+    from_email: str | None = None,
 ) -> dict[str, Any]:
     """Dispatch an approved follow-up email via SMTP or record dry-run delivery."""
+    if kill_switch_engaged(db):
+        raise FollowUpDispatchError(409, "the kill switch is engaged; follow-up dispatch is paused")
+
     task = db.get(ReviewTask, task_id)
     if not task:
-        raise ValueError(f"ReviewTask {task_id} not found")
+        raise FollowUpDispatchError(404, f"ReviewTask {task_id} not found")
+    if task.status != "open":
+        raise FollowUpDispatchError(409, f"ReviewTask {task_id} is already {task.status}")
+    if not (task.reason_code or "").startswith("follow_up_"):
+        raise FollowUpDispatchError(409, f"ReviewTask {task_id} ({task.reason_code}) is not a follow-up task")
 
     lines = (task.detail or "").split("\n\n", 1)
-    subject = lines[0].replace("Subject: ", "").strip() if len(lines) > 0 else "Application Follow-up"
+    raw_subject = lines[0].replace("Subject: ", "").strip() if lines else "Application Follow-up"
+    subject = _clean_header_value(raw_subject or "Application Follow-up", "subject")
     body = lines[1] if len(lines) > 1 else task.detail or ""
 
-    recipient = recipient_email or "hiring-team@employer.com"
+    recipient = _validate_email(recipient_email, "recipient_email")
 
-    if dry_run or not smtp_host:
-        # Verified simulated delivery
+    profile_email = (verified_profile(db).contact.get("email") or "").strip()
+    candidate_sender = (from_email or smtp_user or profile_email or "").strip()
+
+    if dry_run:
+        if candidate_sender:
+            _clean_header_value(candidate_sender, "from_email")
         status = "dry_run_dispatched"
     else:
+        host = (smtp_host or "").strip()
+        if not host:
+            raise FollowUpDispatchError(
+                409,
+                "SMTP host is not configured; cannot dispatch live follow-up email (set dry_run=True to simulate)",
+            )
+        sender = _validate_email(candidate_sender, "from_email")
+
         import smtplib
         from email.mime.text import MIMEText
 
         msg = MIMEText(body)
         msg["Subject"] = subject
-        msg["From"] = smtp_user or "candidate@melato.ca"
+        msg["From"] = sender
         msg["To"] = recipient
 
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=10.0) as server:
+        with smtplib.SMTP(host, smtp_port, timeout=10.0) as server:
             server.starttls()
             if smtp_user and smtp_password:
                 server.login(smtp_user, smtp_password)
@@ -233,11 +296,15 @@ def dispatch_follow_up_email(
         status = "dispatched"
 
     task.status = "resolved"
-    db.add(PipelineEvent(
-        job_id=task.job_id,
-        from_stage=PipelineStage.submitted.value,
-        to_stage=PipelineStage.submitted.value,
-        message=f"Follow-up email dispatched ({status}): {subject} to {recipient}",
-    ))
+    task.resolved_at = datetime.now(UTC)
+    if task.job_id:
+        job = db.get(Job, task.job_id)
+        stage = job.stage if job is not None else PipelineStage.submitted.value
+        db.add(PipelineEvent(
+            job_id=task.job_id,
+            from_stage=stage,
+            to_stage=stage,
+            message=f"Follow-up email dispatched ({status}): {subject} to {recipient}",
+        ))
     db.commit()
     return {"status": status, "task_id": task_id, "subject": subject, "recipient": recipient}

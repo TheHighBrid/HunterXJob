@@ -237,3 +237,67 @@ def test_follow_up_cadence_detects_due_and_generates_draft():
     assert "Metro Payments" in tasks[0].title
     assert "Avery Quinn" in tasks[0].detail
     assert "Fraud Operations Lead" in tasks[0].detail
+
+    # 3. Calling again is idempotent (no duplicate follow-up #1 task)
+    assert process_due_follow_ups(db, kb.profile) == []
+
+
+def test_inbox_deduplicates_message_id_and_rejection_dismisses_open_follow_ups():
+    db = memory_db()
+    job = Job(
+        id="ashby:dedupco:701",
+        source="ashby",
+        external_id="701",
+        title="Risk Analyst",
+        company="DedupCo",
+        url="https://jobs.ashbyhq.com/dedupco/701",
+        stage=PipelineStage.submitted.value,
+    )
+    app = Application(
+        id="app-701",
+        job_id=job.id,
+        stage=PipelineStage.submitted.value,
+    )
+    follow_up_task = ReviewTask(
+        id="task-fu-701",
+        application_id=app.id,
+        job_id=job.id,
+        reason_code="follow_up_1_due",
+        title="Follow-up #1 Due: DedupCo - Risk Analyst",
+        detail="Subject: Follow up\n\nBody",
+    )
+    db.add_all([job, app, follow_up_task])
+    db.commit()
+
+    invite = EmailMessage(
+        sender="talent@dedupco.com",
+        recipient="applicant@example.com",
+        subject="DedupCo - Invitation to Interview",
+        body="We would like to invite you to interview for the Risk Analyst role.",
+        message_id="<msg-invite-701@dedupco.com>",
+    )
+    first = process_inbox_email(db, invite)
+    assert first.matched is True
+    assert first.deduplicated is False
+
+    second = process_inbox_email(db, invite)
+    assert second.matched is True
+    assert second.deduplicated is True
+    invite_tasks = db.execute(
+        select(ReviewTask).where(ReviewTask.application_id == app.id, ReviewTask.reason_code == "interview_invitation")
+    ).scalars().all()
+    assert len(invite_tasks) == 1
+
+    rejection = EmailMessage(
+        sender="no-reply@ashbyhq.com",
+        recipient="applicant@example.com",
+        subject="DedupCo - Risk Analyst update",
+        body="Unfortunately, we are not moving forward with your Risk Analyst application.",
+        message_id="<msg-reject-701@dedupco.com>",
+    )
+    rej_res = process_inbox_email(db, rejection)
+    assert rej_res.intent == EmailIntent.REJECTION
+    db.refresh(follow_up_task)
+    db.refresh(job)
+    assert job.stage == PipelineStage.rejected.value
+    assert follow_up_task.status == "dismissed"

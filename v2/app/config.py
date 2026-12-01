@@ -101,6 +101,13 @@ class Settings(BaseSettings):
     browser_trace_dir: str = ""
     artifact_dir: str = "/tmp/hunterx_autonomous"
 
+    # Optional outbound SMTP configuration for owner-approved follow-up emails.
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+
     # Liveness / closed-listing detection. A posting is closed only after two
     # definitive "gone" answers at least ``liveness_confirm_minutes`` apart;
     # transient errors back off exponentially and never close anything.

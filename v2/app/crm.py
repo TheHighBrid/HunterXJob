@@ -78,7 +78,7 @@ def draft_interview_response(
     recruiter_name: str | None = None,
 ) -> str:
     """Draft a polite, supervised response template for incoming recruiter communications."""
-    candidate_name = profile.full_name or profile.contact.get("first_name", "Mohamed Alem")
+    candidate_name = profile.full_name or profile.contact.get("first_name", "Applicant")
     email = profile.contact.get("email", "")
     phone = profile.contact.get("phone", "")
     greeting = f"Hi {recruiter_name}," if recruiter_name else "Dear Hiring Team,"
