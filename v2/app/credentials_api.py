@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from app.adapter_capability import get_capability
 from app.credential_store import (
     clear_session_state,
     get_default_store,
@@ -22,6 +23,7 @@ from app.credential_store import (
     storage_state_path,
 )
 from app.portal_mappings import ALL_PORTAL_MAPPINGS, get_portal_mapping
+from app.redirect_validator import RedirectOriginError, allowed_origins_for_tenant
 from app.security import require_api_key
 
 router = APIRouter(
@@ -57,7 +59,7 @@ def load_credential_index(path: Path | None = None) -> dict[str, dict[str, Any]]
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except (OSError, json.JSONDecodeError, ValueError):
         return {}
 
 
@@ -96,7 +98,7 @@ def _decorate_record(entry: dict[str, Any]) -> dict[str, Any]:
     if portal and account:
         try:
             has_session = storage_state_path(_sessions_dir(), portal, account).is_file()
-        except Exception:
+        except (OSError, ValueError):
             has_session = False
     return {
         "portal": portal,
@@ -140,6 +142,10 @@ def list_enrolled_credentials() -> list[dict[str, Any]]:
     return [_decorate_record(entry) for entry in index.values()]
 
 
+def _has_unsafe_identifier_chars(value: str) -> bool:
+    return any(ord(ch) < 32 for ch in value) or "/" in value or "\\" in value or ".." in value
+
+
 @router.post("")
 def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
     """Enroll or update a portal account in macOS Keychain."""
@@ -147,21 +153,32 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
     account = payload.account.strip()
     if not portal or not account or not payload.password:
         raise HTTPException(400, "portal, account, and password are required")
+    if _has_unsafe_identifier_chars(portal) or _has_unsafe_identifier_chars(account):
+        raise HTTPException(400, "invalid portal or account identifier")
 
     mapping = get_portal_mapping(portal)
-    origin = payload.sign_in_origin or (mapping.portal_url if mapping else None)
+    cap = get_capability(portal)
+    tenant_origins = allowed_origins_for_tenant(portal)
+    origin = (
+        payload.sign_in_origin
+        or (mapping.portal_url if mapping else None)
+        or (cap.official_entry_url if cap else None)
+    )
+    if not origin:
+        raise HTTPException(400, "sign_in_origin is required for unmapped portals")
 
+    tenant_portal = portal if tenant_origins else None
     store = get_default_store()
     try:
         ref = store.store_password(
             service=portal,
             account=account,
             password=payload.password,
-            portal=portal if mapping is None else None,
+            portal=tenant_portal,
             sign_in_origin=origin,
             expires_at=payload.expires_at,
         )
-    except Exception as exc:
+    except (ValueError, RedirectOriginError, RuntimeError) as exc:
         raise HTTPException(
             400,
             f"failed to store credential: {redact_secrets(str(exc), (payload.password,))}",
@@ -169,7 +186,7 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
 
     index = load_credential_index()
     record_key = f"{portal}:{account}"
-    entry = {
+    entry: dict[str, Any] = {
         "portal": portal,
         "account": account,
         "keychain_item": ref.keychain_item,
@@ -177,6 +194,8 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
         "created_at": ref.created_at or datetime.now(UTC).isoformat(),
         "expires_at": ref.expires_at,
     }
+    if tenant_portal:
+        entry["tenant_portal"] = tenant_portal
     index[record_key] = entry
     save_credential_index(index)
     return _decorate_record(entry)
@@ -195,7 +214,7 @@ def delete_enrolled_credential(portal: str, account: str) -> dict[str, Any]:
     session_cleared = False
     try:
         session_cleared = clear_session_state(_sessions_dir(), norm_portal, norm_account)
-    except Exception:
+    except (OSError, ValueError):
         session_cleared = False
 
     index = load_credential_index()

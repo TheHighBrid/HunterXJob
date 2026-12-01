@@ -509,8 +509,8 @@ def test_default_live_provider_fetches_via_the_api_for_discovered_jobs():
         requests.append(request)
         return httpx.Response(200, json=load_fixture_json("d2l_7696196.json"))
 
-    provider = LiveFormProvider(Settings(automation_enabled=True), client=_client(handler))
-    result = execute_apply(db, Settings(automation_enabled=True), application.id, form_provider=provider)
+    provider = LiveFormProvider(Settings(_env_file=None, automation_enabled=True), client=_client(handler))
+    result = execute_apply(db, Settings(_env_file=None, automation_enabled=True), application.id, form_provider=provider)
     assert result["status"] == "dry_run_complete"
     assert [str(r.url) for r in requests] == ["https://boards-api.greenhouse.io/v1/boards/d2l/jobs/7696196?questions=true"]
 
@@ -541,11 +541,11 @@ def test_browser_verification_failure_fails_closed():
         raise FormFetchError("form_fetch_failed", "Chromium missing")
 
     provider = LiveFormProvider(
-        Settings(automation_enabled=True, greenhouse_browser_verify=True),
+        Settings(_env_file=None, automation_enabled=True, greenhouse_browser_verify=True),
         client=_client(lambda request: httpx.Response(200, json=load_fixture_json("d2l_7696196.json"))),
         inspector=broken_inspector,
     )
-    result = execute_apply(db, Settings(automation_enabled=True), application.id, form_provider=provider)
+    result = execute_apply(db, Settings(_env_file=None, automation_enabled=True), application.id, form_provider=provider)
     assert result["reason"] == "form_fetch_failed"
     assert "browser verification" in result["detail"]
 
@@ -557,11 +557,11 @@ def test_browser_fallback_only_when_enabled():
     db.commit()
     down = _client(lambda request: httpx.Response(503))
     snapshot = DomSnapshot.from_dict(load_fixture_json("asana_8165477_dom.json"))
-    off = execute_apply(db, Settings(automation_enabled=True), application.id,
-                        form_provider=LiveFormProvider(Settings(), client=down, inspector=lambda ref: snapshot))
+    off = execute_apply(db, Settings(_env_file=None, automation_enabled=True), application.id,
+                        form_provider=LiveFormProvider(Settings(_env_file=None), client=down, inspector=lambda ref: snapshot))
     assert off["reason"] == "form_fetch_failed"
 
-    provider = LiveFormProvider(Settings(greenhouse_browser_fallback=True), client=down, inspector=lambda ref: snapshot)
+    provider = LiveFormProvider(Settings(_env_file=None, greenhouse_browser_fallback=True), client=down, inspector=lambda ref: snapshot)
     form = provider.fetch(job)
     assert form.source == "greenhouse_dom"
     assert "rendered page" in form.warnings[0]
@@ -572,7 +572,7 @@ def test_sample_form_is_no_longer_reachable_from_app_code():
 
 
 def test_api_only_forms_are_marked_unverified():
-    provider = LiveFormProvider(Settings(), client=_client(lambda request: httpx.Response(200, json=load_fixture_json("d2l_7696196.json"))))
+    provider = LiveFormProvider(Settings(_env_file=None), client=_client(lambda request: httpx.Response(200, json=load_fixture_json("d2l_7696196.json"))))
     job = Job(source="greenhouse", external_id="7696196", company="d2l", url="https://job-boards.greenhouse.io/d2l/jobs/7696196", title="t")
     form = provider.fetch(job)
     assert form.metadata["dom_verified"] is False

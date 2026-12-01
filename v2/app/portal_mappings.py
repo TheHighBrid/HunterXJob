@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -272,15 +273,26 @@ def get_portal_mapping(portal_key: str) -> PortalMapping | None:
 
 def match_portal_for_url(url: str, company: str = "") -> PortalMapping | None:
     """Resolve a known portal mapping from a job URL or employer name."""
-    lower_url = (url or "").lower()
+    lower_url = (url or "").strip().lower()
     lower_company = (company or "").strip().lower()
-    for mapping in ALL_PORTAL_MAPPINGS.values():
-        host = mapping.portal_url.lower().replace("https://", "").replace("http://", "").split("/")[0]
-        if host and host in lower_url:
-            return mapping
-        tenant = str(mapping.ats_config.get("tenant") or "").lower()
-        if tenant and f"{tenant}." in lower_url and "myworkdayjobs.com" in lower_url:
-            return mapping
+    parsed = urlsplit(lower_url) if lower_url else None
+    hostname = (parsed.hostname or "").lower().rstrip(".") if parsed else ""
+    req_path = parsed.path or "/" if parsed else "/"
+
+    if hostname:
+        for mapping in ALL_PORTAL_MAPPINGS.values():
+            mapping_parts = urlsplit(mapping.portal_url.lower())
+            host = (mapping_parts.hostname or "").rstrip(".")
+            mapping_path = mapping_parts.path.rstrip("/")
+            if (
+                host
+                and (hostname == host or hostname.endswith(f".{host}"))
+                and (not mapping_path or req_path.startswith(mapping_path))
+            ):
+                return mapping
+            tenant = str(mapping.ats_config.get("tenant") or "").lower()
+            if tenant and hostname.endswith(".myworkdayjobs.com") and hostname.startswith(f"{tenant}."):
+                return mapping
     for key, mapping in ALL_PORTAL_MAPPINGS.items():
         if lower_company and (key == lower_company or mapping.portal_name.lower() in lower_company):
             return mapping

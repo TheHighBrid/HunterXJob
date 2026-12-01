@@ -6,11 +6,11 @@
     <string>com.hunterxjob.scheduler</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2/hunterx</string>
+        <string>/Users/tyf12/Downloads/HunterXJob/v2/hunterx</string>
         <string>cycle</string>
     </array>
     <key>WorkingDirectory</key>
-    <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2</string>
+    <string>/Users/tyf12/Downloads/HunterXJob/v2</string>
     <key>RunAtLoad</key>
     <false/>
     <key>StartInterval</key>
@@ -18,9 +18,9 @@
     <key>KeepAlive</key>
     <false/>
     <key>StandardOutPath</key>
-    <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2/logs/scheduler.out.log</string>
+    <string>/Users/tyf12/Downloads/HunterXJob/v2/logs/scheduler.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2/logs/scheduler.err.log</string>
+    <string>/Users/tyf12/Downloads/HunterXJob/v2/logs/scheduler.err.log</string>
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>

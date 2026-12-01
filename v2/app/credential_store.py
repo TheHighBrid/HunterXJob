@@ -15,6 +15,7 @@ by portal and account, support for expiry, sign-out and revocation.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -174,10 +175,20 @@ class CredentialStore:
     """
 
     SERVICE_PREFIX = "hunterxjob"
+    DEFAULT_INDEX_PATH = Path("data/credentials_index.json")
 
-    def __init__(self, keychain: str | None = None):
+    def __init__(self, keychain: str | None = None, index_path: Path | None = None):
         self.keychain = keychain  # None = default keychain
+        self.index_path = index_path
         self._refs: dict[tuple[str, str], CredentialReference] = {}
+
+    def _resolve_index_path(self) -> Path:
+        if self.index_path is not None:
+            return self.index_path
+        env_path = os.environ.get("HUNTERX_CREDENTIALS_INDEX", "").strip()
+        if env_path:
+            return Path(env_path)
+        return self.DEFAULT_INDEX_PATH
 
     def _security(self, *args: str) -> subprocess.CompletedProcess[str]:
         """Run the `security` CLI (macOS Keychain)."""
@@ -217,6 +228,7 @@ class CredentialStore:
         portal: str | None = None,
         sign_in_origin: str | None = None,
         expires_at: str | None = None,
+        allow_loopback_http: bool = False,
     ) -> CredentialReference:
         """Store a password in the keychain. Returns an opaque reference.
 
@@ -226,12 +238,18 @@ class CredentialStore:
         acct = self._validate_token("account", account)
         if not password:
             raise ValueError("password must not be empty")
+        if expires_at is not None:
+            datetime.fromisoformat(expires_at)
         normalized_origin: str | None = None
         if sign_in_origin is not None:
             normalized_origin = (
-                require_allowed_origin(sign_in_origin, tenant=portal)
+                require_allowed_origin(
+                    sign_in_origin,
+                    tenant=portal,
+                    allow_loopback_http=allow_loopback_http,
+                )
                 if portal is not None
-                else normalize_origin(sign_in_origin)
+                else normalize_origin(sign_in_origin, allow_loopback_http=allow_loopback_http)
             )
         item = self._item_name(svc, acct)
         # Delete any existing item with the same name (idempotent).
@@ -265,6 +283,7 @@ class CredentialStore:
         *,
         sign_in_origin: str | None = None,
         redirect_chain: Iterable[str] | None = None,
+        allow_loopback_http: bool = False,
     ) -> str | None:
         """Retrieve a password from the keychain just-in-time.
 
@@ -282,7 +301,10 @@ class CredentialStore:
                     f"sign-in origin {sign_in_origin} does not match stored reference {ref.sign_in_origin}"
                 )
             try:
-                actual_origin = normalize_origin(sign_in_origin)
+                actual_origin = normalize_origin(
+                    sign_in_origin,
+                    allow_loopback_http=allow_loopback_http,
+                )
             except RedirectOriginError as exc:
                 raise RuntimeError(f"invalid sign-in origin {sign_in_origin}: {exc}") from exc
             if actual_origin != ref.sign_in_origin:
@@ -290,11 +312,20 @@ class CredentialStore:
                     f"sign-in origin {actual_origin} does not match stored reference {ref.sign_in_origin}"
                 )
             if ref.portal:
-                require_allowed_origin(actual_origin, tenant=ref.portal)
+                require_allowed_origin(
+                    actual_origin,
+                    tenant=ref.portal,
+                    allow_loopback_http=allow_loopback_http,
+                )
         if redirect_chain is not None:
             expected = ref.sign_in_origin if ref else None
             portal = ref.portal if ref else None
-            validate_redirect_chain(redirect_chain, tenant=portal, expected_origin=expected)
+            validate_redirect_chain(
+                redirect_chain,
+                tenant=portal,
+                expected_origin=expected,
+                allow_loopback_http=allow_loopback_http,
+            )
         if ref and self.is_expired(ref):
             raise RuntimeError(f"credential reference expired at {ref.expires_at}")
         result = self._security(
@@ -328,8 +359,43 @@ class CredentialStore:
         return revoked
 
     def _load_reference(self, service: str, account: str) -> CredentialReference | None:
-        """Load the opaque reference for a credential."""
-        return self._refs.get((service, account))
+        """Load the opaque reference from memory or the persisted credential index."""
+        cached = self._refs.get((service, account))
+        if cached is not None:
+            return cached
+
+        idx_path = self._resolve_index_path()
+        if not idx_path.is_file():
+            return None
+        try:
+            raw = json.loads(idx_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+
+        entry = raw.get(f"{service.lower()}:{account}")
+        if not isinstance(entry, dict):
+            for candidate in raw.values():
+                if (
+                    isinstance(candidate, dict)
+                    and str(candidate.get("portal", "")).lower() == service.lower()
+                    and str(candidate.get("account", "")) == account
+                ):
+                    entry = candidate
+                    break
+        if not isinstance(entry, dict):
+            return None
+
+        return CredentialReference(
+            service=service,
+            account=account,
+            keychain_item=str(entry.get("keychain_item") or self._item_name(service, account)),
+            created_at=str(entry.get("created_at") or ""),
+            expires_at=entry.get("expires_at"),
+            portal=entry.get("tenant_portal"),
+            sign_in_origin=entry.get("sign_in_origin"),
+        )
 
     def list_credentials(self) -> list[CredentialReference]:
         """List all tracked opaque credential references (never actual passwords)."""

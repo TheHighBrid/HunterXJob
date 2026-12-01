@@ -44,7 +44,7 @@ install_daemon() {
     check_v2_env
     ensure_dirs
     if [[ -f "${PLIST_SRC}" ]]; then
-        cp "${PLIST_SRC}" "${PLIST_PATH}"
+        sed "s|/Users/tyf12/Downloads/HunterXJob|${PROJECT_DIR}|g" "${PLIST_SRC}" > "${PLIST_PATH}"
     else
         cat > "${PLIST_PATH}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

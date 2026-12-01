@@ -982,8 +982,10 @@ async def fill_application_form(
     submitted = False
     confirmation_text: str | None = None
     candidate_id: str | None = None
+    sc_sha256: str | None = None
     post_sc_sha256: str | None = None
     submit_error: str | None = None
+    portal_auth_blocked = False
 
     # If target_fields is provided, filter answers and files down to only targeted fields
     items_to_fill = answers
@@ -1069,15 +1071,25 @@ async def fill_application_form(
 
             # Authenticate into enrolled career portal if a sign-in form is presented
             if portal_key and portal_account:
+                from urllib.parse import urlsplit
+
+                from app.credential_store import (
+                    get_default_store,
+                    redact_secrets,
+                    write_restricted_storage_state,
+                )
+                from app.redirect_validator import RedirectOriginError
+
+                parsed_entry = urlsplit(url)
+                is_loopback_entry = (parsed_entry.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
                 try:
                     pw_input = page.locator('input[type="password"]:visible')
                     if await pw_input.count() > 0:
-                        from app.credential_store import get_default_store, write_restricted_storage_state
-
                         secret_pw = get_default_store().retrieve_password(
                             portal_key,
                             portal_account,
                             sign_in_origin=page.url,
+                            allow_loopback_http=is_loopback_entry,
                         )
                         if secret_pw:
                             user_loc = page.locator(
@@ -1098,36 +1110,41 @@ async def fill_application_form(
                                     await page.wait_for_load_state("networkidle", timeout=6000)
                                 except Exception:
                                     await asyncio.sleep(2.0)
-                            state_payload = await context.storage_state()
-                            write_restricted_storage_state(
-                                session_base,
-                                portal_key,
-                                portal_account,
-                                json.dumps(state_payload),
-                            )
+                                state_payload = await context.storage_state()
+                                write_restricted_storage_state(
+                                    session_base,
+                                    portal_key,
+                                    portal_account,
+                                    json.dumps(state_payload),
+                                )
+                except (RedirectOriginError, RuntimeError, ValueError) as exc:
+                    portal_auth_blocked = True
+                    submit_error = f"portal_auth_blocked: {redact_secrets(str(exc))}"
+                    logger.warning("Portal sign-in blocked for %s: %s", portal_key, submit_error)
                 except Exception as exc:
                     logger.warning("Portal sign-in skipped for %s: %s", portal_key, exc)
 
-            # Fetch latest promoted champion harness in real time for dynamic selector overrides
-            champion_harness = get_current_champion_harness("hunterxjob")
+            if not portal_auth_blocked:
+                # Fetch latest promoted champion harness in real time for dynamic selector overrides
+                champion_harness = get_current_champion_harness("hunterxjob")
 
-            # 1. Fill regular inputs, selects, and textareas
-            for key, val in items_to_fill.items():
-                if val is None or val == "" or key.lower() in upload_keys:
-                    continue
-                label_hint = labels.get(key, "")
-                report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness)
-                # If element wasn't found on the page and required_fields is specified
-                if not report.matched and not report.selector_used:
-                    if required_fields is not None and key not in required_fields:
-                        # Extra unasked profile answer; do not penalize
+                # 1. Fill regular inputs, selects, and textareas
+                for key, val in items_to_fill.items():
+                    if val is None or val == "" or key.lower() in upload_keys:
                         continue
-                field_reports[key] = report
-                if not report.matched:
-                    unmatched.append(key)
+                    label_hint = labels.get(key, "")
+                    report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness)
+                    # If element wasn't found on the page and required_fields is specified
+                    if not report.matched and not report.selector_used:
+                        if required_fields is not None and key not in required_fields:
+                            # Extra unasked profile answer; do not penalize
+                            continue
+                    field_reports[key] = report
+                    if not report.matched:
+                        unmatched.append(key)
 
             # 2. Attach files (e.g. resume, cover_letter)
-            if target_files and verified_nav_url.startswith(("http://", "https://")):
+            if not portal_auth_blocked and target_files and verified_nav_url.startswith(("http://", "https://")):
                 from urllib.parse import urlsplit
 
                 from app.adapter_runtime import detect_platform
@@ -1151,54 +1168,55 @@ async def fill_application_form(
                     allow_loopback_http=is_loopback_target,
                 )
 
-            for file_key, file_val in target_files.items():
-                file_path = Path(file_val)
-                if not file_path.is_file():
-                    logger.warning("File for %s does not exist: %s", file_key, file_val)
-                    continue
+            if not portal_auth_blocked:
+                for file_key, file_val in target_files.items():
+                    file_path = Path(file_val)
+                    if not file_path.is_file():
+                        logger.warning("File for %s does not exist: %s", file_key, file_val)
+                        continue
 
-                file_loc, sel_used = await _find_file_input(page, file_key, harness=champion_harness)
-                if file_loc:
-                    await file_loc.set_input_files(str(file_path))
-                    try:
-                        await file_loc.dispatch_event("change", timeout=1000)
-                    except Exception:
-                        pass
-                    record = _file_record(file_path, file_key)
-                    files_attached.append(record)
-                    file_report = FieldFillReport(
-                        key=file_key,
-                        control_type="file",
-                        selector_used=sel_used,
-                        attempted_value=file_path.name,
-                        read_back_value=file_path.name,
-                        matched=True,
-                    )
-                    field_reports[file_key] = file_report
-                    aliases = (file_key, "_systemfield_resume", "resume_file", "cv") if file_key == "resume" else (file_key,)
-                    for alias in aliases:
-                        if alias in unmatched:
-                            unmatched.remove(alias)
-                        if alias in field_reports and alias != file_key:
-                            field_reports[alias] = FieldFillReport(
-                                key=alias,
-                                control_type="file",
-                                selector_used=sel_used,
-                                attempted_value=file_path.name,
-                                read_back_value=file_path.name,
-                                matched=True,
-                            )
-                else:
-                    unmatched.append(file_key)
-                    field_reports[file_key] = FieldFillReport(
-                        key=file_key,
-                        control_type="file",
-                        selector_used="",
-                        attempted_value=file_path.name,
-                        read_back_value=None,
-                        matched=False,
-                        error="File input not found",
-                    )
+                    file_loc, sel_used = await _find_file_input(page, file_key, harness=champion_harness)
+                    if file_loc:
+                        await file_loc.set_input_files(str(file_path))
+                        try:
+                            await file_loc.dispatch_event("change", timeout=1000)
+                        except Exception:
+                            pass
+                        record = _file_record(file_path, file_key)
+                        files_attached.append(record)
+                        file_report = FieldFillReport(
+                            key=file_key,
+                            control_type="file",
+                            selector_used=sel_used,
+                            attempted_value=file_path.name,
+                            read_back_value=file_path.name,
+                            matched=True,
+                        )
+                        field_reports[file_key] = file_report
+                        aliases = (file_key, "_systemfield_resume", "resume_file", "cv") if file_key == "resume" else (file_key,)
+                        for alias in aliases:
+                            if alias in unmatched:
+                                unmatched.remove(alias)
+                            if alias in field_reports and alias != file_key:
+                                field_reports[alias] = FieldFillReport(
+                                    key=alias,
+                                    control_type="file",
+                                    selector_used=sel_used,
+                                    attempted_value=file_path.name,
+                                    read_back_value=file_path.name,
+                                    matched=True,
+                                )
+                    else:
+                        unmatched.append(file_key)
+                        field_reports[file_key] = FieldFillReport(
+                            key=file_key,
+                            control_type="file",
+                            selector_used="",
+                            attempted_value=file_path.name,
+                            read_back_value=None,
+                            matched=False,
+                            error="File input not found",
+                        )
 
             # 2b. Verify all required_fields were filled and matched
             if required_fields is not None:
@@ -1209,7 +1227,6 @@ async def fill_application_form(
                             unmatched.append(rk)
 
             # 3. Capture screenshot of filled form if requested
-            sc_sha256 = None
             if screenshot_path:
                 screenshot_path = Path(screenshot_path)
                 screenshot_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1220,9 +1237,9 @@ async def fill_application_form(
             blocking_unmatched = [
                 k for k in unmatched if required_fields is None or k in required_fields
             ]
-            if allow_live_submit and blocking_unmatched:
+            if not portal_auth_blocked and allow_live_submit and blocking_unmatched:
                 submit_error = f"Blocked live submit due to unmatched required fields: {blocking_unmatched}"
-            if allow_live_submit and not blocking_unmatched:
+            if not portal_auth_blocked and allow_live_submit and not blocking_unmatched:
                 from app.captcha_bridge import detect_captcha, inject_captcha_token
                 from app.submission_engine import execute_live_submission as _default_submit
 
@@ -1293,6 +1310,8 @@ async def fill_application_form(
 
     if allow_live_submit:
         success = success and submitted
+    if portal_auth_blocked:
+        success = False
 
     return FormFillResult(
         url=url,
