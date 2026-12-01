@@ -197,3 +197,80 @@ def test_knowledge_book_ignores_file_controls_and_poison_substring_policies():
     ans_screen, rule = kb.resolve_screening_question("Please summarize your resume highlights")
     assert rule != "custom_answer_match"
     assert ans_screen != "/tmp/should_never_leak_into_text.pdf"
+
+
+def test_knowledge_book_does_not_leak_hardcoded_pii_or_employers(monkeypatch):
+    import httpx
+
+    from app.form_engine import ControlType, FormControl
+
+    kb = KnowledgeBook.from_dict({
+        "contact": {
+            "first_name": "Jane",
+            "last_name": "Doe",
+            "email": "jane@example.com",
+            "location": "Vancouver, BC",
+        },
+        "employment": [
+            {"employer": "Pacific Tech Corp", "title": "Security Analyst", "current": True},
+        ],
+        "languages": [
+            {"name": "English", "proficiency": "Native"},
+        ],
+        "certifications": [
+            {"name": "CPA"},
+        ],
+    })
+
+    # Non-bilingual profile must not claim Bilingual
+    ans_bi, _ = kb.resolve_screening_question("Are you bilingual in English and French?", options=["Yes", "No"])
+    assert ans_bi == "No"
+
+    # Location must reflect Vancouver, BC rather than hardcoded Ottawa/Ontario
+    answers = kb.resolve_answers([
+        FormControl(key="_systemfield_location", label="Location", control_type=ControlType.TEXT, required=True),
+        FormControl(key="province", label="Province and Country", control_type=ControlType.TEXT, required=True),
+    ])
+    assert answers["_systemfield_location"] == "Vancouver, BC"
+    assert answers["province"] == "BC"
+
+    # Fallback narrative and Ollama prompt must reference Pacific Tech Corp / Jane Doe, never hardcoded PII
+    captured_prompts: list[str] = []
+
+    def fake_post(url, json=None, timeout=None):
+        captured_prompts.append((json or {}).get("prompt", ""))
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    narrative, rule = kb.resolve_with_llm_or_fallback("Describe a challenging situation at work.", control_type="textarea")
+    assert rule == "heuristic_narrative_fallback"
+    assert "Pacific Tech Corp" in narrative
+    assert "Mohamed" not in narrative
+    assert "Scotiabank" not in narrative
+    assert captured_prompts and "Jane Doe" in captured_prompts[0]
+    assert "Mohamed" not in captured_prompts[0]
+
+    # Verified CPA profile may answer Yes via Ollama when credential is verified
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, json=None, timeout=None: httpx.Response(
+            200,
+            json={"response": "0"},
+            request=httpx.Request("POST", url),
+        ),
+    )
+    cpa_ans, cpa_rule = kb.resolve_with_llm_or_fallback(
+        "Do you hold a CPA designation?",
+        options=["Yes", "No"],
+    )
+    assert cpa_ans == "Yes"
+    assert cpa_rule == "ollama_option_choice"
+
+    # Unverified security clearance still fails closed even if Ollama returns Yes
+    clr_ans, clr_rule = kb.resolve_with_llm_or_fallback(
+        "Do you hold an active security clearance?",
+        options=["Yes", "No"],
+    )
+    assert clr_ans == "No"
+    assert clr_rule != "ollama_option_choice"

@@ -255,7 +255,7 @@ def get_dashboard_html() -> str:
             <div class="text-slate-500">// HunterXJob v2 Autonomous Engine ready.</div>
             <div class="text-slate-500">// 9 verified live submissions recorded in evidence ledger.</div>
             <div class="text-emerald-400">✓ Master question catalog loaded (50+ categories active)</div>
-            <div class="text-emerald-400">✓ Truth guard active: candidate Mohamed Alem</div>
+            <div id="console-truth-guard-line" class="text-emerald-400">✓ Truth guard active: verified profile grounding</div>
             <div class="text-slate-400">Ready for operator instruction.</div>
           </div>
 
@@ -496,23 +496,23 @@ def get_dashboard_html() -> str:
       <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
         <div>
           <div class="text-slate-400 text-[11px]">Candidate</div>
-          <div id="vault-name" class="font-bold text-white text-sm mt-0.5">Mohamed Alem</div>
-          <div id="vault-email" class="text-slate-400 text-[11px]">mohamed@melato.ca</div>
+          <div id="vault-name" class="font-bold text-white text-sm mt-0.5">Configured Candidate</div>
+          <div id="vault-email" class="text-slate-400 text-[11px]">Load verified profile in Settings</div>
         </div>
         <div>
           <div class="text-slate-400 text-[11px]">Location & Work Auth</div>
-          <div class="font-semibold text-white mt-0.5">Ottawa, Ontario, Canada</div>
-          <div class="text-emerald-400 font-medium text-[11px]">Authorized: Canada & US (No sponsorship)</div>
+          <div id="vault-location" class="font-semibold text-white mt-0.5">Location not configured</div>
+          <div id="vault-work-auth" class="text-emerald-400 font-medium text-[11px]">Work authorization not configured</div>
         </div>
         <div>
-          <div class="text-slate-400 text-[11px]">Primary Domains</div>
-          <div class="font-semibold text-white mt-0.5">Financial Operations & Fraud Risk</div>
-          <div class="text-slate-400 text-[11px]">Scotiabank, BMO, RBC, TD, Melato</div>
+          <div class="text-slate-400 text-[11px]">Verified Employers</div>
+          <div class="font-semibold text-white mt-0.5">Profile Employment History</div>
+          <div id="vault-employers" class="text-slate-400 text-[11px]">No verified employers loaded</div>
         </div>
         <div>
-          <div class="text-slate-400 text-[11px]">Bilingual Status</div>
-          <div class="font-semibold text-emerald-400 mt-0.5">English & Canadian French</div>
-          <div class="text-slate-400 text-[11px]">Bilingual client & dispute operations</div>
+          <div class="text-slate-400 text-[11px]">Languages</div>
+          <div id="vault-languages" class="font-semibold text-emerald-400 mt-0.5">Not configured</div>
+          <div class="text-slate-400 text-[11px]">Derived from verified profile facts</div>
         </div>
       </div>
 
@@ -1032,7 +1032,7 @@ def get_dashboard_html() -> str:
       </div>
 
       <div class="p-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs text-slate-500">
-        <span class="font-mono text-[10px]">Zero Hallucination Guaranteed · Rooted in Mohamed Alem Verified Profile</span>
+        <span id="tg-footer-candidate" class="font-mono text-[10px]">Zero Hallucination Guaranteed · Rooted in Verified Candidate Profile</span>
         <button onclick="closeTruthGuardModal()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200">Close</button>
       </div>
     </div>
@@ -2272,6 +2272,23 @@ def get_dashboard_html() -> str:
         const res = await fetch('/api/vault/catalog', { headers: authHeaders() });
         if (!res.ok) return;
         const data = await res.json();
+        const cand = data.candidate || {};
+        const nameEl = document.getElementById('vault-name');
+        const emailEl = document.getElementById('vault-email');
+        const locEl = document.getElementById('vault-location');
+        const authEl = document.getElementById('vault-work-auth');
+        const empEl = document.getElementById('vault-employers');
+        const langEl = document.getElementById('vault-languages');
+        const tgLine = document.getElementById('console-truth-guard-line');
+        const tgFooter = document.getElementById('tg-footer-candidate');
+        if (nameEl) nameEl.textContent = cand.name || 'Unconfigured Candidate';
+        if (emailEl) emailEl.textContent = cand.email || 'No verified email loaded';
+        if (locEl) locEl.textContent = cand.location || 'Location not configured';
+        if (authEl) authEl.textContent = cand.work_authorization || 'Not configured';
+        if (empEl) empEl.textContent = (cand.employers && cand.employers.length) ? cand.employers.join(', ') : 'No verified employers loaded';
+        if (langEl) langEl.textContent = (cand.languages && cand.languages.length) ? cand.languages.join(', ') : 'Not configured';
+        if (tgLine && cand.name && cand.name !== 'Unconfigured Candidate') tgLine.textContent = `✓ Truth guard active: candidate ${cand.name}`;
+        if (tgFooter && cand.name && cand.name !== 'Unconfigured Candidate') tgFooter.textContent = `Zero Hallucination Guaranteed · Rooted in ${cand.name} Verified Profile`;
         document.getElementById('catalog-count-badge').textContent = `${data.catalog_size || 50} Master Questions`;
         const grid = document.getElementById('catalog-items-grid');
         grid.innerHTML = (data.items || []).map(item => `

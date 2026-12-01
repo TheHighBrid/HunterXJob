@@ -569,7 +569,8 @@ def get_certification_dossier() -> dict[str, object]:
 
 
 @api.get("/api/vault/catalog")
-def get_vault_catalog() -> dict[str, object]:
+def get_vault_catalog(db: DbSession) -> dict[str, object]:
+    from app.profile import verified_profile
     from app.question_catalog import QUESTION_CATALOG
 
     items = []
@@ -583,15 +584,48 @@ def get_vault_catalog() -> dict[str, object]:
             "resolved_answer": (item.get("suggested_answers") or ["Grounded profile facts"])[0],
             "description": item.get("description", ""),
         })
+
+    vp = verified_profile(db)
+    if vp.facts:
+        languages = [
+            f"{f.data.get('name')} ({f.data.get('proficiency')})" if f.data.get("proficiency") else str(f.data.get("name"))
+            for f in vp.of("language")
+            if f.data.get("name")
+        ]
+        employers = list(
+            dict.fromkeys(
+                str(f.data.get("employer")).strip()
+                for f in vp.of("employment")
+                if f.data.get("employer")
+            )
+        )
+        auth_parts = [
+            f"{f.data.get('country')}: {'Authorized' if f.data.get('authorized') else 'Not authorized'}"
+            for f in vp.of("work_authorization")
+            if f.data.get("country")
+        ]
+        candidate = {
+            "name": vp.full_name or "Configured Candidate",
+            "email": vp.contact.get("email") or "",
+            "location": vp.contact.get("location") or "",
+            "languages": languages,
+            "employers": employers,
+            "work_authorization": "; ".join(auth_parts) if auth_parts else "Not verified in profile",
+        }
+    else:
+        candidate = {
+            "name": "Unconfigured Candidate",
+            "email": "",
+            "location": "",
+            "languages": [],
+            "employers": [],
+            "work_authorization": "Not configured",
+        }
+
     return {
         "catalog_size": len(items),
         "items": items,
-        "candidate": {
-            "name": "Mohamed Alem",
-            "location": "Ottawa, ON, Canada",
-            "languages": ["English (Fluent)", "French (Bilingual)"],
-            "work_authorization": "Canadian Citizen / Authorized without sponsorship",
-        },
+        "candidate": candidate,
     }
 
 

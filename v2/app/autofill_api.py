@@ -5,12 +5,13 @@ field evaluation to the portable browser extension and in-page autofill tool.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -159,8 +160,11 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
         val: Any = None
         source = "unmatched"
         conf = 0.0
+        ctype_low = (f.control_type or "").strip().lower()
 
-        if "first name" in low or low == "first" or f.name in {"firstName", "first_name"}:
+        if ctype_low == "file":
+            source = "file_input_skipped"
+        elif "first name" in low or low == "first" or f.name in {"firstName", "first_name"}:
             if contact.get("first_name"):
                 val = contact["first_name"]
                 source = "verified_profile:first_name"
@@ -198,8 +202,10 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
             source = "verified_profile:website"
             conf = 1.0
 
-        if val is None:
+        if val is None and ctype_low != "file":
             for lookup_key in dict.fromkeys(k for k in (canonical_key, f.name, f.id) if k):
+                if lookup_key.strip().lower() in {"resume", "_systemfield_resume", "_systemfield_cover_letter", "resume_file", "cv"}:
+                    continue
                 resolved = vault.resolve(FieldRequest(key=lookup_key))
                 if resolved.status == ResolutionStatus.RESOLVED:
                     val = resolved.value
@@ -260,10 +266,14 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
 @router.post("/log-application")
 def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[str, Any]:
     """Log an application completed through the extension into HunterXJob SQLite DB."""
-    parsed = urlparse(payload.url)
-    host = (parsed.netloc or "extension").lower()
+    parsed = urlparse((payload.url or "").strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(422, "url must be a valid http(s) URL")
+    host = parsed.netloc.lower()
     path = parsed.path.strip("/") or "applied"
-    external_id = f"ext_{host}_{path[:40]}"
+    normalized = f"{host}/{path}?{parsed.query}" if parsed.query else f"{host}/{path}"
+    url_digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
+    external_id = f"ext_{host}_{path[:28]}_{url_digest}"
     cid = canonical_id("extension", host, external_id)
 
     # Check if job already exists
@@ -296,6 +306,7 @@ def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[s
         link_if_duplicate(db, job)
 
     app_row = db.execute(select(Application).where(Application.job_id == job.id)).scalar_one_or_none()
+    already_logged = app_row is not None
     if not app_row:
         app_row = Application(
             job_id=job.id,
@@ -310,4 +321,9 @@ def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[s
         db.add(app_row)
 
     db.commit()
-    return {"status": "logged", "job_id": job.id, "application_id": app_row.id}
+    return {
+        "status": "logged",
+        "job_id": job.id,
+        "application_id": app_row.id,
+        "already_logged": already_logged,
+    }

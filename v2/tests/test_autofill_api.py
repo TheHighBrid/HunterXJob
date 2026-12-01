@@ -144,8 +144,62 @@ def test_autofill_log_application(client_env):
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "logged"
+    assert data["already_logged"] is False
     assert "job_id" in data
     assert "application_id" in data
+
+    # Re-logging the exact same URL is idempotent
+    dup = client_env.post("/api/autofill/log-application", json=payload, headers=HEADERS)
+    assert dup.status_code == 200
+    assert dup.json()["job_id"] == data["job_id"]
+    assert dup.json()["already_logged"] is True
+
+
+def test_autofill_evaluate_skips_file_inputs(client_env):
+    payload = {
+        "url": "https://boards.greenhouse.io/acme/jobs/123",
+        "platform": "greenhouse",
+        "fields": [
+            {"id": "resume", "name": "resume", "label": "Resume / CV", "control_type": "file", "options": []},
+            {"id": "salary", "name": "salary_expectation", "label": "Salary expectation", "control_type": "text", "options": []},
+        ],
+    }
+    res = client_env.post("/api/autofill/evaluate", json=payload, headers=HEADERS)
+    assert res.status_code == 200
+    answers = {a["field_id"]: a for a in res.json()["answers"]}
+    assert answers["resume"]["value"] is None
+    assert answers["resume"]["source"] == "file_input_skipped"
+    assert answers["salary"]["value"] == "60000"
+
+
+def test_autofill_log_application_validates_url_and_avoids_query_collisions(client_env):
+    bad = client_env.post(
+        "/api/autofill/log-application",
+        json={"title": "Bad", "company": "Acme", "url": "javascript:alert(1)"},
+        headers=HEADERS,
+    )
+    assert bad.status_code == 422
+
+    r1 = client_env.post(
+        "/api/autofill/log-application",
+        json={
+            "title": "Fraud Analyst",
+            "company": "Acme",
+            "url": "https://example.com/very/long/careers/application/portal/route?gh_jid=1001",
+        },
+        headers=HEADERS,
+    )
+    r2 = client_env.post(
+        "/api/autofill/log-application",
+        json={
+            "title": "Risk Manager",
+            "company": "Acme",
+            "url": "https://example.com/very/long/careers/application/portal/route?gh_jid=2002",
+        },
+        headers=HEADERS,
+    )
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert r1.json()["job_id"] != r2.json()["job_id"]
 
 
 _LOCAL_EXTENSION_PROFILE = Path(__file__).resolve().parent.parent.parent / "extension" / "data" / "default_profile.json"

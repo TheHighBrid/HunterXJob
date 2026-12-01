@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from profile_helpers import load_example_profile
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -27,7 +28,9 @@ def client_env():
 
     main.app.dependency_overrides[get_settings] = lambda: settings
     main.app.dependency_overrides[get_db] = _get_db
-    yield TestClient(main.app, client=("127.0.0.1", 50000))
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
+    client._session_factory = Session
+    yield client
     main.app.dependency_overrides.clear()
 
 
@@ -47,6 +50,8 @@ def test_dashboard_renders_html(client_env):
     assert "select-all-tasks" in response.text
     assert "Portal Accounts &amp; Keychain" in response.text
     assert "Targeting &amp; Compensation Floor" in response.text
+    assert "mohamed@melato.ca" not in response.text
+    assert "Scotiabank, BMO, RBC, TD, Melato" not in response.text
 
 
 def test_certification_dossier_endpoint(client_env):
@@ -75,7 +80,16 @@ def test_vault_catalog_endpoint(client_env):
     assert "items" in data
     assert len(data["items"]) == data["catalog_size"]
     assert "candidate" in data
-    assert data["candidate"]["name"] == "Mohamed Alem"
+    assert data["candidate"]["name"] == "Unconfigured Candidate"
+
+    with client_env._session_factory() as db:
+        load_example_profile(db, verified=True)
+    hydrated = client_env.get("/api/vault/catalog", headers=HEADERS).json()
+    assert hydrated["candidate"]["name"] == "Avery Quinn"
+    assert hydrated["candidate"]["location"] == "Ottawa, ON"
+    assert "Northwind Credit Union" in hydrated["candidate"]["employers"]
+    assert any("English" in lang for lang in hydrated["candidate"]["languages"])
+    assert "CA: Authorized" in hydrated["candidate"]["work_authorization"]
 
 
 def test_inbox_matcher_endpoint(client_env):

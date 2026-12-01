@@ -12,12 +12,15 @@ answers, behavioral narratives, and standard screening rules:
 """
 from __future__ import annotations
 
-import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+
+import httpx
 
 from app.profile import Fact, VerifiedProfile
 from app.question_catalog import (
@@ -59,8 +62,8 @@ def enforce_length_constraints(
     # 1. Enforce min_length
     if min_length > 0 and len(cleaned) < min_length:
         default_padding = (
-            " In my financial operations and risk management roles across Scotiabank, BMO, RBC, and TD Canada Trust, "
-            "I consistently delivered exceptional outcomes by prioritizing regulatory compliance, client trust, "
+            " In my professional operations and risk management roles, "
+            "I consistently delivered strong outcomes by prioritizing regulatory compliance, client trust, "
             "rigorous attention to detail, and cross-functional team collaboration."
         )
         pad = padding_narrative or default_padding
@@ -189,6 +192,7 @@ class KnowledgeBook:
         last = contact.get("last_name", "")
         full = f"{first} {last}".strip()
 
+        loc_str = str(contact.get("location") or "").strip()
         answers: dict[str, Any] = {
             "first_name": first,
             "last_name": last,
@@ -196,9 +200,12 @@ class KnowledgeBook:
             "name": full,
             "email": contact.get("email", ""),
             "phone": contact.get("phone", ""),
-            "location": contact.get("location", ""),
-            "city": contact.get("city", "") or (contact.get("location", "").split(",")[0].strip() if "," in contact.get("location", "") else contact.get("location", "")),
+            "location": loc_str,
+            "city": contact.get("city", "") or (loc_str.split(",")[0].strip() if "," in loc_str else loc_str),
         }
+        prov = str(contact.get("province") or "").strip() or (loc_str.split(",", 1)[1].strip() if "," in loc_str else "")
+        if prov:
+            answers["province"] = prov
 
         # Social & portfolio URLs
         if contact.get("linkedin_url"):
@@ -223,6 +230,125 @@ class KnowledgeBook:
 
         return answers
 
+    def _verified_employers(self) -> list[str]:
+        employers: list[str] = []
+        for fact in self.profile.of("employment"):
+            emp = str(fact.data.get("employer") or "").strip()
+            if emp and emp not in employers:
+                employers.append(emp)
+        return employers
+
+    def _employers_phrase(self) -> str:
+        employers = self._verified_employers()
+        if not employers:
+            return "my previous roles"
+        if len(employers) == 1:
+            return employers[0]
+        if len(employers) == 2:
+            return f"{employers[0]} and {employers[1]}"
+        return f"{', '.join(employers[:-1])}, and {employers[-1]}"
+
+    def _verified_certifications(self) -> list[str]:
+        certs: list[str] = []
+        for fact in self.profile.of("certification"):
+            name = str(fact.data.get("name") or "").strip()
+            if name and name not in certs:
+                certs.append(name)
+        return certs
+
+    def _verified_clearances(self) -> list[str]:
+        clearances: list[str] = []
+        for fact in self.profile.of("clearance"):
+            level = str(fact.data.get("level") or fact.data.get("name") or "").strip()
+            if level and level not in clearances:
+                clearances.append(level)
+        return clearances
+
+    def _verified_languages(self) -> list[tuple[str, str]]:
+        langs: list[tuple[str, str]] = []
+        for fact in self.profile.of("language"):
+            name = str(fact.data.get("name") or "").strip()
+            prof = str(fact.data.get("proficiency") or "").strip()
+            if name:
+                langs.append((name, prof))
+        return langs
+
+    def _has_verified_cert(self, cert_code: str = "") -> bool:
+        certs = [c.lower() for c in self._verified_certifications()]
+        if not certs:
+            return False
+        if not cert_code:
+            return True
+        code = cert_code.lower().strip()
+        return any(code in c or c in code for c in certs)
+
+    def _has_domain_experience(self, question_text: str) -> bool:
+        employments = self.profile.of("employment")
+        if not employments:
+            return False
+        corpus_parts: list[str] = []
+        for fact in employments:
+            for key in ("employer", "title", "summary"):
+                val = fact.data.get(key)
+                if val:
+                    corpus_parts.append(str(val).lower())
+            for ach in fact.data.get("achievements") or []:
+                if isinstance(ach, dict):
+                    corpus_parts.append(str(ach.get("text") or "").lower())
+                    corpus_parts.extend(str(s).lower() for s in (ach.get("skills") or []))
+                elif ach:
+                    corpus_parts.append(str(ach).lower())
+        for fact in self.profile.of("skill"):
+            corpus_parts.append(str(fact.data.get("name") or "").lower())
+            corpus_parts.extend(str(a).lower() for a in (fact.data.get("aliases") or []))
+        for fact in self.profile.of("summary"):
+            corpus_parts.append(str(fact.data.get("text") or fact.data.get("value") or "").lower())
+        corpus = " ".join(corpus_parts)
+        q_lower = question_text.lower()
+        domain_terms = (
+            "operations", "compliance", "fraud", "risk", "kyc", "kyb",
+            "financial", "fintech", "banking", "credit", "collections",
+            "customer", "dispute", "chargeback", "aml", "client",
+        )
+        asked_terms = [term for term in domain_terms if term in q_lower]
+        if not asked_terms:
+            return False
+        return any(term in corpus for term in asked_terms)
+
+    def _profile_context_summary(self) -> str:
+        contact = self.profile.contact or {}
+        full_name = f"{contact.get('first_name', '')} {contact.get('last_name', '')}".strip()
+        location = str(contact.get("location") or "").strip()
+        langs = self._verified_languages()
+        lang_text = ", ".join(f"{name} ({prof})" if prof else name for name, prof in langs) or "not specified"
+        emp_parts = []
+        for fact in self.profile.of("employment")[:5]:
+            emp = str(fact.data.get("employer") or "").strip()
+            title = str(fact.data.get("title") or "").strip()
+            if emp and title:
+                emp_parts.append(f"{title} at {emp}")
+            elif emp:
+                emp_parts.append(emp)
+        emp_text = "; ".join(emp_parts) or "not specified"
+        certs = self._verified_certifications()
+        cert_text = ", ".join(certs) if certs else "none verified"
+        clearances = self._verified_clearances()
+        clearance_text = ", ".join(clearances) if clearances else "none verified"
+        skills = [str(f.data.get("name") or "").strip() for f in self.profile.of("skill")[:12] if f.data.get("name")]
+        skills_text = ", ".join(skills) if skills else "not specified"
+
+        parts = []
+        if full_name:
+            parts.append(f"Candidate: {full_name}")
+        if location:
+            parts.append(f"Location: {location}")
+        parts.append(f"Languages: {lang_text}")
+        parts.append(f"Verified employment: {emp_text}")
+        parts.append(f"Verified skills: {skills_text}")
+        parts.append(f"Verified certifications: {cert_text}")
+        parts.append(f"Verified security clearances: {clearance_text}")
+        return ". ".join(parts) + "."
+
     def _resolve_catalog_item(
         self,
         item: dict[str, Any],
@@ -232,9 +358,17 @@ class KnowledgeBook:
         """Resolve a candidate answer for a classified catalog item."""
         key = item.get("canonical_key", "")
 
-        # 0. Check Master Answer Policy attachment if available
+        # 0. Check Master Answer Policy attachment if available (unless profile-grounded Truth Guard owns the key)
         pol_item = item.get("policy_item")
-        if pol_item is not None:
+        pol_key = str(getattr(pol_item, "key", "") or "").lower()
+        profile_owned = (
+            key in {"security_clearance", "certifications", "professional_license", "cpa_designation"}
+            or "bilingual" in pol_key
+            or (key in {"language_french", "language_proficiency", "bilingual", "language_english"} and bool(self._verified_languages()))
+            or (key in {"located_in_canada", "reside_in_canada", "canada_residency"} and bool(self.profile.contact.get("location")))
+            or (key in {"work_authorization", "citizenship_residency"} and bool(self.profile.of("work_authorization")))
+        )
+        if pol_item is not None and not profile_owned:
             if pol_item.mode == "auto" and pol_item.answer:
                 from app.option_derivation import derive_option
                 val = pol_item.answer
@@ -275,17 +409,31 @@ class KnowledgeBook:
                     val = self._match_option(val, options) or val
                 return val, f"catalog:{key}"
 
-        # 3. Citizenship / residency / Canadian location
+        # 3. Citizenship / residency / Canadian location (profile-grounded)
         if key == "citizenship_residency":
-            val = "Canadian citizen" if options and any("Canadian" in o for o in options) else "Canada"
-            if options:
-                val = self._match_option(val, options) or self._match_option("Yes", options) or val
-            return val, f"catalog:{key}"
+            ca_auth = [f.data for f in self.profile.of("work_authorization") if f.data.get("country", "").upper() == "CA"]
+            if ca_auth and ca_auth[0].get("authorized"):
+                status = str(ca_auth[0].get("status") or "").lower()
+                is_citizen = "citizen" in status or not status
+                val = (
+                    "Canadian citizen"
+                    if is_citizen and options and any("Canadian" in o for o in options)
+                    else ("Canadian citizen" if is_citizen else "Authorized to work in Canada")
+                )
+                if options:
+                    val = self._match_option(val, options) or self._match_option("Yes", options) or val
+                return val, f"catalog:{key}"
+            return None
         if key in ("located_in_canada", "reside_in_canada", "canada_residency"):
-            val = "Yes"
-            if options:
-                val = self._match_option("Yes", options) or self._match_option("Canada", options) or val
-            return val, f"catalog:{key}"
+            loc = str(self.profile.contact.get("location") or "").lower()
+            ca_markers = ("canada", ", on", ", qc", ", bc", ", ab", ", mb", ", sk", ", ns", ", nb", ", pe", ", nl", "ottawa", "toronto", "montreal", "vancouver", "gatineau")
+            in_ca = any(m in loc for m in ca_markers)
+            if in_ca:
+                val = "Yes"
+                if options:
+                    val = self._match_option("Yes", options) or self._match_option("Canada", options) or val
+                return val, f"catalog:{key}"
+            return None
         if key in ("work_location_preference", "work_arrangement_preference"):
             from app.option_derivation import derive_option
             val = "Remote Canada"
@@ -401,21 +549,49 @@ class KnowledgeBook:
                 val = self._match_option(val, options) or val
             return val, f"catalog:{key}"
 
-        # 11. Languages
-        if key in ("language_french", "language_proficiency", "bilingual"):
-            val = "Bilingual"
+        # 11. Languages (verified against profile facts)
+        is_bilingual_text = bool(re.search(r"\b(bilingual|bilingue)\b", text, re.I))
+        if (
+            key in ("language_french", "language_proficiency", "bilingual", "bilingual_english_french")
+            or "bilingual" in key
+            or (key == "language_english" and (is_bilingual_text or re.search(r"\b(french|fran[cç]ais)\b", text, re.I)))
+        ):
+            langs = self._verified_languages()
+            if not langs:
+                return None
+            lang_names = [n.lower() for n, _ in langs]
+            has_fr = any("french" in n or "français" in n for n in lang_names)
+            has_en = any("english" in n or "anglais" in n for n in lang_names)
+            if key == "bilingual" or is_bilingual_text:
+                val = "Bilingual" if (has_fr and has_en) else "No"
+            elif has_fr and has_en:
+                val = "Bilingual"
+            elif has_fr:
+                val = "Fluent"
+            else:
+                val = "No"
             if options:
-                val = (
-                    self._match_option("Bilingual", options)
-                    or self._match_option("Fluent", options)
-                    or self._match_option("Yes", options)
-                    or val
-                )
+                if val == "No":
+                    val = self._match_option("No", options) or val
+                else:
+                    val = (
+                        self._match_option("Bilingual", options)
+                        or self._match_option("Fluent", options)
+                        or self._match_option("Yes", options)
+                        or val
+                    )
             return val, f"catalog:{key}"
         if key == "language_english":
-            val = "Fluent"
+            langs = self._verified_languages()
+            if not langs:
+                return None
+            has_en = any("english" in n.lower() or "anglais" in n.lower() for n, _ in langs)
+            val = "Fluent" if has_en else "No"
             if options:
-                val = self._match_option("Fluent", options) or self._match_option("Native", options) or self._match_option("Yes", options) or val
+                if val == "No":
+                    val = self._match_option("No", options) or val
+                else:
+                    val = self._match_option("Fluent", options) or self._match_option("Native", options) or self._match_option("Yes", options) or val
             return val, f"catalog:{key}"
 
         # 12. Demographics
@@ -537,18 +713,6 @@ class KnowledgeBook:
             if k_low == text_norm or (len(k_low) >= 8 and k_low.replace("_", " ") in text_norm):
                 return val, "custom_answer_match"
 
-        if "maxmind" in text.lower() and ("interested" in text.lower() or "fit" in text.lower()):
-            val = (
-                "I am very interested in joining MaxMind as a Collections Specialist because of the company's clear social mission, "
-                "collaborative remote culture, and commitment to thoughtful, case-by-case customer engagement without rigid scripts. "
-                "With over five years of banking and financial operations experience at Scotiabank, BMO, RBC, and Melato, I have extensive "
-                "hands-on experience managing delinquent accounts, negotiating structured repayment solutions, and resolving payment blockers "
-                "with empathy and professional firmness. I am experienced in researching customer contacts, working with invoicing portals and POs, "
-                "and collaborating with cross-functional teams to reconcile accounts while maintaining positive customer relationships. "
-                "I look forward to bringing this balanced approach to MaxMind to help optimize cash flow and support our business customers."
-            )
-            return val, "custom:maxmind_collections_fit"
-
         # 2. Master catalog classification
         cat_item = classify_question(text)
         if cat_item:
@@ -624,19 +788,16 @@ class KnowledgeBook:
                     val = self._match_option(val, options) or val
                 return val, "profile_work_authorization"
 
-        # 3d. Role & Domain Experience checks
+        # 3d. Role & Domain Experience checks (derived from verified employment/skills)
         if re.search(r"(?:do\s+you\s+have\s+(?:at\s+least\s+)?\d*\s*years?|experience\s+in|background\s+in|worked\s+in)", text, re.I):
-            text_lower = text.lower()
-            if any(t in text_lower for t in ("operations", "compliance", "fraud", "risk", "kyc", "kyb", "financial services", "fintech", "banking", "credit", "collections", "customer")):
-                emp_names = [f.data.get("employer", "").lower() for f in self.profile.of("employment")]
-                if any(b in " ".join(emp_names) for b in ("scotiabank", "bmo", "rbc", "td", "bank", "melato")):
-                    val = "Yes"
-                    if options:
-                        matched = self._match_option(val, options)
-                        if matched:
-                            return matched, "profile_financial_experience"
-                    else:
-                        return val, "profile_financial_experience"
+            if self._has_domain_experience(text):
+                val = "Yes"
+                if options:
+                    matched = self._match_option(val, options)
+                    if matched:
+                        return matched, "profile_financial_experience"
+                else:
+                    return val, "profile_financial_experience"
 
         # 3e. Language proficiency checks (French / English)
         if re.search(r"french|français", text, re.I):
@@ -683,34 +844,41 @@ class KnowledgeBook:
                 avail = matched_opt or self._match_option("2 weeks", options) or avail
             return avail, "preference_start_date"
 
-        # 7. Experience descriptions & narrative questions
-        # Client-facing / customer-facing experience (check before general experience)
+        # 7. Experience descriptions & narrative questions (grounded in verified profile)
+        employers_phrase = self._employers_phrase()
         if re.search(r"(?:client|customer)[\s-]facing|facing\s+(?:clients?|customers?)|stakeholder\s+engagement|client\s+experience|customer\s+interactions?|working\s+with\s+clients|experience\s+with\s+ai\s+or\s+agentic", text, re.I):
             summary = (
                 "Extensive experience in high-touch client-facing roles handling complex escalations, customer dispute resolution, and risk consultations. "
-                "Proven track record across Scotiabank, BMO, RBC, and TD Canada Trust communicating effectively with enterprise and retail clients, "
-                "while leveraging workflow automation and agentic systems to streamline investigations and deliver exceptional outcomes."
+                f"Proven track record across {employers_phrase} communicating effectively with clients and stakeholders "
+                "while leveraging structured workflows to streamline investigations and deliver strong outcomes."
             )
             return summary, "profile_client_facing_narrative"
 
         if re.search(r"describe\s+your\s+experience.*(?:fintech|financial|banking|operations|risk|fraud|work)", text, re.I):
             summary = (
-                "Over 5+ years of financial operations and banking experience across Tier-1 Canadian financial institutions "
-                "including Scotiabank, Bank of Montreal (BMO), Royal Bank of Canada (RBC), and TD Canada Trust. "
-                "Specialized in fraud prevention, risk assessment, credit analysis, KYC/KYB identity verification, dispute resolution, "
-                "and collections, consistently maintaining high regulatory compliance and exceptional customer satisfaction."
+                f"Extensive financial operations and risk experience across {employers_phrase}. "
+                "Specialized in fraud prevention, risk assessment, compliance verification, dispute resolution, "
+                "and operational execution, consistently maintaining high regulatory standards and customer trust."
             )
             return summary, "profile_experience_narrative"
 
         if re.search(r"why\s+(?:are\s+you\s+)?excited\s+about\s+(?:this\s+role|company|float|wealthsimple|cohere)", text, re.I) or re.search(r"why\s+do\s+you\s+want\s+to\s+work", text, re.I):
             summary = (
                 "I am excited about this opportunity because of the organization's strong innovation, operational excellence, "
-                "and mission to provide seamless financial solutions. With my proven track record in risk management, fraud investigations, "
-                "and bilingual client operations, I look forward to contributing directly to high-standard customer trust and platform growth."
+                "and commitment to high-trust customer outcomes. With my verified track record across "
+                f"{employers_phrase}, I look forward to contributing directly to operational quality and team growth."
             )
             return summary, "profile_interest_narrative"
 
         return None, "unresolved"
+
+    @staticmethod
+    def _ollama_generate_url() -> str:
+        base = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
+        parsed = urlparse(base)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return "http://127.0.0.1:11434/api/generate"
+        return f"{base}/api/generate"
 
     def resolve_with_llm_or_fallback(
         self,
@@ -721,65 +889,84 @@ class KnowledgeBook:
         max_length: int | None = None,
     ) -> tuple[Any, str]:
         """Use local Ollama LLM (llama3.2:3b) with deterministic heuristics fallback for custom questions."""
-        import urllib.request
-
         text = label.strip()
         if not text:
             return None, "empty_label"
 
         # Detect if question asks about credentials, certifications, licenses, or security clearances
-        is_cred_question = bool(re.search(
-            r"\b(cpa|cfa|pmp|p\.?eng|bar|license|certified|certification|clearance|security\s+clearance|designation|degree|phd)\b",
+        cert_match = re.search(
+            r"\b(cpa|cfa|pmp|p\.?eng|bar\s+admission|cma|cga|cfe|cams|series\s+7)\b",
             text,
             re.I,
-        ))
+        )
+        is_clearance_question = bool(
+            re.search(r"security\s+clearance|clearance\s+level|clearance\b", text, re.I)
+        )
+        is_cred_question = bool(
+            cert_match
+            or is_clearance_question
+            or re.search(
+                r"\b(license|certified|certification|designation|degree|phd)\b",
+                text,
+                re.I,
+            )
+        )
+        has_asked_cred = False
+        if is_clearance_question:
+            has_asked_cred = bool(self._verified_clearances())
+        elif cert_match:
+            has_asked_cred = self._has_verified_cert(cert_match.group(1))
+        elif is_cred_question:
+            has_asked_cred = bool(self._verified_certifications())
+
+        profile_summary = self._profile_context_summary()
+        employers_phrase = self._employers_phrase()
+        ollama_url = self._ollama_generate_url()
 
         # 1. Multiple-choice / Select / Radio with options
         if options:
             numbered = "\n".join(f"{i}: {opt}" for i, opt in enumerate(options))
             prompt = (
-                "You are assisting a senior financial operations, fraud investigations, compliance, and risk professional "
-                "(5+ years at Scotiabank, BMO, RBC, TD Canada Trust; based in Ottawa, Ontario, Canada; bilingual English/French) "
-                "completing a job application.\n"
-                "TRUTH GUARD MANDATE: Candidate holds CompTIA A+, ITIL 4, Azure AZ-900, MS-900, Google AI certifications. "
-                "Candidate does NOT hold a CPA, CFA, Bar admission, or Government Security Clearance. "
-                "NEVER select Yes or claim qualifications or clearances not verified in the profile. Unverified credentials must be answered No / negative.\n\n"
+                f"You are assisting a candidate completing a job application.\n{profile_summary}\n"
+                "TRUTH GUARD MANDATE: NEVER select Yes or claim qualifications, certifications, licenses, or "
+                "security clearances not listed in the verified profile above. Unverified credentials must be answered No / negative.\n\n"
                 f"Question: {text}\n\n"
                 f"Options:\n{numbered}\n\n"
                 "Select the most truthful, professional option matching the candidate's verified background. "
                 "Reply with ONLY the option number (e.g. 0, 1, 2, or 3)."
             )
             try:
-                req = urllib.request.Request(
-                    "http://127.0.0.1:11434/api/generate",
-                    data=json.dumps({
+                resp = httpx.post(
+                    ollama_url,
+                    json={
                         "model": "llama3.2:3b",
                         "prompt": prompt,
                         "stream": False,
                         "options": {"temperature": 0.1, "num_predict": 16},
-                    }).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
+                    },
+                    timeout=8.0,
                 )
-                with urllib.request.urlopen(req, timeout=8.0) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                    reply = (body.get("response") or "").strip()
-                    m = re.search(r"\b(\d+)\b", reply)
-                    if m:
-                        idx = int(m.group(1))
-                        if 0 <= idx < len(options):
-                            chosen = options[idx]
-                            # If LLM hallucinates Yes to a credential question, Truth Guard overrides it
-                            if is_cred_question and chosen.lower() in ("yes", "true", "1", "top secret", "secret"):
-                                pass  # Fall through to deterministic negative
-                            else:
-                                return chosen, "ollama_option_choice"
+                resp.raise_for_status()
+                body = resp.json()
+                reply = (body.get("response") or "").strip()
+                m = re.search(r"\b(\d+)\b", reply)
+                if m:
+                    idx = int(m.group(1))
+                    if 0 <= idx < len(options):
+                        chosen = options[idx]
+                        # If LLM hallucinates an affirmative credential/clearance claim, Truth Guard overrides it
+                        if is_cred_question and not has_asked_cred and chosen.lower() in (
+                            "yes", "true", "1", "top secret", "secret", "reliability", "reliability status",
+                        ):
+                            pass  # Fall through to deterministic negative
+                        else:
+                            return chosen, "ollama_option_choice"
             except Exception as exc:
                 logger.debug("Ollama option resolution fallback (%s)", exc)
 
             # Heuristic option scoring fallback using 4-tier primitives
             records = [OptionRecord(key=str(i), label=opt, value=opt) for i, opt in enumerate(options)]
-            if is_cred_question:
+            if is_cred_question and not has_asked_cred:
                 scored_candidates = [
                     "No", "None", "I do not have security clearance", "I do not hold a security clearance",
                     "No clearance", "Not cleared", "Prefer not to answer", "Decline to self-identify",
@@ -809,9 +996,9 @@ class KnowledgeBook:
             for opt in options:
                 ol = opt.lower()
                 score = sum(2 for w in pos_words if w in ol) - sum(3 for w in neg_words if w in ol)
-                if is_cred_question and ol in ("yes", "true", "1"):
+                if is_cred_question and not has_asked_cred and ol in ("yes", "true", "1"):
                     score -= 50
-                elif is_cred_question and ol in ("no", "false", "0", "none"):
+                elif is_cred_question and not has_asked_cred and ol in ("no", "false", "0", "none"):
                     score += 20
                 if score > best_score:
                     best_score = score
@@ -833,39 +1020,37 @@ class KnowledgeBook:
                 "Write ONLY the direct first-person ('I...') job application answer in 3 to 4 sentences "
                 "(plain text only, no introductory preamble, no placeholders, no bullet points)."
                 f"{length_instructions} "
-                "Candidate background: Mohamed Alem, based in Ottawa, ON, bilingual English/French, 5+ years of experience across Scotiabank, "
-                "Bank of Montreal (BMO), Royal Bank of Canada (RBC), TD Canada Trust, and Melato specializing in fraud investigations, "
-                "KYC/KYB compliance, risk operations, team coaching, escalation handling, and process improvement.\n\n"
+                f"{profile_summary} "
+                "Do not invent any employer, certification, or clearance not listed above.\n\n"
                 f"Application Question: {text}\n\n"
                 "Direct Answer:"
             )
             try:
-                req = urllib.request.Request(
-                    "http://127.0.0.1:11434/api/generate",
-                    data=json.dumps({
+                resp = httpx.post(
+                    ollama_url,
+                    json={
                         "model": "llama3.2:3b",
                         "prompt": prompt,
                         "stream": False,
                         "options": {"temperature": 0.2, "num_predict": 220},
-                    }).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
+                    },
+                    timeout=12.0,
                 )
-                with urllib.request.urlopen(req, timeout=12.0) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                    reply = (body.get("response") or "").strip().strip('"')
-                    reply = re.sub(r"^(?:Here(?:'s|\s+is)[^:]*:|I'd be happy to[^:]*:)\s*", "", reply, flags=re.I)
-                    reply = " ".join(reply.split())
-                    if len(reply) >= 25:
-                        reply = enforce_length_constraints(reply, min_length=min_length, max_length=max_length)
-                        return reply, "ollama_narrative"
+                resp.raise_for_status()
+                body = resp.json()
+                reply = (body.get("response") or "").strip().strip('"')
+                reply = re.sub(r"^(?:Here(?:'s|\s+is)[^:]*:|I'd be happy to[^:]*:)\s*", "", reply, flags=re.I)
+                reply = " ".join(reply.split())
+                if len(reply) >= 25:
+                    reply = enforce_length_constraints(reply, min_length=min_length, max_length=max_length)
+                    return reply, "ollama_narrative"
             except Exception as exc:
                 logger.debug("Ollama narrative fallback (%s)", exc)
 
             fallback_narrative = (
-                "In my financial operations and fraud risk roles across Scotiabank, BMO, RBC, and TD Canada Trust, "
+                f"In my roles across {employers_phrase}, "
                 "I addressed high-stakes operational challenges by immediately containing risk exposure, reviewing root causes with team members "
-                "in a constructive and psychologically safe 1-on-1 setting, and updating standard operating checklists so the entire team prevented recurrence."
+                "in a constructive setting, and updating standard operating checklists so the entire team prevented recurrence."
             )
             fallback_narrative = enforce_length_constraints(fallback_narrative, min_length=min_length, max_length=max_length)
             return fallback_narrative, "heuristic_narrative_fallback"
@@ -971,17 +1156,18 @@ class KnowledgeBook:
         resolved: dict[str, Any] = {}
 
         # Standard ATS system fields mapping (Ashby, Greenhouse, etc.)
+        raw_loc = str(answers.get("location") or "").strip()
+        raw_city = str(answers.get("city") or "").strip()
+        resolved_loc = raw_loc or raw_city or None
+        if raw_loc and raw_loc.lower().rstrip(".") in ("ottawa", "ottawa, on", "ottawa, on, canada"):
+            resolved_loc = "Ottawa, Ontario, Canada"
         system_map = {
             "_systemfield_name": answers.get("name") or answers.get("full_name"),
             "_systemfield_first_name": answers.get("first_name"),
             "_systemfield_last_name": answers.get("last_name"),
             "_systemfield_email": answers.get("email"),
             "_systemfield_phone": answers.get("phone"),
-            "_systemfield_location": (
-                "Ottawa, Ontario, Canada"
-                if "ottawa" in str(answers.get("location", "")).lower()
-                else (answers.get("location") or answers.get("city") or "Ottawa, Ontario, Canada")
-            ),
+            "_systemfield_location": resolved_loc,
             "_systemfield_linkedin": answers.get("linkedin_url"),
             "_systemfield_github": answers.get("github_url"),
             "_systemfield_website": answers.get("portfolio_url"),
@@ -1041,7 +1227,11 @@ class KnowledgeBook:
                     label_lower,
                 ):
                     if "province" in label_lower or "country" in label_lower:
-                        val = "Ontario, Canada"
+                        loc_str = str(answers.get("location") or "").strip()
+                        if "," in loc_str:
+                            val = loc_str.split(",", 1)[1].strip()
+                        elif loc_str:
+                            val = loc_str
                     else:
                         val = answers.get("city") or answers.get("location")
 
