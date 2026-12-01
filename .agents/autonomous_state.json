@@ -1,20 +1,20 @@
 {
-  "active_task": "Fix post-182dcbd CI, safety-sweep, OpenAPI snapshot, and loopback dry-run regressions in v2",
+  "active_task": "Harden cross-process portal credential origin/expiry enforcement, fix launchd daemon path & local .env test isolation, and add unit tests for portal/credential/targeting modules",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/post-182dcbd-ci-and-safety-sweep",
-  "commit": "5a860804719b12a2561f1ae8e941bb5ca91f09db",
-  "description": "Register new /api/credentials mutating routes in MUTATING_ROUTES and verify them in test_no_route_can_unlock_live_submission_or_record_a_submission, regenerate v2/openapi.json and mobile/src/api/schema.d.ts, fix loopback upload origin validation in browser_filler.py causing test_dryrun_greenhouse_unit failure, and prevent /api/diagnostics/export from dirtying evidence/hunterx-certification-dossier.json.",
-  "started_at": "2026-12-01T01:48:30-05:00",
-  "last_updated": "2026-12-01T01:52:45-05:00",
+  "branch": "fix/portal-credential-origin-and-daemon-continuity",
+  "commit": "7ad54cf20b579ac386b130234032172d0b0d2ebd",
+  "description": "Persist and load credential references across processes so CredentialStore.retrieve_password enforces sign_in_origin and expires_at after restarts/CLI runs; validate sign_in_origin and expires_at in credentials_api.py and fix BLE001 lint issues; fail closed in browser_filler.py on portal auth origin/expiry errors; fix stale deploy/launchd/hunterxjob.plist path and scripts/daemon.sh templating; isolate test_greenhouse_form.py from local v2/.env; and add unit tests for portal_mappings, targeting salary floor, credentials API/store cross-process enforcement, and portal auth.",
+  "started_at": "2026-12-01T02:06:30-05:00",
+  "last_updated": "2026-12-01T02:13:45-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T01:48:30-05:00",
-      "note": "Verified open issues #30/#31/#32 are already implemented on main. Ran pytest v2/tests and identified 4 failures after commit 182dcbd: test_mutating_route_inventory_is_reviewed (missing POST /api/credentials and DELETE /api/credentials/{portal}/{account}), test_openapi_snapshot_is_current (stale v2/openapi.json), test_dryrun_greenhouse_unit (loopback origin blocked by tenant allowlist in browser_filler.py), and test_evidence_ledger_extracts_live_submissions (hardcoded old company names + diagnostics export dirtying dossier)."
+      "timestamp": "2026-12-01T02:06:30-05:00",
+      "note": "Baseline audit complete: pytest v2/tests had 2 local failures in test_greenhouse_form.py due to v2/.env GREENHOUSE_BROWSER_VERIFY=true; identified cross-process CredentialStore._refs gap (retrieve_password skips origin/expiry checks when _refs is empty in new process), stale path in deploy/launchd/hunterxjob.plist, 3 BLE001 ruff issues in credentials_api.py, and missing unit tests for 182dcbd modules (portal_mappings, targeting MIN_SALARY_CAD, credentials_api/store cross-process, browser_filler portal auth). Created branch fix/portal-credential-origin-and-daemon-continuity."
     },
     {
-      "timestamp": "2026-12-01T01:52:45-05:00",
-      "note": "Completed all fixes on branch fix/post-182dcbd-ci-and-safety-sweep (commit 5a86080): registered POST /api/credentials and DELETE /api/credentials/{portal}/{account} in MUTATING_ROUTES with multi-param safety sweep and isolated credential store/index in test_remote_api.py; added secret redaction & ValueError->400 handling in credentials_api.py; fixed loopback upload origin validation in browser_filler.py; regenerated v2/openapi.json and mobile/src/api/schema.d.ts; prevented export_system_diagnostics in main.py from overwriting evidence/hunterx-certification-dossier.json; aligned test_evidence_ledger_extracts_live_submissions with >=5 submissions and >=3 distinct employers. Verified pytest v2/tests (805 passed, 1 skipped, 8 deselected), mobile typecheck + Jest (93 passed across 10 suites) + api:check, compileall, ruff on edited test files, and bandit -lll."
+      "timestamp": "2026-12-01T02:13:45-05:00",
+      "note": "Completed all fixes on branch fix/portal-credential-origin-and-daemon-continuity (commit 7ad54cf): CredentialStore._load_reference now hydrates references from credentials_index.json across processes so sign_in_origin, tenant_portal, and expires_at remain fail-closed after restart/CLI launch; credentials_api.py validates identifiers/sign_in_origin/expires_at, records tenant_portal, and resolves 3 BLE001 ruff errors; portal_mappings.match_portal_for_url uses urlsplit hostname/path matching instead of substring checks; browser_filler.py fails closed (portal_auth_blocked) on origin/expiry errors and persists storage_state only after clicking sign-in; deploy/launchd/hunterxjob.plist and scripts/daemon.sh use active repo paths (plutil -lint OK, bash -n OK); test_greenhouse_form.py isolates Settings(_env_file=None); added test_portal_credentials_and_targeting.py (7 tests including Playwright loopback portal auth). Verified pytest v2/tests (812 passed, 1 skipped, 8 deselected), pytest tests/test_remote_api.py (33 passed), mobile typecheck + api:check + Jest (93 passed), compileall, ruff, and bandit."
     }
   ]
 }
