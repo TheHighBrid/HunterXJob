@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden manual review policy revalidation, Truth Guard credential matching & annotations, and autonomous material verification",
+  "active_task": "Harden submission confirmation evidence, live submit guards, and evidence reconciliation",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/revalidation-truth-guard-and-material-verification",
-  "commit": "3ac80b1b70fa6041be5292a8fb070b2e5a6f83fa",
-  "description": "Enforce kill-switch, submission-stage, blacklist, materials_ready, and Truth Guard gates in v2/app/manual_review_policy_revalidation.py while persisting resolved answers and fixing ReviewTask detail/matching bugs; wire check_resume/check_cover_letter and path-traversal guards into v2/app/autonomous_material_verification.py; fix F821 undefined annotations and P.Eng/bar credential matching in v2/app/truth_guard.py and v2/app/browser_filler.py.",
-  "started_at": "2026-12-01T15:07:00-05:00",
-  "last_updated": "2026-12-01T15:12:00-05:00",
+  "branch": "fix/submission-evidence-and-confirmation-hardening",
+  "commit": "4f86792c4e0838cec734ed30128494551fb5800e",
+  "description": "Replace raw substring confirmation-URL matching with path-segment/query verification in v2/app/evidence.py and v2/app/evidence_reconciliation.py; guard pre-existing page markers/reference IDs, Workday next buttons, third-party Apply-with buttons, timeout_ms, and darwin osascript in v2/app/submission_engine.py; propagate final_url and prevent non-submission/failed ledger rows from marking sufficient=True in v2/app/browser_filler.py, v2/app/autonomous_loop.py, and v2/app/evidence_reconciliation.py; align resolve_task submission_uncertain cleanup in v2/app/review_actions.py.",
+  "started_at": "2026-12-01T17:07:35-05:00",
+  "last_updated": "2026-12-01T17:15:45-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T15:07:00-05:00",
-      "note": "Verified clean baseline on fix/knowledge-book-and-autofill-hardening (v2 pytest -m 'not gate1': 853 passed, 1 skipped, 8 deselected; mobile Jest: 10 suites, 99 passed, typecheck clean). Created branch fix/revalidation-truth-guard-and-material-verification and set status to in_progress."
+      "timestamp": "2026-12-01T17:07:35-05:00",
+      "note": "Verified clean baseline on fix/revalidation-truth-guard-and-material-verification (v2 pytest -q -m 'not gate1': 857 passed, 1 skipped, 8 deselected). Created branch fix/submission-evidence-and-confirmation-hardening and identified false-positive confirmation URL/text/button gaps across evidence.py, submission_engine.py, evidence_reconciliation.py, browser_filler.py, autonomous_loop.py, and review_actions.py."
     },
     {
-      "timestamp": "2026-12-01T15:12:00-05:00",
-      "note": "Committed 3ac80b1 on fix/revalidation-truth-guard-and-material-verification: hardened manual_review_policy_revalidation.py (kill-switch, submission-stage, blacklist, materials_ready, and Truth Guard gates; persisted resolved answers into app.answers_json; fixed non-existent task.resolution_note and substring key matching; isolated per-task batch errors); wired check_resume/check_cover_letter and job_id path-traversal guards into autonomous_material_verification.py; fixed F821 undefined annotations in truth_guard.py and browser_filler.py and P.Eng/bar credential matching in truth_guard.py. Verified ruff, bandit -ll (0 findings), compileall, and full v2 pytest -q -m 'not gate1' (857 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-01T17:15:45-05:00",
+      "note": "Committed 4f86792 on fix/submission-evidence-and-confirmation-hardening: replaced raw substring URL confirmation with is_confirmation_url() path-segment/query checks and added allow_sufficient=False guard in evidence.py; added pre-submit page marker/candidate_id delta checks, Workday bottom-navigation-next-button and third-party Apply-with button guards, timeout_ms polling bound, and darwin-guarded /usr/bin/osascript in submission_engine.py; classified non-submission ledger rows as DRY_RUN_LEDGER / CONFIRMED_NON_SUBMISSION in evidence_reconciliation.py; propagated final_url in browser_filler.py and guarded unconfirmed submissions in autonomous_loop.py; aligned resolve_task submission_uncertain cleanup in review_actions.py. Verified ruff, bandit -ll (0 findings on modified files), compileall, openapi --check, and full v2 pytest -q -m 'not gate1' (863 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
