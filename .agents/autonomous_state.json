@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden extension Truth Guard, remove hardcoded PII, wire daemon /api/autofill/evaluate + /log-application, and add ATS/portal detector parity",
+  "active_task": "Implement multi-step ATS wizard traversal, Workday data-automation-id selector parity, and Next-vs-Submit guard",
   "status": "done",
   "issue_id": 9,
-  "branch": "feat/extension-truth-guard-and-daemon-wiring",
-  "commit": "d22ac5aa5d73eda04351ff1f83b0772442905c9a",
-  "description": "Remove hardcoded personal PII and unverified credential/clearance fallbacks from extension/content/autofill_engine.js, popup.html, and options.html; enforce fail-closed local Truth Guard; wire daemon /api/autofill/evaluate and /api/autofill/log-application in floating_hud.js/content.js/popup.js; handle missing gitignored default_profile.json gracefully; expand extension/content/detectors.js across all newly wired ATS and Canadian portal hosts; add JS syntax, PII-free, and end-to-end extension/daemon tests.",
-  "started_at": "2026-12-01T03:37:15-05:00",
-  "last_updated": "2026-12-01T03:42:20-05:00",
+  "branch": "feat/multistep-ats-wizard-and-submit-guard",
+  "commit": "6f4baa579fb9fb5fc4bbfb449600776c058da602",
+  "description": "Separate wizard step-advancement buttons (Save and Continue / Next / Suivant) from final submission selectors in v2/app/submission_engine.py; add bounded multi-step wizard traversal, Workday data-automation-id selector aliases, and per-step field/file filling in v2/app/browser_filler.py; add comprehensive multi-step Workday/wizard Playwright tests.",
+  "started_at": "2026-12-01T07:07:20-05:00",
+  "last_updated": "2026-12-01T07:43:49-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T03:37:15-05:00",
-      "note": "Verified baseline v2 pytest suite (825 passed, 1 skipped, 8 deselected) on feat/ats-discovery-liveness-and-autofill-hardening. Checked open GitHub issues (#30, #31, #32 already fixed in greenhouse_browser.py/gate1_checks.py). Identified extension safety and wiring gaps: autofill_engine.js and popup.html/options.html contain hardcoded personal PII and unverified credential/clearance/US-auth claims; content.js/options.js fail when gitignored default_profile.json is absent; HUD never calls hardened /api/autofill/evaluate or /api/autofill/log-application; detectors.js lacks Workable/Breezy/Recruitee/BambooHR/Teamtailor/Rippling/Pinpoint/JazzHR/iCIMS/Oracle and mapped Canadian bank portals. Created branch feat/extension-truth-guard-and-daemon-wiring."
+      "timestamp": "2026-12-01T07:07:20-05:00",
+      "note": "Verified baseline v2 pytest suite (830 passed, 1 skipped, 8 deselected) and mobile Jest suite (10 suites, 99 passed) + tsc. Identified high-priority Issue #9 / Workday gap: submission_engine.py unconditionally lists Workday's bottom-navigation-next-button in SUBMIT_BUTTON_SELECTORS (causing Step 1 'Save and Continue' clicks to fail with submission_uncertain), browser_filler.py only fills Step 1 of multi-step ATS wizards and lacks data-automation-id aliases for Workday fields (authorized_to_work, require_sponsorship, terms_agreement, file-upload-input-ref). Created branch feat/multistep-ats-wizard-and-submit-guard."
     },
     {
-      "timestamp": "2026-12-01T03:42:20-05:00",
-      "note": "Completed and committed d22ac5a on feat/extension-truth-guard-and-daemon-wiring: removed all hardcoded PII and unverified claims from autofill_engine.js, popup.html, and options.html; added fail-closed local Truth Guard (CPA/CFA/P.Eng/Bar/security clearance/US work auth), verified-facts resolution, extractFieldDescriptors(), and applyEvaluatedAnswers() in autofill_engine.js; expanded detectors.js across Workable/Breezy/Recruitee/BambooHR/Teamtailor/Rippling/Pinpoint/JazzHR/iCIMS/Oracle and mapped Canadian bank/government portals; wired POST /api/autofill/evaluate, POST /api/autofill/log-application, and missing default_profile.json fallback in content.js, floating_hud.js, popup.js, and options.js; added linkedin_url/github_url/website_url contact matching in autofill_api.py; added 5 test suites in v2/tests/test_extension_safety_and_parity.py. Verified: node -c on all 7 extension JS files, compileall, ruff check (0 errors), bandit -lll (0 issues), pytest -q -m 'not gate1' (830 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-01T07:43:49-05:00",
+      "note": "Completed and committed 6f4baa5 on feat/multistep-ats-wizard-and-submit-guard: added is_wizard_next_text(), locate_final_submit_button(), and locate_wizard_next_button() in v2/app/submission_engine.py so wizard Next/Save-and-Continue buttons are never confused with final Submit; added bounded multi-step wizard traversal (allow_multistep_advance, max_wizard_steps, wizard_steps_completed, _wizard_dom_signature, per-step upload origin verification) and _WORKDAY_AUTOMATION_ALIASES + Workday file-upload data-automation-id matching in v2/app/browser_filler.py; added 8 Playwright & unit tests in v2/tests/test_multistep_wizard.py. Verified: compileall, ruff check on new test file (0 errors), bandit -lll across v2 (0 issues), tests/test_remote_api.py + tests/test_dryrun_new_units.py (45 passed), and full v2 pytest -q -m 'not gate1' (838 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
