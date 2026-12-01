@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden cross-process portal credential origin/expiry enforcement, fix launchd daemon path & local .env test isolation, and add unit tests for portal/credential/targeting modules",
+  "active_task": "Wire mapped portal ATS/ref detection, portal origin allowlists, auth-handoff classification, configurable min_salary_cad, and Portal Accounts UI across v2, dashboard, and mobile",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/portal-credential-origin-and-daemon-continuity",
-  "commit": "7ad54cf20b579ac386b130234032172d0b0d2ebd",
-  "description": "Persist and load credential references across processes so CredentialStore.retrieve_password enforces sign_in_origin and expires_at after restarts/CLI runs; validate sign_in_origin and expires_at in credentials_api.py and fix BLE001 lint issues; fail closed in browser_filler.py on portal auth origin/expiry errors; fix stale deploy/launchd/hunterxjob.plist path and scripts/daemon.sh templating; isolate test_greenhouse_form.py from local v2/.env; and add unit tests for portal_mappings, targeting salary floor, credentials API/store cross-process enforcement, and portal auth.",
-  "started_at": "2026-12-01T02:06:30-05:00",
-  "last_updated": "2026-12-01T02:13:45-05:00",
+  "branch": "feat/portal-wiring-salary-floor-and-ui",
+  "commit": "9cafb275e2623a480581c1d854b51e4763e3efae",
+  "description": "End-to-end integration of Canadian bank/fintech/government portal mappings, portal credential security & UI, auth-handoff classification, and configurable min_salary_cad across v2 backend, web dashboard, and mobile client.",
+  "started_at": "2026-12-01T02:37:00-05:00",
+  "last_updated": "2026-12-01T02:44:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T02:06:30-05:00",
-      "note": "Baseline audit complete: pytest v2/tests had 2 local failures in test_greenhouse_form.py due to v2/.env GREENHOUSE_BROWSER_VERIFY=true; identified cross-process CredentialStore._refs gap (retrieve_password skips origin/expiry checks when _refs is empty in new process), stale path in deploy/launchd/hunterxjob.plist, 3 BLE001 ruff issues in credentials_api.py, and missing unit tests for 182dcbd modules (portal_mappings, targeting MIN_SALARY_CAD, credentials_api/store cross-process, browser_filler portal auth). Created branch fix/portal-credential-origin-and-daemon-continuity."
+      "timestamp": "2026-12-01T02:37:00-05:00",
+      "note": "Audited repo state (812 unit + 8 Gate 1 tests + 93 mobile tests passing; issues #30-#32 already fixed in codebase). Identified disconnected wiring: (1) mapped bank/gov vanity domains in portal_mappings.py are not resolved by detect_platform/workday_ref_for_job/ref_for_job; (2) credentials_api.py lacks mapped portal origin enforcement for banks without TENANT_CAPABILITIES origins; (3) AutonomousRunner misclassifies portal_auth_blocked as form_fetch_failed instead of login_required/mfa_required; (4) min_salary_cad is not wired through Settings/RuntimeSettings/pipeline/mobile; (5) Web dashboard & mobile app lack Portal Accounts & Credentials UI despite /api/credentials endpoints. Created branch feat/portal-wiring-salary-floor-and-ui."
     },
     {
-      "timestamp": "2026-12-01T02:13:45-05:00",
-      "note": "Completed all fixes on branch fix/portal-credential-origin-and-daemon-continuity (commit 7ad54cf): CredentialStore._load_reference now hydrates references from credentials_index.json across processes so sign_in_origin, tenant_portal, and expires_at remain fail-closed after restart/CLI launch; credentials_api.py validates identifiers/sign_in_origin/expires_at, records tenant_portal, and resolves 3 BLE001 ruff errors; portal_mappings.match_portal_for_url uses urlsplit hostname/path matching instead of substring checks; browser_filler.py fails closed (portal_auth_blocked) on origin/expiry errors and persists storage_state only after clicking sign-in; deploy/launchd/hunterxjob.plist and scripts/daemon.sh use active repo paths (plutil -lint OK, bash -n OK); test_greenhouse_form.py isolates Settings(_env_file=None); added test_portal_credentials_and_targeting.py (7 tests including Playwright loopback portal auth). Verified pytest v2/tests (812 passed, 1 skipped, 8 deselected), pytest tests/test_remote_api.py (33 passed), mobile typecheck + api:check + Jest (93 passed), compileall, ruff, and bandit."
+      "timestamp": "2026-12-01T02:44:00-05:00",
+      "note": "Completed all changes and committed 9cafb27 on feat/portal-wiring-salary-floor-and-ui: wired match_portal_for_url into adapter_runtime.detect_platform, workday_form.workday_ref_for_job, and greenhouse_form.ref_for_job; added allowed_origins_for_portal validation + typed Out schemas (PortalInfoOut, CredentialRecordOut, CredentialDeleteOut) in credentials_api.py and api_schemas.py; added login-wall detection in browser_filler.py and login_required/mfa_required/captcha_detected classification in AutonomousRunner; wired Settings.min_salary_cad through runtime_settings.py, pipeline.deterministic_gate, dashboard_template.py, and mobile settings; added Portal Accounts & Keychain UI in dashboard_template.py (node -c OK) and mobile/app/(tabs)/settings.tsx + client.ts; regenerated v2/openapi.json and mobile/src/api/schema.d.ts. Verified: pytest v2/tests (817 passed, 1 skipped, 8 deselected), pytest tests/test_remote_api.py (33 passed), pytest -m gate1 (8 passed), bandit -lll (0 issues), mobile typecheck + api:check + Jest (99 passed)."
     }
   ]
 }
