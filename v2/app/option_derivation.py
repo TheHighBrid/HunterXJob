@@ -305,6 +305,8 @@ def _consent_and_disclaimer(control: FormControl, value: Any) -> Any | None:
         return None
     val_str = str(value or "").strip().lower()
     is_affirmative = val_str in _YES or any(t in val_str for t in ("agree", "consent", "acknowledge", "accept"))
+    if not is_affirmative:
+        return None
 
     # If the form only provides a single affirmative option, e.g. ['Yes'] or ['I agree']
     if len(control.options) == 1:
@@ -312,15 +314,14 @@ def _consent_and_disclaimer(control: FormControl, value: Any) -> Any | None:
         if single_opt in _YES or _AGREE_PATTERNS.search(single_opt):
             return _wrap(control, control.options[0])
 
-    if is_affirmative:
-        # Look for explicit Yes
-        opt_yes = _single_prefixed(control, "yes")
-        if opt_yes is not None:
-            return _wrap(control, opt_yes)
-        # Look for agree/consent/acknowledge options
-        agree_opts = [o for o in control.options if _AGREE_PATTERNS.search(o)]
-        if len(agree_opts) == 1:
-            return _wrap(control, agree_opts[0])
+    # Look for explicit Yes
+    opt_yes = _single_prefixed(control, "yes")
+    if opt_yes is not None:
+        return _wrap(control, opt_yes)
+    # Look for agree/consent/acknowledge options
+    agree_opts = [o for o in control.options if _AGREE_PATTERNS.search(o)]
+    if len(agree_opts) == 1:
+        return _wrap(control, agree_opts[0])
 
     return None
 
@@ -531,11 +532,24 @@ def derive_option(control: Any, value: Any, key: Any = "") -> Any | None:
             return loc_res
 
     # 5. Consent & Legal disclaimer
+    is_consent_key = bool(
+        lookup_keys
+        & {
+            "terms_consent",
+            "terms_agreement",
+            "disclaimer_and_consent",
+            "agreement_consent",
+            "general_consent",
+            "background_check_consent",
+            "credit_check_consent",
+            "drug_screening_consent",
+            "privacy_consent",
+        }
+    )
     if (
-        getattr(control, "legal", False)
-        or any("consent" in k or "terms" in k or "disclaimer" in k or "agreement" in k for k in lookup_keys)
-        or _AGREE_PATTERNS.search(label_lower)
-        or "disclaimer" in label_lower
+        (getattr(control, "legal", False) and not getattr(control, "sensitive", False))
+        or is_consent_key
+        or (not getattr(control, "sensitive", False) and (_AGREE_PATTERNS.search(label_lower) or "disclaimer" in label_lower))
     ):
         consent_res = _consent_and_disclaimer(control, value)
         if consent_res is not None:

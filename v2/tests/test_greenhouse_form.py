@@ -635,3 +635,22 @@ def test_form_preview_endpoint_is_read_only_and_redacts_sensitive_values(monkeyp
     assert check.get(Job, job_id).stage == PipelineStage.ready_to_apply.value
     assert not check.execute(select(ReviewTask)).scalars().all()
     assert not check.execute(select(SubmissionEvidence)).scalars().all()
+
+
+def test_greenhouse_export_control_and_post_employment_never_use_terms_consent():
+    vault = _vault(**IDENTITY, terms_consent="Yes", agreement_consent="Yes")
+
+    asana = _form("asana_8165477.json", ASANA)
+    asana_plan = {item.control.key: item for item in plan_fill(asana.controls, vault).items}
+    assert asana_plan["question_68886300"].status == "review"  # export control / citizenship
+    assert asana_plan["question_68886303"].status == "fill" and asana_plan["question_68886303"].value == "Yes"
+
+    gitlab = _form("gitlab_8556658002.json", GITLAB)
+    gitlab_plan = {item.control.key: item for item in plan_fill(gitlab.controls, vault).items}
+    assert gitlab_plan["question_36622857002"].status == "review"  # employment agreements / post-employment restrictions
+
+    # option_ids maps label -> str(id), matching option_values
+    d2l = _form("d2l_7696196.json", D2L)
+    auth_ctrl = _by_key(d2l)["question_64283527"]
+    assert auth_ctrl.option_ids == auth_ctrl.option_values
+    assert set(auth_ctrl.option_ids.keys()) == set(auth_ctrl.options)

@@ -1,6 +1,6 @@
 {
   "totals": {
-    "review": 27,
+    "review": 29,
     "skip": 35
   },
   "by_category": [
@@ -34,17 +34,17 @@
     },
     {
       "name": "sensitive_self_id",
-      "total": 4,
-      "review": 0,
+      "total": 5,
+      "review": 1,
       "skip": 4,
-      "required": 0
+      "required": 1
     },
     {
       "name": "legal_consent",
-      "total": 2,
-      "review": 2,
+      "total": 3,
+      "review": 3,
       "skip": 0,
-      "required": 2
+      "required": 3
     },
     {
       "name": "option_mismatch",
@@ -92,10 +92,10 @@
     },
     {
       "name": "select",
-      "total": 12,
-      "review": 9,
+      "total": 14,
+      "review": 11,
       "skip": 3,
-      "required": 9
+      "required": 11
     },
     {
       "name": "file",
@@ -191,6 +191,14 @@
       "type": "text",
       "required": false,
       "label": "[Optional, if \"other\" is selected above] My pronouns are"
+    },
+    {
+      "form": "greenhouse/asana_8165477.json",
+      "status": "review",
+      "category": "sensitive_self_id",
+      "type": "select",
+      "required": true,
+      "label": "Asana is seeking the below information for the exclusive and limited purpose of "
     },
     {
       "form": "greenhouse/asana_8165477.json",
@@ -351,6 +359,14 @@
       "type": "select",
       "required": true,
       "label": "Do you have practical fluency across the LLM ecosystem? hands-on experience with"
+    },
+    {
+      "form": "greenhouse/gitlab_8556658002.json",
+      "status": "review",
+      "category": "legal_consent",
+      "type": "select",
+      "required": true,
+      "label": "Are you subject to any employment agreements and/or post-employment restrictions"
     },
     {
       "form": "greenhouse/gitlab_8556658002.json",

@@ -17,7 +17,14 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.form_engine import AUTH_PATTERNS, LEGAL_PATTERNS, ControlType, FormControl
+from app.form_engine import (
+    AUTH_PATTERNS,
+    LEGAL_PATTERNS,
+    ControlType,
+    FormControl,
+    classify_legal_screening_key,
+    is_sensitive_legal_topic,
+)
 from app.greenhouse_form import (
     FormFetchError,
     RealForm,
@@ -175,6 +182,7 @@ class _WorkdayHTMLParser(HTMLParser):
             key = _map_workday_key(data_auto, name, label, ctrl_type)
             is_legal = any(p in label.lower() for p in LEGAL_PATTERNS) or "agreement" in data_auto
             is_auth = any(p in label.lower() for p in AUTH_PATTERNS) or "workauth" in data_auto.lower()
+            is_sensitive = is_auth or is_sensitive_legal_topic(label)
 
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
@@ -185,6 +193,7 @@ class _WorkdayHTMLParser(HTMLParser):
                         required=required,
                         name=name,
                         input_type=input_type,
+                        sensitive=is_sensitive,
                         legal=is_legal,
                         section="authorization" if is_auth else ("legal" if is_legal else "application"),
                         confidence=0.9 if key in ("first_name", "last_name", "email", "phone", "resume") else 0.7,
@@ -201,6 +210,9 @@ class _WorkdayHTMLParser(HTMLParser):
             label = self._select_attrs.get("aria-label") or self._current_label or name
             required = "required" in self._select_attrs or self._select_attrs.get("aria-required") == "true"
             key = _map_workday_key(data_auto, name, label, ControlType.SELECT)
+            is_legal = any(p in label.lower() for p in LEGAL_PATTERNS) or "agreement" in data_auto
+            is_auth = any(p in label.lower() for p in AUTH_PATTERNS) or "workauth" in data_auto.lower()
+            is_sensitive = is_auth or is_sensitive_legal_topic(label)
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
                     FormControl(
@@ -210,6 +222,9 @@ class _WorkdayHTMLParser(HTMLParser):
                         required=required,
                         name=name,
                         options=list(self._options),
+                        sensitive=is_sensitive,
+                        legal=is_legal,
+                        section="authorization" if is_auth else ("legal" if is_legal else "application"),
                     )
                 )
 
@@ -249,7 +264,13 @@ def _map_workday_key(data_auto: str, name: str, label: str, ctype: ControlType) 
         return "authorized_to_work"
     if "sponsorship" in hay or "workauth_sponsorship" in hay or "require sponsorship" in hay:
         return "require_sponsorship"
-    if "agreement" in hay or "terms" in hay or "privacy" in hay or any(p in hay for p in LEGAL_PATTERNS):
+    screening_key = classify_legal_screening_key(hay)
+    if screening_key is not None:
+        return screening_key
+    if (
+        not is_sensitive_legal_topic(hay)
+        and ("agreement" in hay or "terms" in hay or "privacy" in hay or any(p in hay for p in LEGAL_PATTERNS))
+    ):
         return "terms_agreement"
     slug = re.sub(r"[^a-z0-9]+", "_", hay).strip("_")
     return slug[:50] or "custom_field"
@@ -265,8 +286,8 @@ def default_workday_controls() -> list[FormControl]:
         FormControl(key="city", label="City", control_type=ControlType.TEXT, required=False, name="addressSection_city"),
         FormControl(key="resume", label="Resume / CV", control_type=ControlType.FILE, required=True, name="resumeUpload"),
         FormControl(key="cover_letter", label="Cover Letter", control_type=ControlType.FILE, required=False, name="coverLetterUpload"),
-        FormControl(key="authorized_to_work", label="Are you legally authorized to work in Canada?", control_type=ControlType.SELECT, required=True, options=["Yes", "No"], name="workAuth_authorized"),
-        FormControl(key="require_sponsorship", label="Will you now or in the future require visa sponsorship?", control_type=ControlType.SELECT, required=True, options=["Yes", "No"], name="workAuth_sponsorship"),
+        FormControl(key="authorized_to_work", label="Are you legally authorized to work in Canada?", control_type=ControlType.SELECT, required=True, options=["Yes", "No"], name="workAuth_authorized", sensitive=True, section="authorization"),
+        FormControl(key="require_sponsorship", label="Will you now or in the future require visa sponsorship?", control_type=ControlType.SELECT, required=True, options=["Yes", "No"], name="workAuth_sponsorship", sensitive=True, section="authorization"),
         FormControl(key="terms_agreement", label="I acknowledge and agree to the terms", control_type=ControlType.CHECKBOX, required=True, name="agreementCheckbox", legal=True, section="legal"),
     ]
 
@@ -302,6 +323,7 @@ def parse_workday_cxs_payload(payload: dict[str, Any], ref: WorkdayJobRef) -> Re
             existing_keys.add(key)
             is_legal = any(p in q_label.lower() for p in LEGAL_PATTERNS)
             is_auth = any(p in q_label.lower() for p in AUTH_PATTERNS)
+            is_sensitive = is_auth or is_sensitive_legal_topic(q_label)
             controls.append(
                 FormControl(
                     key=key,
@@ -310,7 +332,8 @@ def parse_workday_cxs_payload(payload: dict[str, Any], ref: WorkdayJobRef) -> Re
                     required=q_required,
                     name=str(q.get("id") or key),
                     options=options,
-                    legal=is_legal or is_auth,
+                    sensitive=is_sensitive,
+                    legal=is_legal,
                     section="authorization" if is_auth else ("legal" if is_legal else "questions"),
                 )
             )

@@ -45,6 +45,57 @@ AUTH_PATTERNS = (
     "citizen", "permanent resident", "work permit", "eligible to work",
     "right to work", "security clearance",
 )
+_SENSITIVE_LEGAL_RE = re.compile(
+    r"\b(?:"
+    r"criminal|convict(?:ed|ion|ions)?|felon(?:y|ies)?|misdemeanors?|offen[cs]es?|"
+    r"police\s+checks?|record\s+checks?|background\s+checks?|credit\s+checks?|"
+    r"drug\s+screen(?:ing)?|drug\s+test(?:ing|s)?|"
+    r"non[- ]?competes?|non[- ]?solicitations?|restrictive\s+covenants?|"
+    r"post[- ]?employment\s+restrictions?|employment\s+agreements?|conflicts?\s+of\s+interest|"
+    r"export\s+controls?|itar|terminat(?:ed|ion)|fired|rehire|"
+    r"security\s+clearances?|cotes?\s+de\s+s[eé]curit[eé]|citizenship|citoyen(?:net[eé])?"
+    r")\b",
+    re.IGNORECASE,
+)
+_LEGAL_SCREENING_KEY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"background\s+checks?|criminal.{0,40}check.{0,40}consent|consent.{0,40}(?:background|criminal)", re.IGNORECASE), "background_check_consent"),
+    (re.compile(r"\b(?:criminal|convict(?:ed|ion|ions)?|felon(?:y|ies)?|misdemeanors?|offen[cs]es?|police\s+checks?|record\s+checks?)\b", re.IGNORECASE), "criminal_record"),
+    (re.compile(r"\bcredit\s+checks?\b", re.IGNORECASE), "credit_check_consent"),
+    (re.compile(r"\bdrug\s+(?:screen(?:ing)?|test(?:ing|s)?)\b", re.IGNORECASE), "drug_screening_consent"),
+    (re.compile(r"\b(?:non[- ]?competes?|non[- ]?solicitations?|restrictive\s+covenants?|post[- ]?employment\s+restrictions?|conflicts?\s+of\s+interest)\b", re.IGNORECASE), "non_compete"),
+    (re.compile(r"\b(?:export\s+controls?|itar)\b", re.IGNORECASE), "export_control"),
+    (re.compile(r"\bemployment\s+agreements?\b", re.IGNORECASE), "employment_agreement"),
+)
+_SENSITIVE_KEY_EXACT = frozenset({
+    "background_check_consent",
+    "criminal_record",
+    "criminal_history",
+    "credit_check_consent",
+    "drug_screening_consent",
+    "driving_record_check_consent",
+    "termination_history",
+    "rehire_eligibility",
+    "non_compete",
+    "export_control",
+    "employment_agreement",
+    "security_clearance",
+    "work_authorization",
+    "sponsorship",
+    "citizenship",
+})
+_SENSITIVE_KEY_PREFIXES = (
+    "work_authorization",
+    "sponsorship",
+    "citizenship",
+    "background_check",
+    "criminal",
+    "credit_check",
+    "drug_screen",
+    "security_clearance",
+    "non_compete",
+    "export_control",
+    "employment_agreement",
+)
 # Sections whose answers are voluntary self-identification. They are never
 # inferred; they are filled only from explicit answers or an explicit
 # decline-to-self-identify policy stored in the answer vault.
@@ -199,6 +250,37 @@ def _looks_like(text: str, patterns: tuple[str, ...]) -> bool:
     return any(pattern in lowered for pattern in patterns)
 
 
+def is_sensitive_legal_topic(text: str) -> bool:
+    """Return True when text touches criminal, screening, non-compete, export-control, or auth topics."""
+    if not text:
+        return False
+    return bool(
+        _SENSITIVE_LEGAL_RE.search(text)
+        or _looks_like(text, AUTH_PATTERNS)
+        or _looks_like(text, SENSITIVE_PATTERNS)
+    )
+
+
+def classify_legal_screening_key(text: str) -> str | None:
+    """Map sensitive legal/screening text to its canonical key instead of collapsing to terms_consent."""
+    if not text:
+        return None
+    for pattern, key in _LEGAL_SCREENING_KEY_RULES:
+        if pattern.search(text):
+            return key
+    return None
+
+
+def _has_sensitive_key(control: FormControl) -> bool:
+    for raw in (control.key, *(control.vault_keys or ())):
+        norm = (raw or "").strip().lower()
+        if not norm:
+            continue
+        if norm in _SENSITIVE_KEY_EXACT or norm.startswith(_SENSITIVE_KEY_PREFIXES):
+            return True
+    return False
+
+
 def parse_controls(html: str) -> list[FormControl]:
     parser = _FormParser()
     parser.feed(html or "")
@@ -222,7 +304,7 @@ def parse_controls(html: str) -> list[FormControl]:
             input_type=raw.get("type", ""),
             evidence=[f"tag={raw.get('tag')}", f"name={raw.get('name', '')}", f"id={raw.get('id', '')}"],
             confidence=confidence,
-            sensitive=_looks_like(blob, SENSITIVE_PATTERNS) or _looks_like(blob, AUTH_PATTERNS),
+            sensitive=_looks_like(blob, SENSITIVE_PATTERNS) or _looks_like(blob, AUTH_PATTERNS) or is_sensitive_legal_topic(blob),
             legal=_looks_like(blob, LEGAL_PATTERNS),
         ))
     return controls
@@ -305,12 +387,23 @@ def _decline_option(control: FormControl) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _is_sensitive_control(control: FormControl) -> bool:
+    return bool(
+        control.sensitive
+        or is_sensitive_legal_topic(control.label or "")
+        or _has_sensitive_key(control)
+    )
+
+
 def _resolve_control(control: FormControl, vault: AnswerVault, request_sensitive: bool):
     keys = [*control.vault_keys, control.key]
 
-    # Exhaustive fallback keys derived from control properties and semantic patterns
+    # Exhaustive fallback keys derived from control properties and semantic patterns.
+    # Never fall back to terms_consent for sensitive screening/legal/auth questions.
     lbl = (control.label or "").lower()
-    if control.legal or any(w in lbl for w in ("disclaimer", "consent", "agree", "certify", "acknowledge")):
+    if not _is_sensitive_control(control) and (
+        control.legal or any(w in lbl for w in ("disclaimer", "consent", "agree", "certify", "acknowledge"))
+    ):
         keys.extend(["terms_consent", "agreement_consent", "general_consent"])
     if "salary" in lbl or "compensation" in lbl or "pay" in lbl:
         keys.extend(["salary_expectation", "desired_salary", "compensation_expectation"])
@@ -368,7 +461,8 @@ def plan_fill(controls: list[FormControl], vault: AnswerVault) -> FillPlan:
             blockers.append("unsupported_control")
             items.append(FillPlanItem(control, "review", reason="unsupported or low-confidence control"))
             continue
-        sensitive = control.sensitive or control.legal
+        is_sens_ctrl = _is_sensitive_control(control)
+        sensitive = is_sens_ctrl or control.legal
         resolved = _resolve_control(control, vault, sensitive)
         # An explicit stored answer for this exact question always wins; the
         # history rule only covers prior-employment questions left unanswered.
@@ -402,13 +496,13 @@ def plan_fill(controls: list[FormControl], vault: AnswerVault) -> FillPlan:
         if decline_opt is not None:
             items.append(FillPlanItem(control, "fill", value=decline_opt, reason="explicit decline-to-self-identify policy"))
             continue
-        if control.legal and control.options and len(control.options) == 1:
+        if control.legal and not is_sens_ctrl and control.options and len(control.options) == 1:
             derived_legal = derive_option(control, "Yes", "terms_consent")
             if derived_legal is not None:
                 items.append(FillPlanItem(control, "fill", value=derived_legal, reason="universal affirmative applicant consent"))
                 continue
         if control.required or control.legal or (control.section == "eeoc" and control.sensitive):
-            code = "sensitive_answer_missing" if control.sensitive else (
+            code = "sensitive_answer_missing" if is_sens_ctrl else (
                 "legal_answer_missing" if control.legal else "ambiguous_question"
             )
             blockers.append(code)

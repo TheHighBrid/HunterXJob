@@ -182,3 +182,20 @@ def test_canadian_gov_adapter_catalog():
         assert portal in ADAPTER_CATALOG
         assert portal in REGISTRY.names()
         assert portal in SUPPORTED_PLATFORMS
+
+
+def test_canadian_gov_clearance_and_citizenship_do_not_fallback_to_terms_consent():
+    from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
+    from app.form_engine import plan_fill
+
+    controls = make_canadian_gov_controls("gc_jobs")
+    by_key = {c.key: c for c in controls}
+    assert by_key["canadian_citizenship"].sensitive is True
+    assert by_key["security_clearance"].sensitive is True
+
+    vault = AnswerVault([AnswerRecord("terms_consent", "Yes", AnswerSource.USER)])
+    plan = plan_fill(controls, vault)
+    by_plan_key = {item.control.key: item for item in plan.items}
+    assert by_plan_key["canadian_citizenship"].status == "review"
+    assert by_plan_key["security_clearance"].status == "review"
+    assert "sensitive_answer_missing" in plan.blockers

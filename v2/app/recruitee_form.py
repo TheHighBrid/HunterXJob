@@ -22,9 +22,10 @@ import httpx
 from app.form_engine import (
     AUTH_PATTERNS,
     LEGAL_PATTERNS,
-    SENSITIVE_PATTERNS,
     ControlType,
     FormControl,
+    classify_legal_screening_key,
+    is_sensitive_legal_topic,
 )
 from app.greenhouse_form import FormFetchError, RealForm
 
@@ -174,9 +175,10 @@ def parse_recruitee_payload(payload: dict[str, Any], ref: RecruiteeJobRef) -> Re
             c_type = ControlType.CHECKBOX
 
         lower_body = q_body.lower()
-        is_sensitive = any(pat in lower_body for pat in SENSITIVE_PATTERNS)
+        is_sensitive = is_sensitive_legal_topic(q_body)
         is_legal = any(pat in lower_body for pat in LEGAL_PATTERNS) or any(pat in lower_body for pat in AUTH_PATTERNS)
-        clean_key = re.sub(r"[^a-z0-9_]+", "_", lower_body.strip()).strip("_")[:50]
+        screening_key = classify_legal_screening_key(q_body)
+        clean_key = screening_key or re.sub(r"[^a-z0-9_]+", "_", lower_body.strip()).strip("_")[:50]
         field_key = f"q_{clean_key}" if clean_key else f"q_{q_id}"
 
         controls.append(

@@ -4,10 +4,10 @@
       "name": "greenhouse/asana_8165477.json",
       "platform": "greenhouse",
       "controls": 25,
-      "fill": 14,
-      "review": 3,
+      "fill": 13,
+      "review": 4,
       "skip": 8,
-      "planned_pct": 56.0
+      "planned_pct": 52.0
     },
     {
       "name": "greenhouse/d2l_7696196.json",
@@ -22,10 +22,10 @@
       "name": "greenhouse/gitlab_8556658002.json",
       "platform": "greenhouse",
       "controls": 22,
-      "fill": 12,
-      "review": 5,
+      "fill": 11,
+      "review": 6,
       "skip": 5,
-      "planned_pct": 54.5
+      "planned_pct": 50.0
     },
     {
       "name": "ats/lever_apply.html",
@@ -58,9 +58,9 @@
   "totals": {
     "forms": 6,
     "controls": 132,
-    "fill": 70,
-    "review": 27,
+    "fill": 68,
+    "review": 29,
     "skip": 35,
-    "planned_pct": 53.0
+    "planned_pct": 51.5
   }
 }

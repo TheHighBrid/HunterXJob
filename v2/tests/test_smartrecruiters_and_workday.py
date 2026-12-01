@@ -226,3 +226,66 @@ async def test_browser_filling_workday_form(tmp_path):
     assert len(result.field_reports) >= 4
     assert len(result.files_attached) == 1
     assert result.files_attached[0].key == "resume"
+
+
+def test_smartrecruiters_and_workday_separate_screening_questions_from_terms_consent():
+    from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
+    from app.form_engine import plan_fill
+    from app.smartrecruiters_form import parse_smartrecruiters_api_payload
+    from app.workday_form import parse_workday_cxs_payload
+
+    vault = AnswerVault([
+        AnswerRecord("first_name", "Jordan", AnswerSource.USER),
+        AnswerRecord("last_name", "Lee", AnswerSource.USER),
+        AnswerRecord("email", "jordan@example.com", AnswerSource.USER),
+        AnswerRecord("resume", "resume.pdf", AnswerSource.USER),
+        AnswerRecord("terms_consent", "Yes", AnswerSource.USER),
+    ])
+
+    sr_ref = SmartRecruitersJobRef("Acme", "12345")
+    sr_form = parse_smartrecruiters_api_payload(
+        {
+            "name": "Risk Analyst",
+            "questions": [
+                {"id": "q1", "label": "Have you ever been convicted of a criminal offense?", "type": "select", "required": True, "options": ["Yes", "No"]},
+                {"id": "q2", "label": "Do you consent to a background check?", "type": "select", "required": True, "options": ["Yes", "No"]},
+                {"id": "q3", "label": "Are you bound by any non-compete agreement?", "type": "select", "required": True, "options": ["Yes", "No"]},
+                {"id": "q4", "label": "Are you legally authorized to work in Canada?", "type": "select", "required": True, "options": ["Yes", "No"]},
+            ],
+        },
+        sr_ref,
+    )
+    sr_controls = {c.key: c for c in sr_form.controls}
+    assert {"criminal_record", "background_check_consent", "non_compete", "work_authorization", "terms_consent"} <= set(sr_controls)
+    assert sr_controls["criminal_record"].sensitive is True
+    assert sr_controls["background_check_consent"].sensitive is True
+    assert sr_controls["non_compete"].sensitive is True
+    assert sr_controls["work_authorization"].sensitive is True
+
+    sr_plan = {item.control.key: item for item in plan_fill(sr_form.controls, vault).items}
+    assert sr_plan["terms_consent"].status == "fill"
+    for k in ("criminal_record", "background_check_consent", "non_compete", "work_authorization"):
+        assert sr_plan[k].status == "review"
+
+    wd_ref = WorkdayJobRef("acme", "acme", "R1")
+    wd_form = parse_workday_cxs_payload(
+        {
+            "title": "Fraud Analyst",
+            "questionnaire": [
+                {"id": "w1", "label": "Have you ever been convicted of a criminal offense?", "type": "select", "required": True, "options": ["Yes", "No"]},
+                {"id": "w2", "label": "Do you consent to a background check?", "type": "select", "required": True, "options": ["Yes", "No"]},
+                {"id": "w3", "label": "Are you bound by any non-compete restriction?", "type": "select", "required": True, "options": ["Yes", "No"]},
+                {"id": "w4", "label": "Are you authorized to work in the United States?", "type": "select", "required": True, "options": ["Yes", "No"]},
+            ],
+        },
+        wd_ref,
+    )
+    wd_controls = {c.key: c for c in wd_form.controls}
+    assert {"criminal_record", "background_check_consent", "non_compete", "terms_agreement"} <= set(wd_controls)
+    assert wd_controls["authorized_to_work"].sensitive is True and wd_controls["authorized_to_work"].legal is False
+    assert wd_controls["require_sponsorship"].sensitive is True and wd_controls["require_sponsorship"].legal is False
+
+    wd_plan = {item.control.key: item for item in plan_fill(wd_form.controls, vault).items}
+    assert wd_plan["terms_agreement"].status == "fill"
+    for k in ("criminal_record", "background_check_consent", "non_compete", "authorized_to_work", "require_sponsorship"):
+        assert wd_plan[k].status == "review"

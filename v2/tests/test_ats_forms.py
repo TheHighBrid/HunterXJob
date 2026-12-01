@@ -394,3 +394,32 @@ def test_browser_verification_failure_fails_closed_for_lever():
     with pytest.raises(FormFetchError) as excinfo:
         LiveFormProvider(Settings(_env_file=None, lever_browser_verify=True), client=client, inspector=broken).fetch(job)
     assert "browser verification is enabled but failed" in excinfo.value.detail
+
+
+def test_medium_ats_parsers_mark_auth_and_screening_questions_sensitive():
+    from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
+    from app.breezy_form import BreezyJobRef, parse_breezy_payload
+    from app.recruitee_form import RecruiteeJobRef, parse_recruitee_payload
+    from app.workable_form import WorkableJobRef, parse_workable_payload
+
+    vault = AnswerVault([
+        AnswerRecord("first_name", "Alex", AnswerSource.USER),
+        AnswerRecord("last_name", "Smith", AnswerSource.USER),
+        AnswerRecord("email", "alex@example.com", AnswerSource.USER),
+        AnswerRecord("resume", "resume.pdf", AnswerSource.USER),
+        AnswerRecord("terms_consent", "Yes", AnswerSource.USER),
+    ])
+    questions = [
+        {"id": "1", "name": "Are you legally authorized to work in Canada?", "question": "Are you legally authorized to work in Canada?", "title": "Are you legally authorized to work in Canada?", "body": "Are you legally authorized to work in Canada?", "type": "select", "required": True, "options": ["Yes"]},
+        {"id": "2", "name": "Have you ever been convicted of a criminal offense?", "question": "Have you ever been convicted of a criminal offense?", "title": "Have you ever been convicted of a criminal offense?", "body": "Have you ever been convicted of a criminal offense?", "type": "select", "required": True, "options": ["Yes", "No"]},
+    ]
+    for form in (
+        parse_breezy_payload({"name": "Analyst", "questionnaire": questions}, BreezyJobRef("acme", "pos1")),
+        parse_recruitee_payload({"title": "Analyst", "questions": questions}, RecruiteeJobRef("acme", "offer1")),
+        parse_workable_payload({"title": "Analyst", "questions": questions}, WorkableJobRef("acme", "sc1")),
+    ):
+        custom = [c for c in form.controls if c.key.startswith("q_")]
+        assert len(custom) == 2
+        assert all(c.sensitive is True for c in custom)
+        plan = {item.control.key: item for item in plan_fill(form.controls, vault).items}
+        assert all(plan[c.key].status == "review" for c in custom)

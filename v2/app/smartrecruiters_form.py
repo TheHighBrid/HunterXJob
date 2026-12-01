@@ -18,7 +18,13 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.form_engine import LEGAL_PATTERNS, ControlType, FormControl
+from app.form_engine import (
+    LEGAL_PATTERNS,
+    ControlType,
+    FormControl,
+    classify_legal_screening_key,
+    is_sensitive_legal_topic,
+)
 from app.greenhouse_form import (
     FormFetchError,
     RealForm,
@@ -132,6 +138,7 @@ class _SmartRecruitersHTMLParser(HTMLParser):
 
             key = _map_key(name, label, ctrl_type)
             is_legal = any(pat in label.lower() for pat in LEGAL_PATTERNS) or "consent" in key or "privacy" in key
+            is_sensitive = is_sensitive_legal_topic(label)
 
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
@@ -142,6 +149,7 @@ class _SmartRecruitersHTMLParser(HTMLParser):
                         required=required,
                         name=name,
                         input_type=input_type,
+                        sensitive=is_sensitive,
                         legal=is_legal,
                         section="legal" if is_legal else "application",
                         confidence=0.9 if key in ("first_name", "last_name", "email", "phone", "resume") else 0.7,
@@ -158,6 +166,7 @@ class _SmartRecruitersHTMLParser(HTMLParser):
             required = "required" in self._select_attrs or self._select_attrs.get("aria-required") == "true"
             key = _map_key(name, label, ControlType.SELECT)
             is_legal = any(pat in label.lower() for pat in LEGAL_PATTERNS)
+            is_sensitive = is_sensitive_legal_topic(label)
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
                     FormControl(
@@ -168,6 +177,7 @@ class _SmartRecruitersHTMLParser(HTMLParser):
                         name=name,
                         options=list(self._options),
                         option_values=dict(self._option_values),
+                        sensitive=is_sensitive,
                         legal=is_legal,
                         section="legal" if is_legal else "application",
                     )
@@ -204,7 +214,17 @@ def _map_key(name: str, label: str, ctype: ControlType) -> str:
         return "website"
     if "city" in hay or "location" in hay:
         return "location"
-    if any(pat in hay for pat in LEGAL_PATTERNS) or "consent" in hay or "privacy" in hay:
+    screening_key = classify_legal_screening_key(hay)
+    if screening_key is not None:
+        return screening_key
+    if "sponsorship" in hay or "visa" in hay:
+        return "sponsorship"
+    if "authorized to work" in hay or "work authorization" in hay or "legally authorized" in hay:
+        return "work_authorization"
+    if (
+        not is_sensitive_legal_topic(hay)
+        and (any(pat in hay for pat in LEGAL_PATTERNS) or "consent" in hay or "privacy" in hay)
+    ):
         return "terms_consent"
     slug = re.sub(r"[^a-z0-9]+", "_", hay).strip("_")
     return slug[:50] or "custom_field"
@@ -252,6 +272,7 @@ def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruit
         if key not in existing_keys:
             existing_keys.add(key)
             is_legal = any(pat in q_label.lower() for pat in LEGAL_PATTERNS)
+            is_sensitive = is_sensitive_legal_topic(q_label)
             controls.append(
                 FormControl(
                     key=key,
@@ -260,6 +281,7 @@ def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruit
                     required=q_required,
                     name=str(q.get("id") or key),
                     options=options,
+                    sensitive=is_sensitive,
                     legal=is_legal,
                     section="legal" if is_legal else "questions",
                 )

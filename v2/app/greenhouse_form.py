@@ -530,7 +530,7 @@ def _control_from_field(
         accessible_label=" ".join(label.split()),
         locale=None,
         help_text="",
-        option_ids={label: str(opt_id) for opt_id, label in option_values.items()} if option_values else {},
+        option_ids={opt_label: str(opt_id) for opt_label, opt_id in option_values.items()} if option_values else {},
         constraints={"required": required} if required else {},
     )
 
@@ -590,7 +590,7 @@ def _demographic_controls(block: dict[str, Any] | None) -> list[FormControl]:
             accessible_label=label,
             locale=None,
             help_text="",
-            option_ids={label: str(opt_id) for opt_id, label in option_values.items()} if option_values else {},
+            option_ids={opt_label: str(opt_id) for opt_label, opt_id in option_values.items()} if option_values else {},
             constraints={"required": bool(question.get("required"))},
         ))
     return controls

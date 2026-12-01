@@ -209,3 +209,37 @@ def test_optional_questions_never_stall_application_plan():
     assert all(item.status == "skip" for item in plan.items)
 
 
+def test_consent_and_disclaimer_never_turns_no_into_yes_on_single_option():
+    single_yes = FormControl(
+        key="non_compete_check",
+        label="I acknowledge I am bound by a non-compete",
+        control_type=ControlType.RADIO,
+        options=["Yes"],
+        legal=True,
+        sensitive=True,
+    )
+    assert derive_option(single_yes, "No") is None
+    assert derive_option(single_yes, "False") is None
+
+    single_agree = FormControl(
+        key="terms_consent",
+        label="I agree to the terms",
+        control_type=ControlType.RADIO,
+        options=["I agree"],
+        legal=True,
+        sensitive=False,
+    )
+    assert derive_option(single_agree, "No", "terms_consent") is None
+    assert derive_option(single_agree, "Yes", "terms_consent") == "I agree"
+
+    sensitive_yes_no = FormControl(
+        key="export_control",
+        label="Are you subject to export control restrictions?",
+        control_type=ControlType.SELECT,
+        options=["Yes", "No"],
+        legal=True,
+        sensitive=True,
+    )
+    assert derive_option(sensitive_yes_no, "No") == "No"
+
+
