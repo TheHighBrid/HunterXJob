@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden follow-up email dispatch safety, inbox matcher idempotency/transitions, and artifact path containment",
+  "active_task": "Remove hardcoded candidate PII/narratives in KnowledgeBook & vault catalog, switch Ollama client to httpx, and harden autofill API file-input & log-application deduplication",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/follow-up-dispatch-and-inbox-safety",
-  "commit": "ea86b345921b62f3168448460c519cd7c9ba0166",
-  "description": "Remove hardcoded PII/bogus email fallbacks and silent dry-run masking in follow_up.py; enforce kill-switch, task status/reason_code, SMTP config fail-closed checks, and header-injection validation in follow-up dispatch; add message_id deduplication, safe stage transition guards, and open follow-up task dismissal on rejection in inbox_matcher.py; add artifact path containment in main.py and remove hardcoded name fallback in crm.py.",
-  "started_at": "2026-12-01T14:06:30-05:00",
-  "last_updated": "2026-12-01T14:10:40-05:00",
+  "branch": "fix/knowledge-book-and-autofill-hardening",
+  "commit": "d8ddfe437eb4726710177b8db35c5f900f674a65",
+  "description": "Replace hardcoded candidate PII, employers, and credentials in v2/app/knowledge_book.py with dynamic VerifiedProfile synthesis; replace urllib.request.urlopen with httpx.post (Bandit B310 fix); harden v2/app/autofill_api.py evaluate_form_fields against file-input leakage and log_external_application against URL/path truncation collisions and unvalidated URLs; hydrate /api/vault/catalog and dashboard_template.py from verified_profile(db).",
+  "started_at": "2026-12-01T14:37:00-05:00",
+  "last_updated": "2026-12-01T14:44:30-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T14:06:30-05:00",
-      "note": "Committed leftover cleanup e1aa560 on fix/autonomous-safety-gates-idempotency-and-captcha-solver, created branch fix/follow-up-dispatch-and-inbox-safety, and verified mobile Jest (10 suites, 99 tests) + typecheck passing. Identified defects in follow_up.py (hardcoded recipient/sender PII, silent dry-run fallback when dry_run=False without smtp_host, missing kill-switch/status/reason_code/CRLF guards), inbox_matcher.py (missing message_id deduplication, unguarded rejection transition, stale follow-up tasks left open), main.py (artifact path containment), and crm.py (hardcoded name fallback)."
+      "timestamp": "2026-12-01T14:37:00-05:00",
+      "note": "Verified clean baseline on fix/follow-up-dispatch-and-inbox-safety (v2 pytest: 850 passed, 1 skipped, 8 deselected; mobile Jest: 10 suites, 99 passed, typecheck clean). Created branch fix/knowledge-book-and-autofill-hardening and set active_task."
     },
     {
-      "timestamp": "2026-12-01T14:10:40-05:00",
-      "note": "Committed ea86b34 on fix/follow-up-dispatch-and-inbox-safety: added optional SMTP settings to Settings; hardened dispatch_follow_up_email with FollowUpDispatchError, kill-switch check, open follow_up_* task validation, email/CRLF header-injection validation, fail-closed missing SMTP host/sender checks, and idempotent process_due_follow_ups; added message_id deduplication, terminal-stage rejection guard, and open follow-up dismissal in inbox_matcher.py + InboxEmailIn; enforced artifact directory containment in main.py; removed hardcoded name fallback in crm.py; regenerated v2/openapi.json; added 6 unit/API tests. Verified python -m compileall -q app tests and pytest -q -m 'not gate1' (850 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-01T14:44:30-05:00",
+      "note": "Committed d8ddfe4 on fix/knowledge-book-and-autofill-hardening: replaced hardcoded PII/employers/credentials in KnowledgeBook with dynamic VerifiedProfile synthesis and profile-owned Truth Guard overrides for languages, clearances, certifications, citizenship, and location; switched Ollama calls to httpx.post (eliminating Bandit B310); guarded autofill evaluate against file-input leakage and hardened log-application URL validation and SHA-256 deduplication; hydrated /api/vault/catalog and dashboard_template.py from verified_profile(db). Verified node -c on 2 dashboard inline scripts, bandit -ll (0 findings on knowledge_book.py and autofill_api.py), compileall, and full v2 pytest -q -m 'not gate1' (853 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
