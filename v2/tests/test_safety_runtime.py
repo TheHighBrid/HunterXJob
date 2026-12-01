@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings
 from app.db import Base
-from app.evidence import evidence_is_sufficient, record_evidence
+from app.evidence import evidence_is_sufficient, is_confirmation_url, record_evidence
 from app.flags import ensure_flags, set_flag
 from app.models import Application, Job, PipelineStage
 from app.pipeline import approve_application, execute_apply
@@ -158,6 +158,49 @@ def test_record_evidence_without_proof_is_uncertain():
         confirmation_text="clicked the button",
         final_url="https://boards.greenhouse.io/bank/jobs/99",
         adapter_name="greenhouse",
+    )
+    db.refresh(application)
+    assert row.sufficient is False
+    assert application.stage == PipelineStage.submission_uncertain.value
+
+
+def test_confirmation_url_rejects_company_and_role_slug_false_positives():
+    false_positives = (
+        "https://jobs.ashbyhq.com/cohere/customer-success-manager",
+        "https://boards.greenhouse.io/successfactors/jobs/101",
+        "https://boards.greenhouse.io/success/jobs/101",
+        "https://jobs.lever.co/thankful/101",
+        "https://jobs.lever.co/success/1a2b3c4d",
+        "https://example.test/apply",
+    )
+    for url in false_positives:
+        assert is_confirmation_url(url) is False, url
+        assert evidence_is_sufficient(confirmation_text="clicked submit", candidate_id=None, final_url=url) is False, url
+
+    true_positives = (
+        "https://boards.greenhouse.io/novacorp/jobs/101/confirmation",
+        "https://jobs.ashbyhq.com/cohere/thanks",
+        "https://jobs.ashbyhq.com/wealthsimple/success",
+        "https://jobs.example.com/apply/thank-you",
+        "https://jobs.example.com/apply?status=submitted",
+        "https://jobs.example.com/apply?submitted=true",
+    )
+    for url in true_positives:
+        assert is_confirmation_url(url) is True, url
+        assert evidence_is_sufficient(confirmation_text=None, candidate_id=None, final_url=url) is True, url
+
+
+def test_record_evidence_respects_allow_sufficient_false():
+    db = _db()
+    _, application = _job_app(db)
+    row = record_evidence(
+        db,
+        application,
+        kind="submission",
+        confirmation_text="Thank you for applying",
+        final_url="https://jobs.ashbyhq.com/cohere/thanks",
+        adapter_name="ashby",
+        allow_sufficient=False,
     )
     db.refresh(application)
     assert row.sufficient is False

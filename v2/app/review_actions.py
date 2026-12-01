@@ -254,10 +254,9 @@ def resolve_task(db: Session, task_id: str, resolution: Resolution = "resolved")
     task = _open_task(db, task_id)
     job = _task_job(db, task)
     application = _task_application(db, task, job)
-    if (
-        task.reason_code == "submission_confirmation_uncertain"
-        and job is not None
-        and job.stage == PipelineStage.submission_uncertain.value
+    if task.reason_code == "submission_confirmation_uncertain" and (
+        (job is not None and job.stage == PipelineStage.submission_uncertain.value)
+        or (application is not None and application.stage == PipelineStage.submission_uncertain.value)
     ):
         target = PipelineStage.ready_to_apply if resolution == "resolved" else PipelineStage.withdrawn
         reason_msg = (
@@ -265,8 +264,9 @@ def resolve_task(db: Session, task_id: str, resolution: Resolution = "resolved")
             if resolution == "resolved"
             else "owner dismissed unconfirmed submission hold (handled manually)"
         )
-        transition(db, job, target, reason_msg)
-        if application is not None:
+        if job is not None and job.stage == PipelineStage.submission_uncertain.value:
+            transition(db, job, target, reason_msg)
+        if application is not None and application.stage == PipelineStage.submission_uncertain.value:
             application.stage = target.value
             if resolution == "resolved":
                 application.last_error = None

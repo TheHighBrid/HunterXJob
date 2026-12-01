@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy.orm import Session
 
@@ -37,6 +38,53 @@ CONFIRMATION_MARKERS = (
 )
 
 
+_CONFIRMATION_PATH_SEGMENTS = frozenset({
+    "confirmation",
+    "confirmed",
+    "thank-you",
+    "thank_you",
+    "thankyou",
+    "thanks",
+    "submitted",
+    "application-submitted",
+    "application_submitted",
+    "application-success",
+    "application_success",
+})
+
+
+def is_confirmation_url(url: str | None) -> bool:
+    """Return True only when the URL path end or query explicitly indicates submission confirmation.
+
+    Avoids false positives from company slugs or role titles containing words like
+    ``success`` (e.g. ``customer-success-manager`` or ``/successfactors/jobs/101``).
+    """
+    if not url:
+        return False
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return False
+    segments = [seg.strip().lower() for seg in (parsed.path or "").split("/") if seg.strip()]
+    if segments:
+        last = segments[-1]
+        if last in _CONFIRMATION_PATH_SEGMENTS or last == "success":
+            return True
+        if len(segments) >= 2 and segments[-2] in _CONFIRMATION_PATH_SEGMENTS:
+            return True
+    query = parse_qs(parsed.query or "", keep_blank_values=False)
+    for key, values in query.items():
+        k = key.strip().lower()
+        vals = {v.strip().lower() for v in values}
+        if k == "status" and vals & {"submitted", "confirmed", "success"}:
+            return True
+        if k == "submitted" and vals & {"1", "true", "yes"}:
+            return True
+        if k == "confirmation" and (vals - {"0", "false", "no", ""}):
+            return True
+    return False
+
+
 def payload_hash(payload: dict[str, Any]) -> str:
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -48,7 +96,7 @@ def evidence_is_sufficient(*, confirmation_text: str | None, candidate_id: str |
         return True
     if any(marker in text for marker in CONFIRMATION_MARKERS):
         return True
-    return bool(final_url) and any(token in final_url.lower() for token in ("confirmation", "thank", "success", "submitted"))
+    return is_confirmation_url(final_url)
 
 
 def record_evidence(
@@ -65,13 +113,18 @@ def record_evidence(
     adapter_name: str | None = None,
     adapter_version: str = "2.0.0",
     update_application: bool = True,
+    allow_sufficient: bool = True,
 ) -> SubmissionEvidence:
     # Only a submission can ever count as confirmed; dry-run and materials
     # entries are ledger records, never proof that anything was sent.
-    sufficient = kind == "submission" and evidence_is_sufficient(
-        confirmation_text=confirmation_text,
-        candidate_id=candidate_id,
-        final_url=final_url,
+    sufficient = (
+        allow_sufficient
+        and kind == "submission"
+        and evidence_is_sufficient(
+            confirmation_text=confirmation_text,
+            candidate_id=candidate_id,
+            final_url=final_url,
+        )
     )
     row = SubmissionEvidence(
         application_id=application.id,

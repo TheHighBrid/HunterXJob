@@ -14,6 +14,8 @@ import asyncio
 import hashlib
 import logging
 import re
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,7 +26,7 @@ from app.captcha_bridge import (
     inject_captcha_token,
     is_captcha_challenge_visible,
 )
-from app.evidence import CONFIRMATION_MARKERS, evidence_is_sufficient
+from app.evidence import CONFIRMATION_MARKERS, evidence_is_sufficient, is_confirmation_url
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +83,10 @@ WIZARD_NEXT_SELECTORS = [
 
 _FINAL_SUBMIT_WORDS_RE = re.compile(
     r"\b(?:submit|soumettre|postuler|send\s+application|complete\s+application|finish\s*(?:&|and)\s*submit|apply\s+now)\b",
+    re.IGNORECASE,
+)
+_THIRD_PARTY_APPLY_RE = re.compile(
+    r"\b(?:apply\s+with|autofill|import\s+from)\b",
     re.IGNORECASE,
 )
 _WIZARD_NEXT_RE = re.compile(
@@ -157,6 +163,11 @@ async def locate_final_submit_button(page: Any) -> tuple[Any, str, str] | None:
                     label = await _button_label(candidate)
                     if is_wizard_next_text(label):
                         continue
+                    automation_id = (await candidate.get_attribute("data-automation-id")) or ""
+                    if automation_id == "bottom-navigation-next-button" and not _FINAL_SUBMIT_WORDS_RE.search(label):
+                        continue
+                    if _THIRD_PARTY_APPLY_RE.search(label):
+                        continue
                     return candidate, sel, label
             except (PlaywrightError, TimeoutError, RuntimeError) as exc:
                 logger.debug("Submit selector %s skipped: %s", sel, exc)
@@ -210,6 +221,14 @@ class SubmissionResult:
     error: str | None = None
 
 
+def _extract_marker_snippet(text: str, lower_text: str, marker: str) -> str:
+    """Return a normalized single-line snippet surrounding ``marker`` in ``text``."""
+    idx = lower_text.find(marker)
+    start = max(0, idx - 40)
+    end = min(len(text), idx + len(marker) + 120)
+    return text[start:end].replace("\n", " ").strip()
+
+
 def extract_confirmation_evidence(text: str, url: str) -> tuple[str | None, str | None]:
     """Inspect page text and URL for confirmation markers and receipt identifiers."""
     lower_text = text.lower()
@@ -222,14 +241,7 @@ def extract_confirmation_evidence(text: str, url: str) -> tuple[str | None, str 
             candidate_id = match.group(1).strip()
             break
 
-    confirmation_snippet = None
-    if matched_marker:
-        # Find the surrounding paragraph/sentence
-        idx = lower_text.find(matched_marker)
-        start = max(0, idx - 40)
-        end = min(len(text), idx + len(matched_marker) + 120)
-        confirmation_snippet = text[start:end].replace("\n", " ").strip()
-
+    confirmation_snippet = _extract_marker_snippet(text, lower_text, matched_marker) if matched_marker else None
     return confirmation_snippet, candidate_id
 
 
@@ -312,8 +324,39 @@ async def execute_live_submission(
             error=err_msg,
         )
 
-    # 4. Click Submit and wait for navigation / network response
+    # 4. Snapshot pre-submit page state, then click Submit and poll for confirmation
     try:
+        initial_url = page.url
+        try:
+            initial_body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
+        except Exception:
+            initial_body_text = ""
+        initial_lower = (initial_body_text or "").lower()
+        initial_markers = {marker for marker in CONFIRMATION_MARKERS if marker in initial_lower}
+        _, initial_candidate_id = extract_confirmation_evidence(initial_body_text or "", initial_url)
+
+        def _evaluate_post_submit(current_body: str, current_url: str) -> tuple[bool, str | None, str | None]:
+            conf_text, cand_id = extract_confirmation_evidence(current_body, current_url)
+            lower_cur = current_body.lower()
+            new_markers = [m for m in CONFIRMATION_MARKERS if m in lower_cur and m not in initial_markers]
+            url_confirmed = (current_url != initial_url) and is_confirmation_url(current_url)
+            new_cand_id = (
+                cand_id
+                if (cand_id and (cand_id != initial_candidate_id or current_url != initial_url))
+                else None
+            )
+            effective_text: str | None = None
+            if new_markers:
+                effective_text = _extract_marker_snippet(current_body, lower_cur, new_markers[0])
+            elif url_confirmed:
+                effective_text = conf_text
+            ok = evidence_is_sufficient(
+                confirmation_text=effective_text,
+                candidate_id=new_cand_id,
+                final_url=current_url if url_confirmed else None,
+            )
+            return ok, effective_text, new_cand_id
+
         try:
             await submit_loc.scroll_into_view_if_needed()
             await submit_loc.hover()
@@ -324,15 +367,16 @@ async def execute_live_submission(
 
         # Poll for SPA / GraphQL submission & reCAPTCHA token exchange to complete.
         # If an interactive CAPTCHA challenge modal pops up after clicking Submit,
-        # keep polling for up to 180s so the challenge can be completed in headed mode.
+        # keep polling for up to 5 minutes so the challenge can be completed in headed mode.
         confirmation_text = None
         candidate_id = None
         body_text = ""
         final_url = page.url
         captcha_popup_notified = False
         spam_retries = 0
-        max_ticks = 30  # 15s default for normal submission
+        max_ticks = max(1, int(round(max(500, timeout_ms) / 500.0)))
         tick = 0
+        sufficient = False
         while tick < max_ticks:
             await asyncio.sleep(0.5)
             tick += 1
@@ -341,12 +385,8 @@ async def execute_live_submission(
                 body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
             except Exception:
                 body_text = ""
-            confirmation_text, candidate_id = extract_confirmation_evidence(body_text, final_url)
-            if evidence_is_sufficient(
-                confirmation_text=confirmation_text or body_text,
-                candidate_id=candidate_id,
-                final_url=final_url,
-            ):
+            sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)
+            if sufficient:
                 break
 
             if await is_captcha_challenge_visible(page):
@@ -358,12 +398,19 @@ async def execute_live_submission(
                     max_ticks = max(max_ticks, tick + 600)  # Allow up to 5 minutes total
                     try:
                         await page.bring_to_front()
-                        import subprocess
-                        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'], check=False)
-                        subprocess.run(["osascript", "-e", 'tell application "Chromium" to activate'], check=False)
+                        if sys.platform == "darwin":
+                            subprocess.run(
+                                ["/usr/bin/osascript", "-e", 'tell application "Google Chrome" to activate'],
+                                check=False,
+                                timeout=2,
+                            )
+                            subprocess.run(
+                                ["/usr/bin/osascript", "-e", 'tell application "Chromium" to activate'],
+                                check=False,
+                                timeout=2,
+                            )
                     except Exception:
                         pass
-                    import sys
                     print(
                         "\n🔒 [HunterXJob] Interactive CAPTCHA challenge popped up after clicking Submit!\n"
                         "   👉 Please solve the CAPTCHA puzzle in the open browser window (Hunter will wait while you solve it)...\a",
@@ -410,12 +457,8 @@ async def execute_live_submission(
             await page.screenshot(path=str(screenshot_path), full_page=True)
             sc_sha256 = hashlib.sha256(screenshot_path.read_bytes()).hexdigest()
 
-        # Check sufficiency
-        sufficient = evidence_is_sufficient(
-            confirmation_text=confirmation_text or body_text,
-            candidate_id=candidate_id,
-            final_url=final_url,
-        )
+        # Check sufficiency against post-submit delta
+        sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)
 
         status = "submitted" if sufficient else "submission_uncertain"
 

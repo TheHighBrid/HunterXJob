@@ -316,3 +316,57 @@ def test_inject_captcha_token_rejects_empty_token():
             await browser.close()
 
     asyncio.run(_run())
+
+
+def test_live_submission_ignores_pre_existing_posting_markers_and_req_id():
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("""
+            <html><body>
+              <div class="job-header">
+                <p>Thank you for your interest in joining Acme Corp!</p>
+                <p>Reference ID: REQ-2026-99</p>
+              </div>
+              <form id="job-app">
+                <input name="email" required value="">
+                <button type="submit" id="submit_app">Submit Application</button>
+              </form>
+              <script>
+                document.getElementById('job-app').addEventListener('submit', function(e) {
+                  e.preventDefault();
+                  // Validation failed: stays on the exact same form without confirmation
+                });
+              </script>
+            </body></html>
+            """)
+            res = await execute_live_submission(page, allow_live_submit=True, timeout_ms=1000)
+            assert res.status == "submission_uncertain"
+            assert res.success is False
+            assert res.candidate_id is None
+            await browser.close()
+
+    asyncio.run(_run())
+
+
+def test_locate_final_submit_button_skips_empty_workday_next_and_apply_with_buttons():
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("""
+            <html><body>
+              <button type="button" id="li-btn" onclick="window.__clicked='li'">Apply with LinkedIn</button>
+              <form id="wd-next">
+                <button type="submit" data-automation-id="bottom-navigation-next-button" onclick="window.__clicked='next'"></button>
+              </form>
+            </body></html>
+            """)
+            res = await execute_live_submission(page, allow_live_submit=True, timeout_ms=1000)
+            assert res.status == "failed"
+            assert res.success is False
+            assert await page.evaluate("() => window.__clicked || null") is None
+            await browser.close()
+
+    asyncio.run(_run())

@@ -804,3 +804,96 @@ def test_autonomous_browser_exception_releases_claimed_attempt(test_db, tmp_path
 
     attempt = test_db.execute(select(ApplicationAttempt).where(ApplicationAttempt.job_id == job.id)).scalar_one()
     assert attempt.claim_state == "unknown"
+
+
+def test_autonomous_unconfirmed_submit_with_success_slug_stays_submission_uncertain(
+    test_db, tmp_path, candidate_profile, monkeypatch
+):
+    from unittest.mock import AsyncMock
+    from app.models import ApplicationAttempt, SubmissionEvidence
+    from app.review_actions import resolve_task
+    from app.submission_engine import SubmissionResult
+
+    job = Job(
+        id="job-unc-slug-1",
+        source="ashby",
+        external_id="req-unc-slug-1",
+        url="https://jobs.ashbyhq.com/acmeco/customer-success-manager",
+        company="AcmeCo",
+        title="Customer Success Manager",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=91.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    html_file = tmp_path / "ashby_cs.html"
+    html_file.write_text(
+        """
+        <html><body>
+          <form>
+            <input name="first_name" id="first_name" required>
+            <button type="submit">Submit Application</button>
+          </form>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+
+    mock_provider = MagicMock()
+    mock_provider.fetch.return_value = RealForm(
+        platform="ashby",
+        source="ashby",
+        url=f"file://{html_file}",
+        title=job.title,
+        controls=[
+            FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True, name="first_name"),
+        ],
+    )
+    mock_sub = AsyncMock(
+        return_value=SubmissionResult(
+            status="submission_uncertain",
+            success=False,
+            final_url=f"file://{html_file}",
+            error="Submission not confirmed",
+        )
+    )
+    monkeypatch.setattr("app.autonomous_loop.execute_live_submission", mock_sub)
+
+    set_flag(test_db, "allow_live_submission", True, "test")
+    set_flag(test_db, "adapter.ashby", True, "enable")
+    settings = Settings(
+        _env_file=None,
+        allow_live_submission=True,
+        application_mode="autonomous",
+        max_applications_per_day=5,
+    )
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=settings,
+        config=AutonomousConfig(allow_live_submission=True, min_score_threshold=70.0, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+
+    rec = runner.run_job(job)
+    assert rec.submitted is False
+    assert rec.status == "submission_failed"
+    test_db.refresh(job)
+    app = test_db.execute(select(Application).where(Application.job_id == job.id)).scalar_one()
+    assert job.stage == PipelineStage.submission_uncertain.value
+    assert app.stage == PipelineStage.submission_uncertain.value
+
+    ev = test_db.execute(select(SubmissionEvidence).where(SubmissionEvidence.application_id == app.id)).scalar_one()
+    assert ev.sufficient is False
+
+    attempt = test_db.execute(select(ApplicationAttempt).where(ApplicationAttempt.job_id == job.id)).scalar_one()
+    assert attempt.claim_state == "unknown"
+
+    # Resolving the review task clears submission_uncertain cleanly on both job and application
+    task = test_db.execute(select(ReviewTask).where(ReviewTask.job_id == job.id, ReviewTask.status == "open")).scalar_one()
+    resolve_task(test_db, task.id, "resolved")
+    test_db.refresh(job)
+    test_db.refresh(app)
+    assert job.stage == PipelineStage.ready_to_apply.value
+    assert app.stage == PipelineStage.ready_to_apply.value
+    assert app.last_error is None

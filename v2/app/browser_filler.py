@@ -87,6 +87,7 @@ class FormFillResult:
     trace_path: str | None = None
     trace_sha256: str | None = None
     submitted: bool = False
+    final_url: str | None = None
     confirmation_text: str | None = None
     candidate_id: str | None = None
     post_submit_screenshot_path: str | None = None
@@ -1067,6 +1068,7 @@ async def fill_application_form(
     files_attached: list[FileAttachmentRecord] = []
     unmatched: list[str] = []
     submitted = False
+    final_url: str | None = None
     confirmation_text: str | None = None
     candidate_id: str | None = None
     sc_sha256: str | None = None
@@ -1448,6 +1450,7 @@ async def fill_application_form(
                     screenshot_path=post_submit_screenshot_path,
                 )
                 submitted = bool(sub_res.success and sub_res.status == "submitted")
+                final_url = getattr(sub_res, "final_url", None) or page.url
                 confirmation_text = sub_res.confirmation_text
                 candidate_id = sub_res.candidate_id
                 post_sc_sha256 = sub_res.screenshot_sha256
@@ -1517,6 +1520,7 @@ async def fill_application_form(
         trace_path=str(trace_path) if trace_path else None,
         trace_sha256=trace_sha256,
         submitted=submitted,
+        final_url=final_url,
         confirmation_text=confirmation_text,
         candidate_id=candidate_id,
         post_submit_screenshot_path=str(post_submit_screenshot_path) if post_submit_screenshot_path else None,

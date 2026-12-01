@@ -214,3 +214,64 @@ def test_owner_resolution_records_verdict_without_state_mutation(db_session):
     # Invariant: Rejects invalid decisions
     with pytest.raises(ValueError):
         record_owner_resolution(db_session, app, decision="auto_retry")
+
+
+def test_non_submission_ledger_and_slug_urls_never_classify_as_submission(db_session):
+    job = Job(
+        id="job-7",
+        title="Customer Success Manager",
+        company="Cohere",
+        source="ashby",
+        external_id="cs-1",
+        url="https://jobs.ashbyhq.com/cohere/customer-success-manager",
+    )
+    app = Application(id="app-7", job_id=job.id, stage=PipelineStage.validated.value)
+    db_session.add_all([job, app])
+    db_session.commit()
+
+    dry_ev = SubmissionEvidence(
+        id="ev-dry-7",
+        application_id=app.id,
+        kind="dry_run",
+        sufficient=False,
+        confirmation_text="dry-run complete against ashby form; submit button was not clicked",
+        final_url="https://jobs.ashbyhq.com/cohere/customer-success-manager",
+    )
+    db_session.add(dry_ev)
+    db_session.commit()
+
+    signals = classify_single_evidence(dry_ev)
+    assert len(signals) == 1
+    assert signals[0].evidence_type is EvidenceType.DRY_RUN_LEDGER
+    assert signals[0].is_sufficient is False
+
+    dry_report = reconcile_application_evidence(db_session, app)
+    assert dry_report.classification is OutcomeClassification.CONFIRMED_NON_SUBMISSION
+    assert dry_report.confidence == 0.0
+
+    # Even a failed submission row with a 'customer-success-manager' URL must stay uncertain, not probable
+    job_unc = Job(
+        id="job-8",
+        title="Customer Success Manager",
+        company="Cohere",
+        source="ashby",
+        external_id="cs-2",
+        url="https://jobs.ashbyhq.com/cohere/customer-success-manager",
+    )
+    app_unc = Application(id="app-8", job_id=job_unc.id, stage=PipelineStage.submission_uncertain.value)
+    db_session.add_all([job_unc, app_unc])
+    db_session.commit()
+    unc_ev = SubmissionEvidence(
+        id="ev-unc-8",
+        application_id=app_unc.id,
+        kind="submission",
+        sufficient=False,
+        confirmation_text="Submission not confirmed",
+        final_url="https://jobs.ashbyhq.com/cohere/customer-success-manager",
+    )
+    db_session.add(unc_ev)
+    db_session.commit()
+
+    unc_report = reconcile_application_evidence(db_session, app_unc)
+    assert unc_report.classification is OutcomeClassification.UNCERTAIN_OUTCOME
+    assert unc_report.confidence < 0.60

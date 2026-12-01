@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
@@ -27,10 +27,17 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.evidence import CONFIRMATION_MARKERS
-from app.models import Application, Job, PipelineEvent, PipelineStage, SubmissionEvidence
+from app.evidence import CONFIRMATION_MARKERS, is_confirmation_url
+from app.models import Application, Job, PipelineEvent, SubmissionEvidence
 
 logger = logging.getLogger(__name__)
+
+_NON_SUBMISSION_KINDS = frozenset({
+    "dry_run",
+    "dry_run_review",
+    "materials_draft",
+    "materials_approved",
+})
 
 
 class EvidenceType(str, Enum):
@@ -124,6 +131,28 @@ def classify_single_evidence(evidence: SubmissionEvidence) -> list[ClassifiedEvi
     items: list[ClassifiedEvidence] = []
     created_iso = evidence.created_at.isoformat() if evidence.created_at else datetime.now(UTC).isoformat()
 
+    if evidence.kind in _NON_SUBMISSION_KINDS:
+        payload = {
+            "evidence_id": evidence.id,
+            "application_id": evidence.application_id,
+            "kind": evidence.kind,
+            "type": EvidenceType.DRY_RUN_LEDGER.value,
+            "created_at": created_iso,
+        }
+        items.append(ClassifiedEvidence(
+            id=f"{evidence.id}:ledger",
+            evidence_type=EvidenceType.DRY_RUN_LEDGER,
+            source=EvidenceSource.BROWSER_DOM,
+            reliability=RELIABILITY_WEIGHTS[(EvidenceType.DRY_RUN_LEDGER, EvidenceSource.BROWSER_DOM)],
+            is_sufficient=False,
+            summary=f"Non-submission ledger record ({evidence.kind})",
+            raw_signal=(evidence.confirmation_text or evidence.kind)[:300],
+            receipt_reference=None,
+            captured_at=created_iso,
+            snapshot_hash=compute_snapshot_hash(payload),
+        ))
+        return items
+
     # 1. Candidate ID / External Reference
     if evidence.candidate_id and evidence.candidate_id.strip():
         payload = {
@@ -171,7 +200,7 @@ def classify_single_evidence(evidence: SubmissionEvidence) -> list[ClassifiedEvi
         ))
 
     # 3. HTTP redirect / confirmation URL
-    if evidence.final_url and any(token in evidence.final_url.lower() for token in ("confirmation", "thank", "success", "submitted")):
+    if is_confirmation_url(evidence.final_url):
         payload = {
             "evidence_id": evidence.id,
             "application_id": evidence.application_id,
@@ -317,7 +346,13 @@ def reconcile_application_evidence(db: Session, application: Application) -> Rec
             classification = OutcomeClassification.CONFIRMED_SUBMISSION
         elif confidence >= 0.60:
             classification = OutcomeClassification.PROBABLE_SUBMISSION
-        elif has_validation_failure and not has_positive_confirmation:
+        elif (
+            (has_validation_failure or all(
+                item.evidence_type in {EvidenceType.DRY_RUN_LEDGER, EvidenceType.VALIDATION_ERROR}
+                for item in classified_items
+            ))
+            and not has_positive_confirmation
+        ):
             classification = OutcomeClassification.CONFIRMED_NON_SUBMISSION
         else:
             classification = OutcomeClassification.UNCERTAIN_OUTCOME

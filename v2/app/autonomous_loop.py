@@ -820,7 +820,7 @@ class AutonomousRunner:
                         kind="submission",
                         confirmation_text=fill_res.confirmation_text or "Application submitted successfully",
                         candidate_id=fill_res.candidate_id,
-                        final_url=job.url,
+                        final_url=getattr(fill_res, "final_url", None) or job.url,
                         screenshot_path=str(post_sc_path) if post_sc_path.exists() else None,
                         payload={"answers": answers, "sha256": proof_sha},
                         adapter_name=real_form.platform,
@@ -893,10 +893,11 @@ class AutonomousRunner:
                         application,
                         kind="submission",
                         confirmation_text=err,
-                        final_url=job.url,
+                        final_url=getattr(fill_res, "final_url", None) or job.url,
                         screenshot_path=str(post_sc_path) if post_sc_path.exists() else (str(sc_path) if sc_path.exists() else None),
                         payload={"answers": answers, "error": err},
                         adapter_name=real_form.platform,
+                        allow_sufficient=False,
                     )
                     existing_open = self.db.execute(
                         select(ReviewTask).where(ReviewTask.job_id == job.id, ReviewTask.status == "open")
@@ -919,7 +920,12 @@ class AutonomousRunner:
                     if attempt is not None:
                         attempt_state = (
                             "needs_review"
-                            if ("Blocked live submit" in err or "Could not locate" in err)
+                            if (
+                                "Blocked live submit" in err
+                                or "Could not locate" in err
+                                or "Unresolved CAPTCHA" in err
+                                or "Live submission is locked" in err
+                            )
                             else "unknown"
                         )
                         _finalize_attempt(self.db, attempt, state=attempt_state, error=err)
