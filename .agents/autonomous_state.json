@@ -1,20 +1,20 @@
 {
-  "active_task": "Enforce AutonomousRunner safety gates, atomic attempt idempotency, circuit breaker, and CloudCaptchaSolver protocol compatibility",
+  "active_task": "Harden follow-up email dispatch safety, inbox matcher idempotency/transitions, and artifact path containment",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/autonomous-safety-gates-idempotency-and-captcha-solver",
-  "commit": "ce5f09926a6119e4425a94ae6c622aa1c83d6cd2",
-  "description": "Align CloudCaptchaSolver.solve() with the CaptchaSolver protocol and 2Captcha API endpoint; fix browser_filler file-control fallback and empty-token injection guard; enforce submit kill-switch, adapter/portal flags, daily submission caps, circuit breakers, and atomic ApplicationAttempt idempotency claims in AutonomousRunner.",
-  "started_at": "2026-12-01T08:23:30-05:00",
-  "last_updated": "2026-12-01T09:05:00-05:00",
+  "branch": "fix/follow-up-dispatch-and-inbox-safety",
+  "commit": "ea86b345921b62f3168448460c519cd7c9ba0166",
+  "description": "Remove hardcoded PII/bogus email fallbacks and silent dry-run masking in follow_up.py; enforce kill-switch, task status/reason_code, SMTP config fail-closed checks, and header-injection validation in follow-up dispatch; add message_id deduplication, safe stage transition guards, and open follow-up task dismissal on rejection in inbox_matcher.py; add artifact path containment in main.py and remove hardcoded name fallback in crm.py.",
+  "started_at": "2026-12-01T14:06:30-05:00",
+  "last_updated": "2026-12-01T14:10:40-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T08:23:30-05:00",
-      "note": "Verified baseline suites: v2 pytest -q -m 'not gate1' passed (839 passed, 1 skipped, 8 deselected) and mobile Jest passed (10 suites, 99 tests). Confirmed open issues #30/#31/#32 are already implemented and tested in Gate 1. Identified high-priority correctness & safety gaps: (1) CloudCaptchaSolver.solve() signature mismatches CaptchaSolver protocol (crashes with TypeError in browser_filler/submission_engine) and uses https://2captcha.com instead of https://api.2captcha.com; (2) browser_filler._fill_input_by_heuristics returns None on file inputs and passes falsy CAPTCHA tokens to inject_captcha_token; (3) AutonomousRunner bypasses global_submit_kill_switch, adapter/portal feature flags, daily submission caps, circuit breakers, and atomic ApplicationAttempt idempotency claims. Created branch fix/autonomous-safety-gates-idempotency-and-captcha-solver."
+      "timestamp": "2026-12-01T14:06:30-05:00",
+      "note": "Committed leftover cleanup e1aa560 on fix/autonomous-safety-gates-idempotency-and-captcha-solver, created branch fix/follow-up-dispatch-and-inbox-safety, and verified mobile Jest (10 suites, 99 tests) + typecheck passing. Identified defects in follow_up.py (hardcoded recipient/sender PII, silent dry-run fallback when dry_run=False without smtp_host, missing kill-switch/status/reason_code/CRLF guards), inbox_matcher.py (missing message_id deduplication, unguarded rejection transition, stale follow-up tasks left open), main.py (artifact path containment), and crm.py (hardcoded name fallback)."
     },
     {
-      "timestamp": "2026-12-01T09:05:00-05:00",
-      "note": "Committed ce5f099 on fix/autonomous-safety-gates-idempotency-and-captcha-solver: updated CloudCaptchaSolver.solve() to implement CaptchaSolver protocol + https://api.2captcha.com + TurnstileTaskProxyless/AntiTurnstileTaskProxyLess + backward-compatible CaptchaChallenge support; fixed browser_filler file-control FieldFillReport return and empty CAPTCHA token guard; wired global_submit_kill_switch, adapter/portal feature flags, unattended/quiet-hours/daily-cap checks, circuit breaker recording/gating, and atomic _claim_attempt_key/_finalize_attempt idempotency in AutonomousRunner and main.py autonomous routes. Added 5 unit/integration tests across test_captcha_and_submission.py and test_autonomous_loop.py. Full v2 suite passed: 844 passed, 1 skipped, 8 deselected."
+      "timestamp": "2026-12-01T14:10:40-05:00",
+      "note": "Committed ea86b34 on fix/follow-up-dispatch-and-inbox-safety: added optional SMTP settings to Settings; hardened dispatch_follow_up_email with FollowUpDispatchError, kill-switch check, open follow_up_* task validation, email/CRLF header-injection validation, fail-closed missing SMTP host/sender checks, and idempotent process_due_follow_ups; added message_id deduplication, terminal-stage rejection guard, and open follow-up dismissal in inbox_matcher.py + InboxEmailIn; enforced artifact directory containment in main.py; removed hardcoded name fallback in crm.py; regenerated v2/openapi.json; added 6 unit/API tests. Verified python -m compileall -q app tests and pytest -q -m 'not gate1' (850 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
