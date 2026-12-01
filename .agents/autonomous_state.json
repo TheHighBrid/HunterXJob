@@ -3,10 +3,10 @@
   "status": "done",
   "issue_id": 9,
   "branch": "feat/multistep-ats-wizard-and-submit-guard",
-  "commit": "6f4baa579fb9fb5fc4bbfb449600776c058da602",
+  "commit": "cc29e583a09e84c74bac793476283323a470874b",
   "description": "Separate wizard step-advancement buttons (Save and Continue / Next / Suivant) from final submission selectors in v2/app/submission_engine.py; add bounded multi-step wizard traversal, Workday data-automation-id selector aliases, and per-step field/file filling in v2/app/browser_filler.py; add comprehensive multi-step Workday/wizard Playwright tests.",
   "started_at": "2026-12-01T07:07:20-05:00",
-  "last_updated": "2026-12-01T07:43:49-05:00",
+  "last_updated": "2026-12-01T08:01:47-05:00",
   "checkpoints": [
     {
       "timestamp": "2026-12-01T07:07:20-05:00",
@@ -14,7 +14,11 @@
     },
     {
       "timestamp": "2026-12-01T07:43:49-05:00",
-      "note": "Completed and committed 6f4baa5 on feat/multistep-ats-wizard-and-submit-guard: added is_wizard_next_text(), locate_final_submit_button(), and locate_wizard_next_button() in v2/app/submission_engine.py so wizard Next/Save-and-Continue buttons are never confused with final Submit; added bounded multi-step wizard traversal (allow_multistep_advance, max_wizard_steps, wizard_steps_completed, _wizard_dom_signature, per-step upload origin verification) and _WORKDAY_AUTOMATION_ALIASES + Workday file-upload data-automation-id matching in v2/app/browser_filler.py; added 8 Playwright & unit tests in v2/tests/test_multistep_wizard.py. Verified: compileall, ruff check on new test file (0 errors), bandit -lll across v2 (0 issues), tests/test_remote_api.py + tests/test_dryrun_new_units.py (45 passed), and full v2 pytest -q -m 'not gate1' (838 passed, 1 skipped, 8 deselected)."
+      "note": "Committed 6f4baa5 on feat/multistep-ats-wizard-and-submit-guard: added is_wizard_next_text(), locate_final_submit_button(), and locate_wizard_next_button() in v2/app/submission_engine.py; added bounded multi-step wizard traversal, _WORKDAY_AUTOMATION_ALIASES, and Workday file-upload matching in v2/app/browser_filler.py; added 8 tests in v2/tests/test_multistep_wizard.py. Full v2 pytest -q -m 'not gate1' passed (838 passed, 1 skipped, 8 deselected)."
+    },
+    {
+      "timestamp": "2026-12-01T08:01:47-05:00",
+      "note": "Committed cc29e58 with _match_choice_in_elements deduplication and container unwrapping for data-automation-id/data-qa/data-testid/data-ui in v2/app/browser_filler.py. Verified compileall and targeted Playwright/API test suites (67 passed across test_browser_filler.py, test_multistep_wizard.py, test_smartrecruiters_and_workday.py, test_dryrun_new_units.py, and test_remote_api.py)."
     }
   ]
 }
