@@ -13,6 +13,7 @@ import { ErrorView, LoadingView } from "@/components/StatusViews";
 import { useApiResource } from "@/hooks/useApiResource";
 import { notify } from "@/lib/confirm";
 import { useTheme } from "@/theme";
+import { describeRevalidateResult } from "@/reviews";
 import { describeSimulateResult } from "@/vault";
 
 const SIMULATOR_PRESETS = [
@@ -115,9 +116,7 @@ export default function VaultScreen() {
     setRevalidating(true);
     try {
       const res = await api.revalidateReviews();
-      const resolved = res.resolved ?? res.revalidated ?? 0;
-      const retained = res.retained ?? res.remaining_open ?? 0;
-      notify("Reviews Revalidated", `Auto-resolved ${resolved} task(s). Remaining open: ${retained}.`);
+      notify("Reviews Revalidated", describeRevalidateResult(res).summary);
       await refresh();
     } catch (err) {
       notify("Revalidate Error", describeError(err));
