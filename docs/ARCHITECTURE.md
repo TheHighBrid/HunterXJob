@@ -17,6 +17,8 @@ It has two parts:
 
 `backend/` is the **legacy v1 engine**. It is kept as a donor for ideas and reference code, but nothing depends on it.
 
+The owner has selected an independent runtime. All submission, browser ownership, evidence and ledger processing must remain in HunterXJob. No external job-application engine may be imported, invoked or used to transfer a live session. See [LIVE_PATHWAY.md](LIVE_PATHWAY.md).
+
 ## 2. Pipeline
 
 ```text
