@@ -256,9 +256,12 @@ def evaluate_milestones(
 def build_certification_dossier(
     db_path: Path | str = DEFAULT_DB_PATH,
     output_path: Path | str = DEFAULT_DOSSIER_PATH,
-    candidate_name: str = "Mohamed Alem",
+    candidate_name: str = "",
 ) -> dict[str, Any]:
-    """Generate the official, cryptographically verifiable HunterXJob Certification Dossier."""
+    """Generate the official, cryptographically verifiable HunterXJob Certification Dossier.
+
+    ``candidate_name`` comes from the verified profile at the call site; it is empty when unset.
+    """
     ledger = EvidenceLedger(db_path)
     records = ledger.extract_submitted_evidence()
     milestones = evaluate_milestones(records)

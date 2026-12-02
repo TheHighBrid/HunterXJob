@@ -9,7 +9,7 @@ import logging
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -104,6 +104,19 @@ def get_autofill_bundle(db: DbSession) -> dict[str, Any]:
     }
 
 
+def _contact_field(low: str) -> str | None:
+    """Which verified contact field a label asks for, if any."""
+    if "first name" in low or low == "first":
+        return "first_name"
+    if "last name" in low or low == "last":
+        return "last_name"
+    if "email" in low:
+        return "email"
+    if "phone" in low or "mobile" in low:
+        return "phone"
+    return None
+
+
 @router.post("/evaluate", response_model=EvaluateFormOut)
 def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateFormOut:
     """Evaluate DOM fields extracted by the extension against verified profile & answer vault."""
@@ -129,22 +142,14 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
         conf = 0.0
         opt = None
 
-        if "first name" in low or low == "first":
-            val = contact.get("first_name", "Mohamed")
-            source = "verified_profile:first_name"
-            conf = 1.0
-        elif "last name" in low or low == "last":
-            val = contact.get("last_name", "Alem")
-            source = "verified_profile:last_name"
-            conf = 1.0
-        elif "email" in low:
-            val = contact.get("email", "mohamed@melato.ca")
-            source = "verified_profile:email"
-            conf = 1.0
-        elif "phone" in low or "mobile" in low:
-            val = contact.get("phone", "(343) 324-7677")
-            source = "verified_profile:phone"
-            conf = 1.0
+        contact_field = _contact_field(low)
+        if contact_field:
+            # Verified contact facts only. A missing fact stays None, so the field is
+            # unmatched and goes to review instead of being planned with a guess.
+            val = contact.get(contact_field) or None
+            if val is not None:
+                source = f"verified_profile:{contact_field}"
+                conf = 1.0
         elif canonical_key:
             req = FieldRequest(key=canonical_key)
             resolved = vault.resolve(req)
@@ -208,7 +213,7 @@ def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[s
             external_id=external_id,
             title=payload.title,
             company=payload.company,
-            location=payload.location or "Ottawa, ON",
+            location=payload.location,
             url=payload.url,
             platform=payload.platform,
             stage=PipelineStage.confirmed.value,

@@ -570,7 +570,7 @@ def autonomous_status(db: DbSession) -> dict[str, object]:
 
 
 @api.get("/api/certification/dossier")
-def get_certification_dossier() -> dict[str, object]:
+def get_certification_dossier(db: DbSession) -> dict[str, object]:
     import json
 
     from app.certification_system import DEFAULT_DOSSIER_PATH, build_certification_dossier
@@ -583,7 +583,10 @@ def get_certification_dossier() -> dict[str, object]:
     # A GET is read-only: rebuild into a throwaway directory so a missing or unreadable
     # stored dossier never causes this request to write the committed evidence file.
     with tempfile.TemporaryDirectory(prefix="hunterx-dossier-") as scratch:
-        return build_certification_dossier(output_path=Path(scratch) / "certification-dossier.json")
+        return build_certification_dossier(
+            output_path=Path(scratch) / "certification-dossier.json",
+            candidate_name=verified_profile(db).full_name,
+        )
 
 
 @api.get("/api/vault/catalog", response_model=VaultCatalogOut)
@@ -612,9 +615,10 @@ def _work_authorization_label(data: dict[str, Any]) -> str:
     """One verified work-authorization fact as text; never adds a status the fact lacks."""
     country = str(data.get("country") or "").strip()
     status = str(data.get("status") or "").strip()
+    prefix = f"{country}: " if country else ""
     if not data.get("authorized"):
-        return f"{country}: not authorized" if country else ""
-    label = f"{country}: {status}" if status else f"{country}: authorized"
+        return f"{prefix}not authorized" if country else ""
+    label = prefix + (status or "authorized")
     if data.get("requires_sponsorship") is False:
         label += " without sponsorship"
     elif data.get("requires_sponsorship") is True:
@@ -843,7 +847,9 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
         # it never overwrites the committed evidence/hunterx-certification-dossier.json.
         with tempfile.TemporaryDirectory(prefix="hunterx-diagnostics-") as scratch:
             dossier = build_certification_dossier(
-                db_path=db_path, output_path=Path(scratch) / "certification-dossier.json"
+                db_path=db_path,
+                output_path=Path(scratch) / "certification-dossier.json",
+                candidate_name=profile.full_name,
             )
         dossier_summary = {
             "status": dossier.get("overall_certification_status"),

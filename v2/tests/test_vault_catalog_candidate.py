@@ -127,3 +127,15 @@ def test_handler_has_no_literal_candidate_values():
         }
         literals -= {ast.get_docstring(funcs[name])}
         assert literals <= allowed, sorted(literals - allowed)
+
+
+def test_work_authorization_without_country_has_no_leading_colon(env):
+    client, session_factory = env
+    with session_factory() as session:
+        add_fact(session, "work_authorization", {"country": "CA", "authorized": True}, verified=True)
+    assert main._work_authorization_label({"country": "", "authorized": True}) == "authorized"
+    assert main._work_authorization_label({"authorized": True, "status": "Citizen"}) == "Citizen"
+    assert main._work_authorization_label({"authorized": True, "requires_sponsorship": False}) == (
+        "authorized without sponsorship"
+    )
+    assert _candidate(client)["work_authorization"] == "CA: authorized"
