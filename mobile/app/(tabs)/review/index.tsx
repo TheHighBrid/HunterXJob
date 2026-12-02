@@ -3,6 +3,7 @@ import { useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 
 import { api, describeError } from "@/api/client";
+import { describeRevalidateResult } from "@/reviews";
 import type { ReviewTask } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { Banner } from "@/components/Banner";
@@ -74,13 +75,7 @@ export default function ReviewQueueScreen() {
     setRevalidating(true);
     try {
       const res = await api.revalidateReviews();
-      const resolvedCount = res.resolved ?? res.revalidated ?? 0;
-      const remainingCount = res.retained ?? res.remaining_open ?? 0;
-      if (resolvedCount > 0) {
-        notify("Vault Recheck", `Resolved ${resolvedCount} review task(s)! Remaining open: ${remainingCount}`);
-      } else {
-        notify("Vault Recheck", `Checked ${res.examined ?? 0} open task(s). Remaining open: ${remainingCount}.`);
-      }
+      notify("Vault Recheck", describeRevalidateResult(res).summary);
       await refresh();
     } catch (err) {
       notify("Recheck Error", describeError(err));

@@ -14,6 +14,7 @@ import {
 } from "react-native";
 
 import { api, describeError } from "@/api/client";
+import { describeRevalidateResult } from "@/reviews";
 import type { BlockedField, ReviewAction, ReviewTaskDetail } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { Banner } from "@/components/Banner";
@@ -205,10 +206,19 @@ function InteractiveBlockedFieldsCard({
     setFeedback(null);
     try {
       const res = await api.revalidateReviews([task.id]);
-      const resolvedCount = res.resolved ?? res.revalidated ?? 0;
-      if (resolvedCount > 0) {
-        setFeedback("✓ Task resolved! Application automatically promoted to Ready to Apply.");
-        notify("Review Resolved", "All questions satisfied against Vault. Job promoted to Ready to Apply!");
+      const view = describeRevalidateResult(res);
+      if (view.resolved > 0) {
+        setFeedback(
+          view.promotedToReady > 0
+            ? "✓ Task resolved! Application automatically promoted to Ready to Apply."
+            : "✓ Task resolved against the Answer Vault."
+        );
+        notify(
+          "Review Resolved",
+          view.promotedToReady > 0
+            ? "All questions satisfied against Vault. Job promoted to Ready to Apply!"
+            : "All questions satisfied against Vault."
+        );
       } else {
         setFeedback("Rechecked against Vault. Save an answer above or click Mark as Resolved below.");
       }
