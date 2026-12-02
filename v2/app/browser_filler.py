@@ -1042,7 +1042,11 @@ async def _collect_read_only_evidence(
         submit_events = await _submit_attempts(page, read_only_evidence)
         unreadable_frames = list(read_only_evidence.get("unreadable_frames") or [])
     except Exception as exc:
-        logger.debug("Could not read submit attempts: %s", type(exc).__name__)
+        logger.debug(
+            "Could not read submit attempts: %s",
+            type(exc).__name__,
+            exc_info=logger.isEnabledFor(logging.DEBUG) and _traceback_is_safe(exc),
+        )
     if network_log is not None:
         read_only_evidence.update(network_log.summary())
     read_only_evidence["submit_events"] = submit_events
