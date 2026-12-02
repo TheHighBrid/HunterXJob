@@ -16,6 +16,7 @@ from app.answer_vault import (
     FieldRequest,
     ResolutionStatus,
     _implicit_marketing_default,
+    is_marketing_consent_field,
 )
 from app.form_engine import ControlType, FormControl, plan_fill
 from app.truth_guard import classify_consent_field
@@ -314,3 +315,40 @@ def test_adversarial_sensitive_question_used_as_key_is_not_marketing_default(key
     assert resolved.reason == "no answer stored"
     # Not a known sensitive alias, so tier logic still ran (low, not the marketing default).
     assert resolved.sensitivity_level is not None
+
+
+EXPERIENCE_QUESTIONS_NOT_MARKETING_CONSENT = (
+    "Have you run marketing email campaigns?",
+    "Describe your experience managing company newsletters",
+    "Years of experience with marketing emails",
+    "Have you written marketing emails for B2B clients?",
+)
+
+CONSENT_WORDING_MARKETING_CONTROLS = (
+    "I would like to receive marketing emails",
+    "Opt in to company newsletters",
+    "Yes, subscribe me to marketing email updates",
+    "I consent to receive marketing communications",
+)
+
+
+@pytest.mark.parametrize("question", EXPERIENCE_QUESTIONS_NOT_MARKETING_CONSENT)
+def test_experience_questions_are_not_marketing_consent_fields(question: str) -> None:
+    """Experience questions that mention marketing email/newsletters are not opt-ins."""
+    assert is_marketing_consent_field(question, question) is False
+    assert classify_consent_field(question, question) != "marketing"
+    policy = load_master_policy(force_reload=True)
+    item, _score = policy.find_match(question)
+    assert item is None or item.key != "marketing_consent"
+
+
+@pytest.mark.parametrize("question", CONSENT_WORDING_MARKETING_CONTROLS)
+def test_consent_wording_controls_still_map_to_marketing_consent(question: str) -> None:
+    """Opt-in / subscribe / receive / consent wording next to marketing topics still maps."""
+    assert is_marketing_consent_field(question, question) is True
+    assert classify_consent_field(question, question) == "marketing"
+    policy = load_master_policy(force_reload=True)
+    item, score = policy.find_match(question)
+    assert item is not None
+    assert item.key == "marketing_consent"
+    assert score == 100.0

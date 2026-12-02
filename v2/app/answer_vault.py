@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
@@ -254,7 +255,8 @@ _KEY_ALIASES = {
 
 MARKETING_CONSENT_KEY = "marketing_consent"
 
-_MARKETING_FIELD_MARKERS = (
+# Markers that already name a marketing opt-in (key-like). Substring match is enough.
+_MARKETING_CONSENT_SHAPED_MARKERS = (
     "consent[marketing]",
     "marketing_consent",
     "marketing-consent",
@@ -263,11 +265,36 @@ _MARKETING_FIELD_MARKERS = (
     "marketing-opt-in",
     "marketing opt-in",
     "marketing opt in",
-    "marketing updates",
-    "company newsletters",
-    "recruiting news",
+)
+
+# Topic phrases that also appear in experience questions. These only count as a
+# marketing-consent field when consent/opt-in wording sits next to the phrase.
+_MARKETING_TOPIC_MARKERS = (
+    "marketing communications",
+    "marketing communication",
     "marketing emails",
     "marketing email",
+    "company newsletters",
+    "recruiting news",
+    "marketing updates",
+)
+
+# Window around a topic marker in which consent/opt-in wording must appear.
+_CONSENT_WORDING_WINDOW = 80
+
+_CONSENT_WORDING_RE = re.compile(
+    r"(?:"
+    r"opt[\s-]?ins?|opt[\s-]?outs?|"
+    r"unsubscribe|subscribe|"
+    r"sign\s+me\s+up|"
+    r"would\s+you\s+like\s+to\s+receive|"
+    r"i(?:\s+would|'d)\s+like\s+to\s+receive|"
+    r"permission\s+to\s+(?:send|contact)|"
+    r"\bconsent\b|"
+    r"\bagree\s+to\b|"
+    r"\breceiv(?:e|ing)\b"
+    r")",
+    re.IGNORECASE,
 )
 
 
@@ -276,12 +303,43 @@ def _canonical_key(key: str) -> str:
     return _KEY_ALIASES.get(normalized, normalized)
 
 
+def _topic_marker_with_adjacent_consent(blob: str) -> bool:
+    """True if a marketing topic phrase has consent/opt-in wording next to it.
+
+    Fail closed: a topic phrase with no nearby consent wording is not an opt-in.
+    """
+    lowered = blob.lower()
+    for marker in _MARKETING_TOPIC_MARKERS:
+        start = 0
+        while True:
+            idx = lowered.find(marker, start)
+            if idx < 0:
+                break
+            lo = max(0, idx - _CONSENT_WORDING_WINDOW)
+            hi = min(len(lowered), idx + len(marker) + _CONSENT_WORDING_WINDOW)
+            if _CONSENT_WORDING_RE.search(lowered[lo:hi]):
+                return True
+            start = idx + len(marker)
+    return False
+
+
 def is_marketing_consent_field(key: str = "", label: str = "") -> bool:
-    """True when a form field is a marketing opt-in, not general terms consent."""
+    """True when a form field is a marketing opt-in, not general terms consent.
+
+    Key aliases such as ``consent[marketing]`` still match on the canonical key
+    alone. Label/text matches require either a consent-shaped marker or a
+    marketing topic phrase with adjacent opt-in / subscribe / receive / consent
+    wording. Experience questions that merely mention marketing email or
+    newsletters do not match.
+    """
     if key and _canonical_key(key) == MARKETING_CONSENT_KEY:
         return True
     blob = f"{key} {label}".strip().lower()
-    return any(marker in blob for marker in _MARKETING_FIELD_MARKERS)
+    if not blob:
+        return False
+    if any(marker in blob for marker in _MARKETING_CONSENT_SHAPED_MARKERS):
+        return True
+    return _topic_marker_with_adjacent_consent(blob)
 
 
 def _implicit_marketing_default(key: str) -> bool:
