@@ -1,9 +1,9 @@
-"""Shared pytest fixtures: temp SQLite DB, TestClient, fake LLM provider."""
+"""Shared pytest fixtures: temp SQLite DB, TestClient, fake LLM provider, mocked macOS Keychain."""
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -11,6 +11,27 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 TEST_API_KEY = "test-api-key-0123456789"
+
+# Mock KeychainVault before any test module imports it, so no test ever runs the
+# macOS `security` command (Phase 5). Every test sees the same mocked instance.
+_patcher = patch("app.services.keychain_vault.KeychainVault")
+_mock_vault_class = _patcher.start()
+_mock_instance = MagicMock()
+_mock_vault_class.return_value = _mock_instance
+_mock_instance.retrieve_secret.return_value = "mocked_secret"
+_mock_instance.store_secret.return_value = True
+_mock_instance.delete_secret.return_value = True
+
+
+def pytest_unconfigure(config):
+    """Stop the KeychainVault patcher when pytest finishes."""
+    _patcher.stop()
+
+
+@pytest.fixture()
+def mock_keychain_instance():
+    """Provide access to the mocked KeychainVault instance."""
+    return _mock_instance
 
 
 @pytest.fixture()

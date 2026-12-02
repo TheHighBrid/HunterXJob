@@ -8,15 +8,18 @@ import { Badge } from "@/components/Badge";
 import { Banner } from "@/components/Banner";
 import { Card, Muted, Row } from "@/components/Card";
 import { LinkedPostingsCard, LivenessBadge, LivenessCard } from "@/components/DiscoveryCards";
+import { useLiveConfirm } from "@/components/LiveConfirmModal";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { ScreenContainer } from "@/components/ScreenContainer";
 import { ErrorView, LoadingView } from "@/components/StatusViews";
 import { linkedLabel, livenessBadgeStatus, sourceLabel } from "@/discovery";
 import { useApiResource } from "@/hooks/useApiResource";
 import { confirmAsync, notify } from "@/lib/confirm";
+import { isExactLiveConfirmation, LIVE_CONFIRMATION_PHRASE } from "@/safety";
 import { useSubscription, MAX_DAILY_FREE_APPLICATIONS } from "@/store/subscription";
 import { matchScoreColor, stageColor, useTheme } from "@/theme";
 import { formatDateTime, formatScore, humanize } from "@/utils/format";
+import { DRY_RUN_VERIFIED_TITLE, dryRunVerifiedBody, JOB_TIMELINE_TITLE } from "@/uiCopy";
 
 const FORM_STATE_COPY: Record<FormStatus["state"], string> = {
   no_application: "Not shortlisted yet, so no form has been checked.",
@@ -132,6 +135,7 @@ function ExecutionCommandCard({
 }) {
   const theme = useTheme();
   const router = useRouter();
+  const liveConfirm = useLiveConfirm();
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [execBanner, setExecBanner] = useState<{ tone: "info" | "warning" | "danger"; text: string } | null>(null);
 
@@ -150,10 +154,19 @@ function ExecutionCommandCard({
     job.form_status.state === "blocked";
 
   async function handleRunAutonomous(dryRun: boolean) {
+    let liveConfirmation: string | undefined;
+    if (!dryRun) {
+      const phrase = await liveConfirm.requestLiveConfirm();
+      if (!isExactLiveConfirmation(phrase)) {
+        notify("Live run cancelled", `Type "${LIVE_CONFIRMATION_PHRASE}" exactly to confirm a live application. Nothing was sent.`);
+        return;
+      }
+      liveConfirmation = LIVE_CONFIRMATION_PHRASE;
+    }
     setBusyAction(dryRun ? "dry_run" : "submit_live");
     setExecBanner(null);
     try {
-      const res = await api.runJobAutonomous(job.id, dryRun);
+      const res = await api.runJobAutonomous(job.id, dryRun, liveConfirmation);
       await refresh();
       if (res.submitted) {
         setExecBanner({
@@ -166,7 +179,7 @@ function ExecutionCommandCard({
           tone: "info",
           text: `✓ Browser dry-run verified all fields cleanly on ${res.platform}. Stage: ${humanize(res.stage || "ready_to_apply")}.`,
         });
-        notify("Dry-Run Verified ✓", `All fields on ${job.company} filled and verified cleanly.`);
+        notify(DRY_RUN_VERIFIED_TITLE, dryRunVerifiedBody(job.company));
       } else {
         setExecBanner({
           tone: "warning",
@@ -254,6 +267,8 @@ function ExecutionCommandCard({
         : theme.primary;
 
   return (
+    <>
+    {liveConfirm.modal}
     <Card
       title="Application Execution & Command Deck"
       accentColor={accent}
@@ -370,6 +385,7 @@ function ExecutionCommandCard({
         />
       ) : null}
     </Card>
+    </>
   );
 }
 
@@ -470,7 +486,7 @@ function ApplicationCard({ application, jobId }: { application: JobDetail["appli
 function TimelineCard({ events }: { events: JobDetail["events"] }) {
   const theme = useTheme();
   return (
-    <Card title="Timeline">
+    <Card title={JOB_TIMELINE_TITLE}>
       {events.length === 0 ? <Muted>No events.</Muted> : null}
       {events.slice(0, 15).map((event) => (
         <View key={`${event.created_at}-${event.from_stage ?? ""}-${event.to_stage}`} style={styles.event}>

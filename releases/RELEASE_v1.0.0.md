@@ -1,18 +1,18 @@
 # HunterXJob Android v1.0.0 Release
 
 **Package:** `com.hunterxjob.app`  
-**Version:** `1.2.1` (VersionCode `5`)  
+**Version:** Current app `1.2.2` (VersionCode `6`) is published as `HunterXJob-v1.2.2-android.apk` on the [v1.2.2-android release](https://github.com/TheHighBrid/HunterXJob/releases/tag/v1.2.2-android); the original v1.0.0 build is `1.0.0` (VersionCode `1`).  
 **Target SDK:** Android 14 (API 34)  
 **Min SDK:** Android 7.0+ (API 24)  
 **Signatures:** Scheme V2 (Production Keystore)  
 **Artifact:** [`HunterXJob-v1.0.0.apk`](./HunterXJob-v1.0.0.apk) (82.45 MB)  
-**SHA-256 Checksum:** `41f35362d3ff35ae61cd87f716bc355d7f37c21ac54bf9af03df4b30010c7563`
+**SHA-256 Checksum:** `41f35362d3ff35ae61cd87f716bc355d7f37c21ac54bf9af03df4b30010c7563` (recorded for a local build that is not in this repository and matches no published release asset; its version is unverified)
 
 ---
 
 ## 🚀 Overview
 
-HunterXJob v1.0.0 is the official mobile client for the HunterXJob autonomous job search and application platform. It connects securely to the HunterXJob backend engine to search job boards, score candidate fit, preview application forms, and manage review queues directly from your Android device.
+The current Android app version is 1.2.2 (versionCode 6), as declared in `mobile/app.json`. HunterXJob v1.0.0 originally shipped as the official mobile client for the HunterXJob autonomous job search and application platform. It connects securely to the HunterXJob backend engine to search job boards, score candidate fit, preview application forms, and manage review queues directly from your Android device.
 
 ---
 

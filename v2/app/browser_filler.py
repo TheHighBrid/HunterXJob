@@ -12,15 +12,23 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
+import ipaddress
 import logging
 import re
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.form_engine import phone_values_equivalent
+from app.greenhouse_browser import (
+    SUBMIT_MONITOR_JS,
+    _NetworkLog,
+    _ReadOnlyRouter,
+    _submit_attempts,
+)
 from app.knowledge_book import enforce_length_constraints
 from app.question_catalog import (
     OptionRecord,
@@ -33,9 +41,26 @@ from app.question_catalog import (
 logger = logging.getLogger(__name__)
 
 
+class _PlaywrightUnavailableError(Exception):
+    """Stand-in for ``playwright.async_api.Error`` when the optional extra is not installed."""
+
+
+def _traceback_is_safe(exc: BaseException) -> bool:
+    """Return whether the traceback of a swallowed exception may be logged.
+
+    Playwright error messages embed a call log that echoes typed text and any selector
+    built from an answer, so for those errors only the exception type is logged.
+    """
+    try:
+        from playwright.async_api import Error as playwright_error
+    except ImportError:
+        playwright_error = _PlaywrightUnavailableError
+    return not isinstance(exc, playwright_error)
+
+
 def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
     """Dynamically fetch the active champion agent harness config in real time without restarting the daemon.
-    
+
     Queries the database for the active champion of the specified project. If the database
     is unavailable or no champion exists, returns an empty configuration dict gracefully.
     """
@@ -47,8 +72,8 @@ def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
             champion = get_current_champion(session, project=project)
             if champion and champion.harness_config:
                 return dict(champion.harness_config)
-    except Exception as exc:
-        logger.debug("Failed fetching active champion harness in real time: %s", exc)
+    except Exception:
+        logger.debug("Failed fetching active champion harness in real time", exc_info=True)
     return {}
 
 
@@ -91,6 +116,11 @@ class FormFillResult:
     post_submit_screenshot_path: str | None = None
     post_submit_screenshot_sha256: str | None = None
     error: str | None = None
+    submit_events: list[dict[str, Any]] = field(default_factory=list)
+    unreadable_frames: list[str] = field(default_factory=list)
+    non_get_attempts: int = 0
+    aborted_requests: int = 0
+    browser_evidence: dict[str, Any] = field(default_factory=dict)
 
 
 def _file_record(path: Path, key: str) -> FileAttachmentRecord:
@@ -177,6 +207,7 @@ async def _find_input_in_target(
                 if await loc.count() > 0 and await loc.first.is_visible():
                     return loc.first, f"champion:{sel}"
             except Exception:
+                logger.debug("Champion selector probe failed for key=%s", key, exc_info=True)
                 continue
 
     # Location specialized locator (Ashby _systemfield_location, Greenhouse, Workable)
@@ -192,7 +223,7 @@ async def _find_input_in_target(
             if await loc_candidates.count() > 0 and await loc_candidates.first.is_visible():
                 return loc_candidates.first, "specialized:location_input"
         except Exception:
-            pass
+            logger.debug("Location input probe failed for key=%s", key, exc_info=True)
 
     # Phone country specialized locator (Greenhouse #country React-Select / select)
     if key.lower() in ("phone_country", "country_code"):
@@ -204,7 +235,7 @@ async def _find_input_in_target(
             if await country_candidates.count() > 0 and await country_candidates.first.is_visible():
                 return country_candidates.first, "specialized:phone_country"
         except Exception:
-            pass
+            logger.debug("Phone country probe failed for key=%s", key, exc_info=True)
 
     # 0a. Check for button option toggles (e.g. Ashby yes/no buttons)
     if value_hint is not None:
@@ -213,8 +244,8 @@ async def _find_input_in_target(
         try:
             if await btn_loc.count() > 0 and await btn_loc.first.is_visible():
                 return btn_loc.first, f'button[data-option="{v_str}"]'
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Button option probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 0b. Check for data-field-path container (Ashby standard container)
     for k in (key, key_camel):
@@ -231,9 +262,13 @@ async def _find_input_in_target(
                     for b_idx in range(await btns.count()):
                         btn_el = btns.nth(b_idx)
                         b_text = (await btn_el.inner_text()).strip().lower()
-                        if b_text == v_str or (v_str in ("yes", "true", "1") and b_text == "yes") or (v_str in ("no", "false", "0") and b_text == "no"):
-                            if await btn_el.is_visible():
-                                return btn_el, f'[data-field-path="{k}"] button:{b_text}'
+                        text_hit = (
+                            b_text == v_str
+                            or (v_str in ("yes", "true", "1") and b_text == "yes")
+                            or (v_str in ("no", "false", "0") and b_text == "no")
+                        )
+                        if text_hit and await btn_el.is_visible():
+                            return btn_el, f'[data-field-path="{k}"] button:{b_text}'
                     # Check radio or checkbox buttons inside container matching value_hint
                     c_options = container.locator('input[type="radio"], input[type="checkbox"]')
                     co_count = await c_options.count()
@@ -255,8 +290,8 @@ async def _find_input_in_target(
                 any_input = container.locator('input, select, textarea')
                 if await any_input.count() > 0:
                     return any_input.first, f'[data-field-path="{k}"] backing-input'
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Field-path container probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 0c. Check for radio or checkbox group matching key (e.g. Lever cards[...][field0], Ashby compound {option_id}_{field_id}, or Greenhouse question_123[] checkboxes)
     for k in (key, key_camel):
@@ -286,8 +321,8 @@ async def _find_input_in_target(
                                 opt_type = (await r.get_attribute("type")) or "choice"
                                 return r, f'{opt_type}:{k}={value_hint}'
                     return elements.first, f'choice:{k}'
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Choice group probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 1. Exact ID (snake_case and camelCase) using safe [id="..."] selector to support IDs starting with digits/UUIDs
     for k in (key, key_camel):
@@ -301,7 +336,7 @@ async def _find_input_in_target(
                         return child_input.first, f'[id="{k}"] {tag}->input'
                 return loc.first, f'[id="{k}"]'
         except Exception:
-            pass
+            logger.debug("Exact id probe failed for key=%s", key, exc_info=True)
 
     for part in key_parts:
         if len(part) >= 4:
@@ -315,7 +350,7 @@ async def _find_input_in_target(
                             return child_input.first, f'[id="{part}"] {tag}->input'
                     return loc.first, f'[id="{part}"]'
             except Exception:
-                pass
+                logger.debug("Compound id probe failed for key=%s", key, exc_info=True)
 
     # 2. Exact Name (snake_case and camelCase)
     for k in (key, key_camel):
@@ -324,7 +359,7 @@ async def _find_input_in_target(
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'[name="{k}"]'
         except Exception:
-            pass
+            logger.debug("Exact name probe failed for key=%s", key, exc_info=True)
 
     # 3. data-automation-id (Workday), data-qa, data-testid, data-ui (Workable)
     for k in (key, key_camel):
@@ -334,7 +369,7 @@ async def _find_input_in_target(
                 if await loc.count() > 0 and await loc.first.is_visible():
                     return loc.first, f'[{attr}*="{k}"]'
             except Exception:
-                pass
+                logger.debug("Attribute probe failed for key=%s", key, exc_info=True)
 
     # 4. Partial Name or ID (e.g. key in cards[...][field0] or Ashby compound UUIDs)
     for k in (key, key_camel):
@@ -343,7 +378,7 @@ async def _find_input_in_target(
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'name/id*="{k}"'
         except Exception:
-            pass
+            logger.debug("Partial name/id probe failed for key=%s", key, exc_info=True)
 
     # 5. Label text matching
     search_text = label_hint or key.replace("_", " ")
@@ -352,7 +387,7 @@ async def _find_input_in_target(
         if await by_label.count() > 0 and await by_label.first.is_visible():
             return by_label.first, f"label:{search_text}"
     except Exception:
-        pass
+        logger.debug("Label probe failed for key=%s", key, exc_info=True)
 
     # 6. Placeholder matching
     try:
@@ -360,7 +395,7 @@ async def _find_input_in_target(
         if await by_placeholder.count() > 0 and await by_placeholder.first.is_visible():
             return by_placeholder.first, f"placeholder:{search_text}"
     except Exception:
-        pass
+        logger.debug("Placeholder probe failed for key=%s", key, exc_info=True)
 
     # 7. Check if there's any element whose aria-label matches
     loc = page.locator(f'[aria-label*="{search_text}" i]')
@@ -418,7 +453,7 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
                 if await loc.count() > 0:
                     return loc.first, f"champion:{sel}"
             except Exception:
-                pass
+                logger.debug("Champion file selector probe failed for key=%s", key, exc_info=True)
 
     # Try direct id / name / data-qa / data-ui
     loc = page.locator(
@@ -428,7 +463,7 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
         if await loc.count() > 0:
             return loc.first, f'input[type="file"][name/id="{key}"]'
     except Exception:
-        pass
+        logger.debug("File input id/name probe failed for key=%s", key, exc_info=True)
 
     # Look for file inputs matching key or keywords
     keywords = ["resume", "cv"] if "resume" in key.lower() or "cv" in key.lower() else ["cover", "letter"]
@@ -492,8 +527,8 @@ async def _read_back_value(locator: Any, tag: str, control_type: str) -> Any:
             }"""
         )
         return custom_val or val
-    except Exception as exc:
-        logger.debug("Failed reading back value: %s", exc)
+    except Exception:
+        logger.debug("Failed reading back value", exc_info=True)
         return ""
 
 
@@ -505,7 +540,7 @@ async def _fill_input_by_heuristics(
     harness: dict[str, Any] | None = None,
 ) -> FieldFillReport:
     """Locate and fill a single form input using active champion selector overrides and heuristics.
-    
+
     Dynamically loads the promoted champion harness config in real time without restarting
     the daemon, executes champion-promoted selector overrides first, and falls back to
     robust heuristics.
@@ -590,7 +625,7 @@ async def _fill_input_by_heuristics(
             try:
                 await locator.scroll_into_view_if_needed()
             except Exception:
-                pass
+                logger.debug("Checkbox scroll_into_view failed for key=%s", key, exc_info=True)
             clicked_label = await locator.evaluate("""(el, targetChecked) => {
                 if (el.checked !== targetChecked) {
                     if (el.labels && el.labels[0]) {
@@ -609,6 +644,7 @@ async def _fill_input_by_heuristics(
                 try:
                     await locator.set_checked(bool_val)
                 except Exception:
+                    logger.debug("set_checked failed for key=%s; setting the DOM property", key, exc_info=True)
                     await locator.evaluate("""(el, checked) => {
                         el.checked = checked;
                         el.dispatchEvent(new Event('input', {bubbles: true}));
@@ -620,7 +656,7 @@ async def _fill_input_by_heuristics(
             try:
                 await locator.scroll_into_view_if_needed()
             except Exception:
-                pass
+                logger.debug("Radio scroll_into_view failed for key=%s", key, exc_info=True)
             clicked_label = await locator.evaluate("""el => {
                 if (el.labels && el.labels[0]) {
                     el.labels[0].click();
@@ -648,10 +684,10 @@ async def _fill_input_by_heuristics(
             max_l = dom_constraints.get("maxLen")
 
             if label:
-                min_m = re.search(r"min(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.I)
+                min_m = re.search(r"min(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.IGNORECASE)
                 if min_m:
                     min_l = max(min_l, int(min_m.group(1)))
-                max_m = re.search(r"max(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.I)
+                max_m = re.search(r"max(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.IGNORECASE)
                 if max_m:
                     max_l = int(max_m.group(1)) if not max_l else min(max_l, int(max_m.group(1)))
 
@@ -665,7 +701,7 @@ async def _fill_input_by_heuristics(
                     "el => el.getAttribute('role') === 'combobox' || (el.className && (el.className.includes('autocomplete') || el.className.includes('select__input'))) || !!el.closest('[data-field-path*=\"location\"], .select-shell, .select__container, [class*=\"select__control\"]')"
                 )
             except Exception:
-                pass
+                logger.debug("Combobox detection failed for key=%s", key, exc_info=True)
 
             if is_combobox:
                 try:
@@ -673,7 +709,13 @@ async def _fill_input_by_heuristics(
                     await locator.click()
                     await asyncio.sleep(0.2)
                     await locator.press_sequentially(val_str, delay=30)
-                except Exception:
+                except Exception as exc:
+                    logger.debug(
+                        "Typing into combobox failed for key=%s: %s; falling back to fill",
+                        key,
+                        type(exc).__name__,
+                        exc_info=_traceback_is_safe(exc),
+                    )
                     await locator.fill(val_str)
             else:
                 await locator.fill(val_str)
@@ -689,7 +731,7 @@ async def _fill_input_by_heuristics(
                     try:
                         controls_id = await locator.get_attribute("aria-controls") or await locator.get_attribute("aria-owns")
                     except Exception:
-                        pass
+                        logger.debug("aria-controls lookup failed for key=%s", key, exc_info=True)
 
                     opt_loc = None
                     if controls_id:
@@ -699,6 +741,7 @@ async def _fill_input_by_heuristics(
                             if await listbox_loc.count() > 0:
                                 opt_loc = listbox_loc.locator('[role="option"]:visible')
                         except Exception:
+                            logger.debug("Listbox lookup via aria-controls failed for key=%s", key, exc_info=True)
                             opt_loc = None
 
                     if opt_loc is None or await opt_loc.count() == 0:
@@ -728,8 +771,8 @@ async def _fill_input_by_heuristics(
                                     opt_count = await opt_loc.count()
                                     if opt_count > 0:
                                         break
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.debug("City-prefix retry failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
                     clicked_option = False
                     if opt_count > 0:
@@ -775,14 +818,18 @@ async def _fill_input_by_heuristics(
                                     norm_digits = re.sub(r"[^\d]", "", val_str)
                                     if norm_digits and len(norm_digits) >= 2:
                                         val_num = float(norm_digits)
-                                        val_k = int(round(val_num / 1000.0)) if val_num >= 1000 else int(round(val_num))
+                                        val_k = round(val_num / 1000.0) if val_num >= 1000 else round(val_num)
                                         nums = [int(n) for n in re.findall(r"\d+", text)]
                                         if nums:
                                             has_k = "k" in text
                                             ranges = nums if has_k else [n // 1000 if n >= 1000 else n for n in nums]
-                                            if len(ranges) == 1 and ((val_k >= ranges[0] and "+" in text) or val_k == ranges[0]):
-                                                score += 500.0
-                                            elif len(ranges) >= 2 and (ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]):
+                                            single_hit = len(ranges) == 1 and (
+                                                (val_k >= ranges[0] and "+" in text) or val_k == ranges[0]
+                                            )
+                                            span_hit = len(ranges) >= 2 and (
+                                                ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]
+                                            )
+                                            if single_hit or span_hit:
                                                 score += 500.0
 
                             if score > best_score:
@@ -811,9 +858,9 @@ async def _fill_input_by_heuristics(
                         try:
                             await locator.press("Escape")
                         except Exception:
-                            pass
-                except Exception:
-                    pass
+                            logger.debug("Escape press failed for key=%s", key, exc_info=True)
+                except Exception as exc:
+                    logger.debug("Combobox option selection failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
         # Read back for verification
         read_back = await _read_back_value(locator, tag, control_type)
@@ -846,9 +893,12 @@ async def _fill_input_by_heuristics(
             norm_val = normalize_text(val_str)
             norm_rb = normalize_text(read_back)
             # Location read-back matching: Ottawa, Ontario, Canada aliases
-            if "ottawa" in norm_rb or ("canada" in norm_rb and "ontario" in norm_rb):
-                matched = True
-            elif norm_val in norm_rb or norm_rb in norm_val:
+            if (
+                "ottawa" in norm_rb
+                or ("canada" in norm_rb and "ontario" in norm_rb)
+                or norm_val in norm_rb
+                or norm_rb in norm_val
+            ):
                 matched = True
             elif str(read_back).strip() and not any(us in norm_rb for us in ("california", "united states", "usa")):
                 # Any non-empty Canadian location read-back
@@ -890,6 +940,12 @@ async def _fill_input_by_heuristics(
         )
 
     except Exception as exc:
+        logger.debug(
+            "Field fill failed for key=%s: %s",
+            key,
+            type(exc).__name__,
+            exc_info=_traceback_is_safe(exc),
+        )
         return FieldFillReport(
             key=key,
             control_type=tag if tag in ("select", "textarea") else (control_type or "text"),
@@ -948,6 +1004,117 @@ async def launch_playwright_browser(playwright: Any, headless: bool = True) -> A
         raise
 
 
+def _is_loopback_url(url: str) -> bool:
+    """True only when the URL's parsed host is ``localhost`` or a loopback IP literal.
+
+    Never a string-prefix test: ``127.0.0.1.evil.example`` and ``localhost.evil.example``
+    are ordinary DNS names and are not loopback.
+    """
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _upload_origin_policy(verified_nav_url: str, verified_iframe_tenant: str | None) -> tuple[tuple[str, ...], str | None]:
+    """Return ``(tenant_allowlist, expected_origin)`` for the pre-upload origin check.
+
+    A loopback page (local test fixture) is pinned to its own exact origin; its tenant is
+    never guessed from the URL path. Every other page keeps the Phase 4 tenant allowlist,
+    falling back to the verified navigation origin when the tenant has none.
+    """
+    from app.adapter_runtime import detect_platform
+    from app.redirect_validator import allowed_origins_for_tenant
+
+    if not verified_iframe_tenant and _is_loopback_url(verified_nav_url):
+        return (), verified_nav_url
+    detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
+    tenant_allow = allowed_origins_for_tenant(detected_tenant, allow_loopback_http=True)
+    return tenant_allow, (None if tenant_allow else verified_nav_url)
+
+
+async def _create_fill_context(
+    browser: Any,
+    allow_live_submit: bool,
+    router: _ReadOnlyRouter | None,
+) -> Any:
+    """Create a browser context with read-only isolation guards when live submit is off."""
+    context_kwargs: dict[str, Any] = {
+        "locale": "en-CA",
+        "viewport": {"width": 1280, "height": 900},
+    }
+    if not allow_live_submit:
+        # Service workers can bypass context.route() and downloads can write artifacts.
+        context_kwargs["accept_downloads"] = False
+        context_kwargs["service_workers"] = "block"
+    context = await browser.new_context(**context_kwargs)
+    await context.add_init_script(
+        """
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+        window.chrome = window.chrome || { runtime: {} };
+        """
+    )
+    if not allow_live_submit:
+        await context.add_init_script(SUBMIT_MONITOR_JS)
+        if router is not None:
+            await context.route("**/*", router)
+    return context
+
+
+async def _collect_read_only_evidence(
+    page: Any,
+    read_only_evidence: dict[str, Any],
+    network_log: _NetworkLog | None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Collect frame submit attempts, unreadable frames, and network summary."""
+    submit_events: list[dict[str, Any]] = []
+    unreadable_frames: list[str] = []
+    try:
+        submit_events = await _submit_attempts(page, read_only_evidence)
+        unreadable_frames = list(read_only_evidence.get("unreadable_frames") or [])
+    except Exception as exc:
+        logger.debug(
+            "Could not read submit attempts: %s",
+            type(exc).__name__,
+            exc_info=logger.isEnabledFor(logging.DEBUG) and _traceback_is_safe(exc),
+        )
+    if network_log is not None:
+        read_only_evidence.update(network_log.summary())
+    read_only_evidence["submit_events"] = submit_events
+    read_only_evidence["unreadable_frames"] = unreadable_frames
+    return submit_events, unreadable_frames
+
+
+def _apply_read_only_fail_closed(
+    submit_error: str | None,
+    submit_events: list[dict[str, Any]],
+    unreadable_frames: list[str],
+    success: bool,
+    submitted: bool,
+) -> tuple[str | None, bool, bool]:
+    """Fail closed when read-only mode intercepted submit attempts or unreadable frames."""
+    isolation_failures: list[str] = []
+    if submit_events:
+        isolation_failures.append(
+            f"read-only session refused {len(submit_events)} form submission attempt(s)"
+        )
+    if unreadable_frames:
+        isolation_failures.append(
+            f"read-only session encountered {len(unreadable_frames)} unreadable/detached frame(s)"
+        )
+    if not isolation_failures:
+        return submit_error, success, submitted
+    reason_text = "; ".join(isolation_failures)
+    combined_error = f"{submit_error}; {reason_text}" if submit_error else reason_text
+    return combined_error, False, False
+
+
 async def fill_application_form(
     url: str,
     answers: dict[str, Any],
@@ -967,8 +1134,8 @@ async def fill_application_form(
     browser: Any | None = None,
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
-    from collections.abc import Collection
     from contextlib import AsyncExitStack
+
     from playwright.async_api import async_playwright
 
     labels = labels or {}
@@ -981,6 +1148,15 @@ async def fill_application_form(
     candidate_id: str | None = None
     post_sc_sha256: str | None = None
     submit_error: str | None = None
+    network_log = _NetworkLog() if not allow_live_submit else None
+    router = _ReadOnlyRouter(network_log, ()) if network_log is not None else None
+    read_only_evidence: dict[str, Any] = (
+        {"service_workers": "block", "accept_downloads": False}
+        if not allow_live_submit
+        else {}
+    )
+    submit_events: list[dict[str, Any]] = []
+    unreadable_frames: list[str] = []
 
     # If target_fields is provided, filter answers and files down to only targeted fields
     items_to_fill = answers
@@ -1000,30 +1176,30 @@ async def fill_application_form(
         if owns_browser:
             playwright = await stack.enter_async_context(async_playwright())
             browser = await launch_playwright_browser(playwright, headless=headless)
-        context = await browser.new_context(
-            locale="en-CA",
-            viewport={"width": 1280, "height": 900},
-        )
-        await context.add_init_script(
-            """
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            window.chrome = window.chrome || { runtime: {} };
-            """
-        )
+        context = await _create_fill_context(browser, allow_live_submit, router)
 
         if trace_path:
             trace_path.parent.mkdir(parents=True, exist_ok=True)
             await context.tracing.start(screenshots=True, snapshots=True, sources=True)
 
         page = await context.new_page()
+        if network_log is not None:
+            page.on(
+                "framenavigated",
+                lambda frame: network_log.navigations.append(frame.url[:300])
+                if frame == page.main_frame
+                else None,
+            )
 
+        verified_nav_url = url
+        verified_iframe_tenant: str | None = None
         try:
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
                     await page.wait_for_load_state("networkidle", timeout=4000)
                 except Exception:
-                    pass
+                    logger.debug("networkidle wait did not settle", exc_info=True)
 
                 # If an external wrapper page embeds a Greenhouse application iframe, navigate directly
                 if not any(ats in page.url.lower() for ats in ("greenhouse.io", "ashbyhq.com", "jobs.lever.co")):
@@ -1032,12 +1208,24 @@ async def fill_application_form(
                         if await gh_iframe.count() > 0:
                             iframe_src = await gh_iframe.first.get_attribute("src")
                             if iframe_src and iframe_src.startswith("http"):
-                                logger.info("Found embedded Greenhouse iframe %s; navigating directly", iframe_src)
-                                await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
+                                from app.redirect_validator import validate_redirect_origin
+
+                                origin_check = validate_redirect_origin(
+                                    iframe_src,
+                                    tenant="greenhouse",
+                                    allow_loopback_http=True,
+                                )
+                                if origin_check.allowed:
+                                    logger.info("Found embedded Greenhouse iframe %s; navigating directly", iframe_src)
+                                    await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
+                                    verified_nav_url = iframe_src
+                                    verified_iframe_tenant = "greenhouse"
+                                else:
+                                    logger.warning("Blocked embedded iframe redirect to %s: %s", iframe_src, origin_check.reason)
                     except Exception:
-                        pass
+                        logger.debug("Embedded Greenhouse iframe probe failed", exc_info=True)
             except Exception as e:
-                logger.warning("Navigation warning for %s: %s", url, e)
+                logger.warning("Navigation warning for %s: %s", url, e, exc_info=logger.isEnabledFor(logging.DEBUG))
 
             # Fetch latest promoted champion harness in real time for dynamic selector overrides
             champion_harness = get_current_champion_harness("hunterxjob")
@@ -1049,15 +1237,26 @@ async def fill_application_form(
                 label_hint = labels.get(key, "")
                 report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness)
                 # If element wasn't found on the page and required_fields is specified
-                if not report.matched and not report.selector_used:
-                    if required_fields is not None and key not in required_fields:
-                        # Extra unasked profile answer; do not penalize
-                        continue
+                extra_unasked = required_fields is not None and key not in required_fields
+                if not report.matched and not report.selector_used and extra_unasked:
+                    # Extra unasked profile answer; do not penalize
+                    continue
                 field_reports[key] = report
                 if not report.matched:
                     unmatched.append(key)
 
             # 2. Attach files (e.g. resume, cover_letter)
+            if target_files and verified_nav_url.startswith(("http://", "https://")):
+                from app.redirect_validator import validate_upload_origin
+
+                tenant_allow, expected_origin = _upload_origin_policy(verified_nav_url, verified_iframe_tenant)
+                validate_upload_origin(
+                    page.url,
+                    allowed_origins=tenant_allow or None,
+                    expected_origin=expected_origin,
+                    allow_loopback_http=True,
+                )
+
             for file_key, file_val in target_files.items():
                 file_path = Path(file_val)
                 if not file_path.is_file():
@@ -1070,7 +1269,7 @@ async def fill_application_form(
                     try:
                         await file_loc.dispatch_event("change", timeout=1000)
                     except Exception:
-                        pass
+                        logger.debug("change dispatch after upload failed for key=%s", file_key, exc_info=True)
                     record = _file_record(file_path, file_key)
                     files_attached.append(record)
                     file_report = FieldFillReport(
@@ -1111,9 +1310,8 @@ async def fill_application_form(
             if required_fields is not None:
                 for rk in required_fields:
                     rep = field_reports.get(rk)
-                    if not rep or not rep.matched:
-                        if rk not in unmatched:
-                            unmatched.append(rk)
+                    if (not rep or not rep.matched) and rk not in unmatched:
+                        unmatched.append(rk)
 
             # 3. Capture screenshot of filled form if requested
             sc_sha256 = None
@@ -1122,6 +1320,12 @@ async def fill_application_form(
                 screenshot_path.parent.mkdir(parents=True, exist_ok=True)
                 await page.screenshot(path=str(screenshot_path), full_page=True)
                 sc_sha256 = hashlib.sha256(screenshot_path.read_bytes()).hexdigest()
+
+            # 3b. Inspect every frame for refused submit attempts / unreadable frames in read-only mode
+            if not allow_live_submit:
+                submit_events, unreadable_frames = await _collect_read_only_evidence(
+                    page, read_only_evidence, network_log
+                )
 
             # 4. Live submission execution if enabled and no blocking unmatched fields
             blocking_unmatched = [
@@ -1155,6 +1359,15 @@ async def fill_application_form(
                     submit_error = sub_res.error
 
         except Exception as exc:
+            logger.warning(
+                "Form fill aborted: %s",
+                type(exc).__name__,
+                exc_info=logger.isEnabledFor(logging.DEBUG) and _traceback_is_safe(exc),
+            )
+            if not allow_live_submit:
+                submit_events, unreadable_frames = await _collect_read_only_evidence(
+                    page, read_only_evidence, network_log
+                )
             return FormFillResult(
                 url=url,
                 success=False,
@@ -1164,13 +1377,18 @@ async def fill_application_form(
                 unmatched_fields=unmatched,
                 files_attached=files_attached,
                 error=str(exc),
+                submit_events=submit_events,
+                unreadable_frames=unreadable_frames,
+                non_get_attempts=int(read_only_evidence.get("non_get_attempts") or 0),
+                aborted_requests=int(read_only_evidence.get("aborted") or 0),
+                browser_evidence=dict(read_only_evidence),
             )
         finally:
             if not headless and headed_pause_ms > 0:
                 try:
                     await page.wait_for_timeout(headed_pause_ms)
                 except Exception:
-                    pass
+                    logger.debug("Headed pause failed", exc_info=True)
             trace_sha256 = None
             if trace_path:
                 try:
@@ -1178,16 +1396,19 @@ async def fill_application_form(
                     if trace_path.is_file():
                         trace_sha256 = hashlib.sha256(trace_path.read_bytes()).hexdigest()
                 except Exception:
-                    pass
+                    logger.debug("Trace stop or hash failed", exc_info=True)
             try:
                 await context.close()
             except Exception:
-                pass
+                logger.debug("Browser context close failed", exc_info=True)
             if owns_browser:
                 try:
                     await browser.close()
                 except Exception:
-                    pass
+                    logger.debug("Browser close failed", exc_info=True)
+
+    non_get_attempts = int(read_only_evidence.get("non_get_attempts") or 0)
+    aborted_requests = int(read_only_evidence.get("aborted") or 0)
 
     filled_count = sum(1 for r in field_reports.values() if r.matched)
     total_attempted = len(field_reports)
@@ -1200,6 +1421,10 @@ async def fill_application_form(
 
     if allow_live_submit:
         success = success and submitted
+    else:
+        submit_error, success, submitted = _apply_read_only_fail_closed(
+            submit_error, submit_events, unreadable_frames, success, submitted
+        )
 
     return FormFillResult(
         url=url,
@@ -1219,4 +1444,9 @@ async def fill_application_form(
         post_submit_screenshot_path=str(post_submit_screenshot_path) if post_submit_screenshot_path else None,
         post_submit_screenshot_sha256=post_sc_sha256,
         error=submit_error,
+        submit_events=submit_events,
+        unreadable_frames=unreadable_frames,
+        non_get_attempts=non_get_attempts,
+        aborted_requests=aborted_requests,
+        browser_evidence=dict(read_only_evidence),
     )
