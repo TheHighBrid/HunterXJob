@@ -81,6 +81,7 @@ SENSITIVE_KEYS = frozenset({
     "pronouns",
     "sexual_orientation",
     "voluntary_self_identification",
+    "marketing_consent",
 })
 
 # Keys whose affirmative answer is never permitted without verified profile evidence.
@@ -211,6 +212,13 @@ _KEY_ALIASES = {
     "disclaimer_and_consent": "terms_consent",
     "terms_agreement": "terms_consent",
 
+    # Marketing opt-in is distinct from terms/privacy consent.
+    "consent[marketing]": "marketing_consent",
+    "consent_marketing": "marketing_consent",
+    "marketing_opt_in": "marketing_consent",
+    "marketing_opt-in": "marketing_consent",
+    "marketingconsent": "marketing_consent",
+
     # Social & Web Links
     "linkedin": "linkedin_url",
     "social_linkedin": "linkedin_url",
@@ -244,9 +252,49 @@ _KEY_ALIASES = {
 }
 
 
+MARKETING_CONSENT_KEY = "marketing_consent"
+
+_MARKETING_FIELD_MARKERS = (
+    "consent[marketing]",
+    "marketing_consent",
+    "marketing-consent",
+    "marketing consent",
+    "marketing_opt_in",
+    "marketing-opt-in",
+    "marketing opt-in",
+    "marketing opt in",
+    "marketing updates",
+    "company newsletters",
+    "recruiting news",
+    "marketing emails",
+    "marketing email",
+)
+
+
 def _canonical_key(key: str) -> str:
     normalized = key.strip().lower().replace(" ", "_")
     return _KEY_ALIASES.get(normalized, normalized)
+
+
+def is_marketing_consent_field(key: str = "", label: str = "") -> bool:
+    """True when a form field is a marketing opt-in, not general terms consent."""
+    if key and _canonical_key(key) == MARKETING_CONSENT_KEY:
+        return True
+    blob = f"{key} {label}".strip().lower()
+    return any(marker in blob for marker in _MARKETING_FIELD_MARKERS)
+
+
+def _implicit_marketing_default(key: str) -> bool:
+    """True for a concrete marketing form field with no stored answer.
+
+    The bare catalog key ``marketing_consent`` stays unanswered until the user
+    (or policy) stores an explicit value. Aliases such as ``consent[marketing]``
+    still default to No so a generic terms_consent answer cannot fill them.
+    """
+    raw = key.strip().lower()
+    if not raw or raw == MARKETING_CONSENT_KEY:
+        return False
+    return _canonical_key(key) == MARKETING_CONSENT_KEY
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +349,15 @@ class ResolvedAnswer:
     disposition: Disposition | None = None
 
 
+def _default_marketing_answer(key: str) -> ResolvedAnswer:
+    return ResolvedAnswer(
+        key=key,
+        status=ResolutionStatus.RESOLVED,
+        value="No",
+        reason="marketing opt-in defaults to no without an explicit answer",
+    )
+
+
 class AnswerVault:
     """Resolve application answers while preserving provenance.
 
@@ -329,7 +386,8 @@ class AnswerVault:
         self._records[_canonical_key(record.key)] = record
 
     def has(self, key: str) -> bool:
-        return _canonical_key(key) in self._records
+        canonical = _canonical_key(key)
+        return canonical in self._records or _implicit_marketing_default(key)
 
     def get(self, key: str) -> AnswerRecord | None:
         """Return the raw AnswerRecord for a canonical key, or None."""
@@ -341,6 +399,8 @@ class AnswerVault:
         key = _canonical_key(request.key)
         record = self._records.get(key)
         is_sensitive = request.sensitive if request.sensitive is not None else key in SENSITIVE_KEYS
+        if record is None and _implicit_marketing_default(request.key):
+            return _default_marketing_answer(key)
 
         # Determine sensitivity tier from record or defaults.
         tier = record.sensitivity_level if record and record.sensitivity_level else None
@@ -374,7 +434,7 @@ class AnswerVault:
         # --- v7: expiry check ---
         if record.expires_at is not None:
             try:
-                from datetime import datetime, UTC
+                from datetime import UTC, datetime
                 expires = record.expires_at
                 if isinstance(expires, str):
                     expires = datetime.fromisoformat(expires)
@@ -427,23 +487,22 @@ class AnswerVault:
                     verification_date=record.verification_date,
                     expires_at=record.expires_at,
                 )
-        elif key in TIER1_BOILERPLATE_KEYS:
+        elif key in TIER1_BOILERPLATE_KEYS and record.source is AnswerSource.IMPORTED:
             # Tier 1 keys: allow trusted sources, but IMPORTED still needs review
-            if record.source is AnswerSource.IMPORTED:
-                return ResolvedAnswer(
-                    key=key,
-                    status=ResolutionStatus.REVIEW,
-                    source=record.source,
-                    reason="Tier 1 boilerplate key with IMPORTED source requires verification",
-                    sensitivity_level=tier,
-                    value_type=record.value_type,
-                    source_fact_ids=record.source_fact_ids,
-                    en_label=record.en_label,
-                    fr_label=record.fr_label,
-                    version=record.version,
-                    verification_date=record.verification_date,
-                    expires_at=record.expires_at,
-                )
+            return ResolvedAnswer(
+                key=key,
+                status=ResolutionStatus.REVIEW,
+                source=record.source,
+                reason="Tier 1 boilerplate key with IMPORTED source requires verification",
+                sensitivity_level=tier,
+                value_type=record.value_type,
+                source_fact_ids=record.source_fact_ids,
+                en_label=record.en_label,
+                fr_label=record.fr_label,
+                version=record.version,
+                verification_date=record.verification_date,
+                expires_at=record.expires_at,
+            )
 
         # --- v7: minimum confidence ---
         # Tier 1 boilerplate keys accept lower confidence (0.5) for auto-resolution

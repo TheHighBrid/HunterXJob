@@ -31,6 +31,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.answer_vault import is_marketing_consent_field
 from app.profile import Fact, VerifiedProfile
 
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -568,3 +569,24 @@ def preflight_answer_policy(**kwargs):
     from app.answer_policy_readiness import build_answer_policy_readiness
 
     return build_answer_policy_readiness(**kwargs)
+
+
+def classify_consent_field(key: str = "", label: str = "") -> str:
+    """Classify a consent field as marketing, terms, or other."""
+    if is_marketing_consent_field(key, label):
+        return "marketing"
+    blob = f"{key} {label}".strip().lower()
+    terms_markers = (
+        "terms_consent",
+        "terms and conditions",
+        "privacy statement",
+        "privacy policy",
+        "privacy notice",
+        "i certify",
+        "i acknowledge",
+        "disclaimer",
+        "applicant declaration",
+    )
+    if any(marker in blob for marker in terms_markers):
+        return "terms"
+    return "other"
