@@ -15,13 +15,12 @@ from app.browser_filler import (
     _fill_input_by_heuristics,
     _find_input_in_target,
     choose_location_option,
-    css_escape,
-    css_id_selector,
     id_attribute_selector,
     location_readback_matches,
     phone_dial_code_readback_is_valid,
     split_idrefs,
 )
+from app.greenhouse_form import css_escape, css_id_selector
 
 
 def _legacy_id_attribute_selector(element_id: str) -> str:

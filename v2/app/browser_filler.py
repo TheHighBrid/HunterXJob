@@ -35,12 +35,6 @@ from app.greenhouse_form import (
     resolve_element_by_id,
     split_idrefs,
 )
-from app.greenhouse_form import (
-    css_escape as css_escape,
-)
-from app.greenhouse_form import (
-    css_id_selector as css_id_selector,
-)
 from app.knowledge_book import enforce_length_constraints
 from app.question_catalog import (
     OptionRecord,
