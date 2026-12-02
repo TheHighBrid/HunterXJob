@@ -76,6 +76,15 @@ def _contains_any(value: str, candidates: Iterable[str]) -> bool:
     )
 
 
+def _starts_word(normalized_text: str, normalized_term: str) -> bool:
+    """True when the term occurs at the start of a word (suffixes and plurals still match).
+
+    Both arguments are already normalized, so hyphens and punctuation are single spaces.
+    "aml" is not found in "streamline", "risk" not in "brisk", "credit" not in "accreditation".
+    """
+    return f" {normalized_term}" in f" {normalized_text}"
+
+
 def _keyword_matches(text: str, keywords: Iterable[str]) -> tuple[str, ...]:
     normalized = _normalize(text)
     if not normalized:
@@ -84,7 +93,7 @@ def _keyword_matches(text: str, keywords: Iterable[str]) -> tuple[str, ...]:
         dict.fromkeys(
             keyword
             for keyword in keywords
-            if keyword.strip() and (normalized_keyword := _normalize(keyword)) and normalized_keyword in normalized
+            if keyword.strip() and (normalized_keyword := _normalize(keyword)) and _starts_word(normalized, normalized_keyword)
         )
     )
 
@@ -277,7 +286,7 @@ def _title_alignment_matches(title: str, target_keywords: tuple[str, ...]) -> tu
     seen: set[str] = set()
     for kw in target_keywords:
         for syn in _TITLE_SYNONYMS.get(_normalize(kw), ()):
-            if syn not in seen and _contains_any(norm_title, (syn,)):
+            if syn not in seen and _starts_word(norm_title, _normalize(syn)):
                 seen.add(syn)
                 expanded.append(syn)
     return tuple(expanded)
