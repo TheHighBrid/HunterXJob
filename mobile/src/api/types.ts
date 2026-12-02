@@ -61,7 +61,7 @@ export type DeleteAnswerResult = Schemas["AnswerDeletedOut"];
 /** One QUESTION_CATALOG entry in GET /api/vault/catalog */
 export type VaultCatalogItem = Schemas["VaultCatalogItemOut"];
 
-/** Candidate block in GET /api/vault/catalog */
+/** Server's verified-profile candidate block in GET /api/vault/catalog; empty when no verified facts. */
 export type VaultCatalogCandidate = Schemas["VaultCandidateOut"];
 
 /** GET /api/vault/catalog — VaultCatalogOut */
