@@ -434,7 +434,7 @@ class AnswerVault:
         # --- v7: expiry check ---
         if record.expires_at is not None:
             try:
-                from datetime import datetime, UTC
+                from datetime import UTC, datetime
                 expires = record.expires_at
                 if isinstance(expires, str):
                     expires = datetime.fromisoformat(expires)
@@ -487,23 +487,22 @@ class AnswerVault:
                     verification_date=record.verification_date,
                     expires_at=record.expires_at,
                 )
-        elif key in TIER1_BOILERPLATE_KEYS:
+        elif key in TIER1_BOILERPLATE_KEYS and record.source is AnswerSource.IMPORTED:
             # Tier 1 keys: allow trusted sources, but IMPORTED still needs review
-            if record.source is AnswerSource.IMPORTED:
-                return ResolvedAnswer(
-                    key=key,
-                    status=ResolutionStatus.REVIEW,
-                    source=record.source,
-                    reason="Tier 1 boilerplate key with IMPORTED source requires verification",
-                    sensitivity_level=tier,
-                    value_type=record.value_type,
-                    source_fact_ids=record.source_fact_ids,
-                    en_label=record.en_label,
-                    fr_label=record.fr_label,
-                    version=record.version,
-                    verification_date=record.verification_date,
-                    expires_at=record.expires_at,
-                )
+            return ResolvedAnswer(
+                key=key,
+                status=ResolutionStatus.REVIEW,
+                source=record.source,
+                reason="Tier 1 boilerplate key with IMPORTED source requires verification",
+                sensitivity_level=tier,
+                value_type=record.value_type,
+                source_fact_ids=record.source_fact_ids,
+                en_label=record.en_label,
+                fr_label=record.fr_label,
+                version=record.version,
+                verification_date=record.verification_date,
+                expires_at=record.expires_at,
+            )
 
         # --- v7: minimum confidence ---
         # Tier 1 boilerplate keys accept lower confidence (0.5) for auto-resolution
