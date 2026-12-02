@@ -46,14 +46,10 @@ export type FactRemoved = Schemas["FactRemovedOut"];
 
 /**
  * POST /api/review-tasks/revalidate. The 200 body is the generated
- * RevalidateReviewResultOut schema (`details` included). Optional
- * `revalidated` and `remaining_open` are legacy fields still read by
- * current app callers; they are not on the generated schema.
+ * RevalidateReviewResultOut schema (`details` included). The server does
+ * not send top-level revalidated or remaining_open fields.
  */
-export type RevalidateReviewResult = Schemas["RevalidateReviewResultOut"] & {
-  revalidated?: number;
-  remaining_open?: number;
-};
+export type RevalidateReviewResult = Schemas["RevalidateReviewResultOut"];
 
 /**
  * Hand-written response shapes for routes whose FastAPI handlers return

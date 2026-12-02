@@ -29,8 +29,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
-from app.answer_vault import Disposition
 from app.profile import Fact, VerifiedProfile
 
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -321,12 +321,12 @@ def check_cover_letter(doc: dict, profile: VerifiedProfile, *, job_description: 
 
 # Credentials that must never be affirmatively claimed unless verified in profile facts.
 UNVERIFIED_CREDENTIAL_PATTERNS = {
-    "cpa": re.compile(r"\b(?:cpa|chartered\s+professional\s+accountant|certified\s+public\s+accountant)\b", re.I),
-    "cfa": re.compile(r"\b(?:cfa|chartered\s+financial\s+analyst)\b", re.I),
-    "pmp": re.compile(r"\b(?:pmp|project\s+management\s+professional)\b", re.I),
-    "p_eng": re.compile(r"\b(?:p\.?eng|professional\s+engineer)\b", re.I),
-    "bar": re.compile(r"\b(?:bar\s+admission|licensed\s+lawyer|licensed\s+attorney)\b", re.I),
-    "security_clearance": re.compile(r"\b(?:security\s+clearance|top\s+secret|secret\s+clearance)\b", re.I),
+    "cpa": re.compile(r"\b(?:cpa|chartered\s+professional\s+accountant|certified\s+public\s+accountant)\b", re.IGNORECASE),
+    "cfa": re.compile(r"\b(?:cfa|chartered\s+financial\s+analyst)\b", re.IGNORECASE),
+    "pmp": re.compile(r"\b(?:pmp|project\s+management\s+professional)\b", re.IGNORECASE),
+    "p_eng": re.compile(r"\b(?:p\.?eng|professional\s+engineer)\b", re.IGNORECASE),
+    "bar": re.compile(r"\b(?:bar\s+admission|licensed\s+lawyer|licensed\s+attorney)\b", re.IGNORECASE),
+    "security_clearance": re.compile(r"\b(?:security\s+clearance|top\s+secret|secret\s+clearance)\b", re.IGNORECASE),
 }
 
 
@@ -456,7 +456,7 @@ def enforce_answer_truthfulness(
 
 _NEGATION_RE = re.compile(
     r"\b(?:will\s+you\s+require|do\s+you\s+require|require|need|is\s+visa|visa\s+required|sponsorship\s+(?:required|needed))\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 # Question keys where the natural language phrasing is negated relative to the
@@ -503,7 +503,7 @@ def resolve_negated_boolean(
 
 _AMBIGUOUS_OPTION_RE = re.compile(
     r"\b(?:other|please\s+specify|describe|if\s+other|select\s+all|choose\s+one)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -525,12 +525,16 @@ def detect_ambiguous_option(
         return True, f"ambiguous option '{selected_label}' requires free-text specification"
 
     # Stable option ID present but rendered text doesn't match -> ambiguous.
-    if stable_option_id is not None and rendered_text is not None:
-        if stable_option_id.lower() not in rendered_text.lower() and selected_label.lower() not in rendered_text.lower():
-            return True, (
-                f"rendered text '{rendered_text}' does not match stable option ID '{stable_option_id}' "
-                f"or selected label '{selected_label}'"
-            )
+    if (
+        stable_option_id is not None
+        and rendered_text is not None
+        and stable_option_id.lower() not in rendered_text.lower()
+        and selected_label.lower() not in rendered_text.lower()
+    ):
+        return True, (
+            f"rendered text '{rendered_text}' does not match stable option ID '{stable_option_id}' "
+            f"or selected label '{selected_label}'"
+        )
 
     return False, None
 
@@ -539,7 +543,7 @@ def detect_ambiguous_option(
 
 _PREFER_NOT_TO_ANSWER_RE = re.compile(
     r"\b(?:prefer\s+not\s+to\s+(?:answer|disclose|say|respond|self)|decline\s+to\s+self.?identif|choose\s+not|wish\s+not|do\s+not\s+wish|don.?t\s+wish)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -550,6 +554,17 @@ def is_prefer_not_to_answer(value: Any, label_text: str = "") -> bool:
     val_str = str(value).strip().lower()
     if _PREFER_NOT_TO_ANSWER_RE.search(val_str):
         return True
-    if _PREFER_NOT_TO_ANSWER_RE.search(label_text or ""):
-        return True
-    return False
+    return bool(_PREFER_NOT_TO_ANSWER_RE.search(label_text or ""))
+
+
+def preflight_answer_policy(**kwargs):
+    """Fail-closed answer-policy readiness hook for browser-launch callers.
+
+    Returns the structured report from ``build_answer_policy_readiness``.
+    Callers must not open a browser when ``ready_for_browser_launch`` is
+    false. Wiring into ``browser_filler`` / ``greenhouse_browser`` /
+    submission paths is a handoff: those files are outside this claim.
+    """
+    from app.answer_policy_readiness import build_answer_policy_readiness
+
+    return build_answer_policy_readiness(**kwargs)
