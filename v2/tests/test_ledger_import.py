@@ -19,7 +19,7 @@ def _record(**overrides):
     record = {
         "schema_version": SCHEMA_VERSION,
         "record_id": "fake-x",
-        "source_system": "jobtomatik",
+        "source_system": "external-tracker",
         "company": "Example Co",
         "job_title": "Analyst",
         "job_url": "https://jobs.example.test/x",

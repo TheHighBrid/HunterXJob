@@ -2,6 +2,8 @@
 
 **HunterXJob** is an autonomous, self-hosted end-to-end job hunting and application engine designed for precision, strict truthfulness, and zero-touch operation.
 
+HunterXJob is the standalone end-to-end application engine. Its live path is implemented inside this repository; no external job-application engine may own or execute submission, browser handoff, retry, evidence, ledger, or state-machine operations. Existing safety gates remain mandatory. See [native live pathway](docs/LIVE_PATHWAY.md).
+
 It discovers live job postings, evaluates match scores against your verified profile, dynamically tailors ATS-friendly résumés and truthful cover letters, launches an interactive headless browser (Playwright) to fill application forms and attach files, resolves CAPTCHAs, executes verified submissions with cryptographic proof, prevents duplicate submissions across ATS platforms, and manages post-submission follow-ups.
 
 ---
