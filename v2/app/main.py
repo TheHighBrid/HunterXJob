@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -795,9 +796,13 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
 
     profile = verified_profile(db)
     try:
-        from app.certification_system import build_certification_dossier
         db_path = getattr(current, "database_file", None) or getattr(current, "database_path", None) or "./data/hunterxjob-v2.db"
-        dossier = build_certification_dossier(db_path=db_path)
+        # A GET export is read-only: build the dossier into a throwaway directory so
+        # it never overwrites the committed evidence/hunterx-certification-dossier.json.
+        with tempfile.TemporaryDirectory(prefix="hunterx-diagnostics-") as scratch:
+            dossier = build_certification_dossier(
+                db_path=db_path, output_path=Path(scratch) / "certification-dossier.json"
+            )
         dossier_summary = {
             "status": dossier.get("overall_certification_status"),
             "total_verified_submissions": dossier.get("evidence_ledger", {}).get("total_verified_submissions", 0),
