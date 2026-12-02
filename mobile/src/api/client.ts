@@ -235,8 +235,12 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
       confidence?: number;
       sensitive?: boolean;
     }) => post<SaveAnswerResult>("/api/answers", payload),
-    listAnswers: (scope?: string) =>
-      request<AnswerList>(`/api/answers?${scope ? "scope=" + encodeURIComponent(scope) : ""}`),
+    listAnswers: (scope?: string) => {
+      const query = scope ? `scope=${encodeURIComponent(scope)}` : "";
+      return query
+        ? request<AnswerList>(`/api/answers?${query}`)
+        : request<AnswerList>("/api/answers");
+    },
     deleteAnswer: (answerId: string) =>
       request<DeleteAnswerResult>(`/api/answers/${encodeURIComponent(answerId)}`, { method: "DELETE" }),
     vaultCatalog: () => request<VaultCatalog>("/api/vault/catalog"),
