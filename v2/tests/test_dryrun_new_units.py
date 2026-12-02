@@ -312,22 +312,16 @@ def _run_greenhouse_dryrun(fixture_server, tmp_path):
     )
 
 
-def test_greenhouse_upload_refused_without_fixture_allowlist(fixture_server, tmp_path):
-    """Fail-closed control: the loopback fixture is not a greenhouse origin by default."""
+def test_greenhouse_loopback_fixture_upload_pinned_to_own_origin(fixture_server, tmp_path):
+    """A loopback fixture page with no verified iframe tenant uploads only to its own origin.
+
+    The greenhouse tenant allowlist is not touched. A different loopback port is refused in
+    ``test_browser_filler_loopback_upload_origin.py``.
+    """
     result = _run_greenhouse_dryrun(fixture_server, tmp_path)
-    assert result.success is False
+    assert result.success is True
     assert result.submitted is False
-    assert "not in allowlist" in (result.error or "")
-    assert result.files_attached == []
-
-
-def test_greenhouse_upload_refused_for_other_loopback_port(fixture_server, tmp_path, monkeypatch):
-    """Allowlisting one loopback origin must not admit a different port."""
-    host, _, port = fixture_server.rpartition(":")
-    _allow_fixture_origin_for_greenhouse(monkeypatch, f"{host}:{int(port) + 1}")
-    result = _run_greenhouse_dryrun(fixture_server, tmp_path)
-    assert result.success is False
-    assert "not in allowlist" in (result.error or "")
+    assert len(result.files_attached) == 1
 
 
 def test_dryrun_greenhouse_unit(fixture_server, tmp_path, monkeypatch):
