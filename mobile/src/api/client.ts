@@ -29,6 +29,17 @@ import type {
   ServerSettings,
   SettingsPatch,
   Summary,
+  RevalidateReviewResult,
+  SaveAnswerResult,
+  AnswerList,
+  DeleteAnswerResult,
+  VaultCatalog,
+  VaultSimulateResult,
+  RunJobAutonomousResult,
+  AutonomousRunResult,
+  ApproveApplicationResult,
+  ExecuteApplyResult,
+  JobArtifacts,
 } from "./types";
 
 export type ApiErrorKind = "config" | "timeout" | "network" | "http" | "parse";
@@ -210,15 +221,7 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
     resolveTask: (id: string, resolution: ReviewResolution = "resolved") =>
       post<ReviewAction>(`/api/review-tasks/${encodeURIComponent(id)}/resolve`, { resolution }),
     revalidateReviews: (taskIds?: string[]) =>
-      post<{
-        examined?: number;
-        resolved?: number;
-        retained?: number;
-        promoted_to_ready?: number;
-        revalidated?: number;
-        remaining_open?: number;
-        details: any[];
-      }>("/api/review-tasks/revalidate", {
+      post<RevalidateReviewResult>("/api/review-tasks/revalidate", {
         task_ids: taskIds,
       }),
 
@@ -231,60 +234,35 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
       note?: string;
       confidence?: number;
       sensitive?: boolean;
-    }) => post<{ id: string; key: string; scope: string; source: string }>("/api/answers", payload),
+    }) => post<SaveAnswerResult>("/api/answers", payload),
     listAnswers: (scope?: string) =>
-      request<Array<{ id: string; key: string; value: string; source: string; scope: string; note: string }>>(
-        `/api/answers${scope ? `?scope=${encodeURIComponent(scope)}` : ""}`
-      ),
+      request<AnswerList>(`/api/answers?${scope ? "scope=" + encodeURIComponent(scope) : ""}`),
     deleteAnswer: (answerId: string) =>
-      request<{ deleted: boolean; id: string; key: string }>(`/api/answers/${encodeURIComponent(answerId)}`, { method: "DELETE" }),
-    vaultCatalog: () =>
-      request<{ catalog_size: number; items: any[]; candidate: any }>("/api/vault/catalog"),
+      request<DeleteAnswerResult>(`/api/answers/${encodeURIComponent(answerId)}`, { method: "DELETE" }),
+    vaultCatalog: () => request<VaultCatalog>("/api/vault/catalog"),
     simulateVault: (question: string, options?: string[]) =>
-      post<any>("/api/vault/simulate", { question, options }),
+      post<VaultSimulateResult>("/api/vault/simulate", { question, options }),
 
     runJobAutonomous: async (jobId: string, dryRun = true, liveConfirmation?: string) => {
       if (!dryRun) requireLiveConfirmation(liveConfirmation);
-      return post<{
-        job_id: string;
-        status: string;
-        submitted: boolean;
-        platform: string;
-        stage?: string;
-        evidence_sha256?: string;
-        error?: string;
-      }>(`/api/jobs/${encodeURIComponent(jobId)}/run-autonomous?dry_run=${dryRun ? "true" : "false"}`, undefined, 90000);
+      return post<RunJobAutonomousResult>(
+        `/api/jobs/${encodeURIComponent(jobId)}/run-autonomous?dry_run=${dryRun ? "true" : "false"}`,
+        undefined,
+        90000
+      );
     },
     runAutonomousBatch: async (live = false, liveConfirmation?: string) => {
       if (live) requireLiveConfirmation(liveConfirmation);
-      return post<{
-        started_at: string;
-        finished_at: string;
-        aborted_by_kill_switch: boolean;
-        candidates_considered: number;
-        shortlisted: number;
-        submitted_live: number;
-        verified_dry_runs: number;
-        skipped_duplicates: number;
-        errors: string[];
-      }>(`/api/autonomous/run?live=${live ? "true" : "false"}`, undefined, 120000);
+      return post<AutonomousRunResult>(`/api/autonomous/run?live=${live ? "true" : "false"}`, undefined, 120000);
     },
     approveApplication: (applicationId: string) =>
-      post<{ id: string; stage: string; job_stage: string }>(`/api/applications/${encodeURIComponent(applicationId)}/approve`),
+      post<ApproveApplicationResult>(`/api/applications/${encodeURIComponent(applicationId)}/approve`),
     executeApply: async (applicationId: string, liveConfirmation?: string) => {
       requireLiveConfirmation(liveConfirmation);
-      return post<{
-        status: string;
-        reason?: string;
-        detail?: string;
-        application_id: string;
-        submitted?: boolean;
-      }>(`/api/applications/${encodeURIComponent(applicationId)}/apply`, undefined, 60000);
+      return post<ExecuteApplyResult>(`/api/applications/${encodeURIComponent(applicationId)}/apply`, undefined, 60000);
     },
     jobArtifacts: (jobId: string) =>
-      request<{ job_id: string; artifacts: Array<{ name: string; size_bytes: number; url: string }> }>(
-        `/api/jobs/${encodeURIComponent(jobId)}/artifacts`
-      ),
+      request<JobArtifacts>(`/api/jobs/${encodeURIComponent(jobId)}/artifacts`),
 
     schedulerStatus: () => request<SchedulerStatus>("/api/scheduler/status"),
     cycles: (limit = 10) => request<Cycle[]>(`/api/scheduler/cycles?limit=${limit}`),
