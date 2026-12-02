@@ -23,8 +23,6 @@ const revalidateFixture = {
   retained: 2,
   promoted_to_ready: 1,
   details: [{ task_id: "task-1", outcome: "resolved" }],
-  revalidated: 2,
-  remaining_open: 2,
 } satisfies RevalidateReviewResult;
 
 // @ts-expect-error examined is required on RevalidateReviewResultOut
@@ -180,15 +178,13 @@ function expectKeys(obj: object, keys: string[]) {
 void _missingExamined;
 
 describe("typed API response fixtures", () => {
-  it("revalidateReviews matches RevalidateReviewResultOut plus optional legacy fields", () => {
+  it("revalidateReviews matches RevalidateReviewResultOut", () => {
     expectKeys(revalidateFixture, [
       "examined",
       "resolved",
       "retained",
       "promoted_to_ready",
       "details",
-      "revalidated",
-      "remaining_open",
     ]);
     expect(Array.isArray(revalidateFixture.details)).toBe(true);
     expect(revalidateFixture.examined).toBe(4);

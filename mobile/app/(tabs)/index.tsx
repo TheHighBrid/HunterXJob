@@ -3,6 +3,7 @@ import { useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { api, describeError } from "@/api/client";
+import { describeRevalidateResult } from "@/reviews";
 import type { Cycle } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { Banner } from "@/components/Banner";
@@ -107,9 +108,7 @@ export default function DashboardScreen() {
       "recheck_vault",
       async () => {
         const res = await api.revalidateReviews();
-        const resolved = res.resolved ?? res.revalidated ?? 0;
-        const retained = res.retained ?? res.remaining_open ?? 0;
-        notify("Answer Vault Recheck", `Auto-resolved ${resolved} task(s). Remaining open: ${retained}.`);
+        notify("Answer Vault Recheck", describeRevalidateResult(res).summary);
       }
     );
   }
