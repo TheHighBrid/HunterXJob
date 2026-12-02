@@ -64,8 +64,8 @@ def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
             champion = get_current_champion(session, project=project)
             if champion and champion.harness_config:
                 return dict(champion.harness_config)
-    except Exception as exc:
-        logger.debug("Failed fetching active champion harness in real time: %s", exc)
+    except Exception:
+        logger.debug("Failed fetching active champion harness in real time", exc_info=True)
     return {}
 
 
@@ -514,8 +514,8 @@ async def _read_back_value(locator: Any, tag: str, control_type: str) -> Any:
             }"""
         )
         return custom_val or val
-    except Exception as exc:
-        logger.debug("Failed reading back value: %s", exc)
+    except Exception:
+        logger.debug("Failed reading back value", exc_info=True)
         return ""
 
 
@@ -631,6 +631,7 @@ async def _fill_input_by_heuristics(
                 try:
                     await locator.set_checked(bool_val)
                 except Exception:
+                    logger.debug("set_checked failed for key=%s; setting the DOM property", key, exc_info=True)
                     await locator.evaluate("""(el, checked) => {
                         el.checked = checked;
                         el.dispatchEvent(new Event('input', {bubbles: true}));
@@ -695,7 +696,13 @@ async def _fill_input_by_heuristics(
                     await locator.click()
                     await asyncio.sleep(0.2)
                     await locator.press_sequentially(val_str, delay=30)
-                except Exception:
+                except Exception as exc:
+                    logger.debug(
+                        "Typing into combobox failed for key=%s: %s; falling back to fill",
+                        key,
+                        type(exc).__name__,
+                        exc_info=_traceback_is_safe(exc),
+                    )
                     await locator.fill(val_str)
             else:
                 await locator.fill(val_str)
@@ -721,6 +728,7 @@ async def _fill_input_by_heuristics(
                             if await listbox_loc.count() > 0:
                                 opt_loc = listbox_loc.locator('[role="option"]:visible')
                         except Exception:
+                            logger.debug("Listbox lookup via aria-controls failed for key=%s", key, exc_info=True)
                             opt_loc = None
 
                     if opt_loc is None or await opt_loc.count() == 0:
@@ -919,6 +927,12 @@ async def _fill_input_by_heuristics(
         )
 
     except Exception as exc:
+        logger.debug(
+            "Field fill failed for key=%s: %s",
+            key,
+            type(exc).__name__,
+            exc_info=_traceback_is_safe(exc),
+        )
         return FieldFillReport(
             key=key,
             control_type=tag if tag in ("select", "textarea") else (control_type or "text"),
@@ -1080,7 +1094,7 @@ async def fill_application_form(
                     except Exception:
                         logger.debug("Embedded Greenhouse iframe probe failed", exc_info=True)
             except Exception as e:
-                logger.warning("Navigation warning for %s: %s", url, e)
+                logger.warning("Navigation warning for %s: %s", url, e, exc_info=logger.isEnabledFor(logging.DEBUG))
 
             # Fetch latest promoted champion harness in real time for dynamic selector overrides
             champion_harness = get_current_champion_harness("hunterxjob")
@@ -1210,6 +1224,11 @@ async def fill_application_form(
                     submit_error = sub_res.error
 
         except Exception as exc:
+            logger.warning(
+                "Form fill aborted: %s",
+                type(exc).__name__,
+                exc_info=logger.isEnabledFor(logging.DEBUG) and _traceback_is_safe(exc),
+            )
             return FormFillResult(
                 url=url,
                 success=False,
