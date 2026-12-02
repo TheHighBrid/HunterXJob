@@ -89,6 +89,12 @@ def _keyword_matches(text: str, keywords: Iterable[str]) -> tuple[str, ...]:
     )
 
 
+def _is_ottawa_ncr(normalized_location: str) -> bool:
+    """True for Ottawa-Gatineau places; "Orleans" in "New Orleans" is not the Ontario suburb."""
+    without_new_orleans = _NEW_ORLEANS_RE.sub(" ", normalized_location)
+    return any(term in without_new_orleans for term in _OTTAWA_NCR_TERMS)
+
+
 def _bounded_score(value: float) -> float:
     return round(max(0.0, min(5.0, value)), 2)
 
@@ -97,6 +103,7 @@ _OTTAWA_NCR_TERMS = (
     "ottawa", "gatineau", "national capital region", "région de la capitale nationale",
     "outaouais", "kanata", "nepean", "gloucester", "hull", "orleans", "orléans",
 )
+_NEW_ORLEANS_RE = re.compile(r"\bnew\s+orleans\b")
 _REMOTE_TERMS = ("remote", "telework", "télétravail", "travail à distance", "à distance", "work from home", "wfh", "anywhere")
 _HYBRID_ON_SITE_TERMS = ("hybrid", "hybride", "on-site", "onsite", "sur place", "en présentiel", "in-person", "in office", "office-based")
 
@@ -110,6 +117,7 @@ _CANADA_GEO_RE = re.compile(
 )
 _FOREIGN_GEO_RE = re.compile(
     r"\b(?:united\s+states|u\.s\.a?\.?|usa|san\s+francisco|new\s+york|nyc|california|texas|"
+    r"new\s+orleans|louisiana|"
     r"seattle|chicago|boston|austin|denver|atlanta|miami|los\s+angeles|united\s+kingdom|"
     r"great\s+britain|england|london,\s*uk|ireland|dublin|germany|berlin|france|paris|"
     r"singapore|india|bangalore|bengaluru|australia|sydney|melbourne|mexico|brazil)\b"
@@ -300,7 +308,7 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
         or "100% remote" in desc_sample
         or "fully remote" in desc_sample
     )
-    is_ottawa_ncr = any(term in norm_location for term in _OTTAWA_NCR_TERMS)
+    is_ottawa_ncr = _is_ottawa_ncr(norm_location)
     ncr_targeted = any(
         _normalize(t) in {"ottawa", "gatineau", "national capital region", "région de la capitale nationale", "outaouais"}
         for t in context.target_locations

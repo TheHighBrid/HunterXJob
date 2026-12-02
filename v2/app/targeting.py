@@ -164,6 +164,8 @@ _OTTAWA_GATINEAU_TERMS = (
     "outaouais", "kanata", "nepean", "gloucester", "hull", "orléans", "orleans",
 )
 
+_NEW_ORLEANS_RE = re.compile(r"\bnew\s+orleans\b")
+
 _EXPLICIT_CANADA_REMOTE_RE = re.compile(
     r"\b(?:remote[\s,/-]+canada|canada[\s-]*wide|across\s+canada|anywhere\s+in\s+canada|"
     r"partout\s+au\s+canada|télétravail\s+(?:au\s+)?canada)\b",
@@ -171,7 +173,7 @@ _EXPLICIT_CANADA_REMOTE_RE = re.compile(
 )
 
 _FOREIGN_LOCATION_RE = re.compile(
-    r"\b(?:united states|états-unis|u\.s\.a?\.?|usa|california|texas|new york|seattle|chicago|"
+    r"\b(?:united states|états-unis|u\.s\.a?\.?|usa|california|texas|new york|new orleans|louisiana|louisiane|seattle|chicago|"
     r"boston|austin|denver|atlanta|miami|los angeles|united kingdom|royaume-uni|angleterre|london|londres|"
     r"ireland|dublin|germany|allemagne|berlin|france|paris|singapore|india|bangalore|bengaluru|"
     r"australia|sydney|melbourne|ontario, california)\b"
@@ -197,6 +199,12 @@ _REMOTE_LOC_TERMS = (
     "remote", "telework", "télétravail", "travail à distance", "à distance",
     "work from home", "wfh", "anywhere", "100% remote", "fully remote", "100% télétravail",
 )
+
+
+def _is_ottawa_ncr(location_lower: str) -> bool:
+    """True for Ottawa-Gatineau places; "Orleans" in "New Orleans" is not the Ontario suburb."""
+    without_new_orleans = _NEW_ORLEANS_RE.sub(" ", location_lower)
+    return any(term in without_new_orleans for term in _OTTAWA_GATINEAU_TERMS)
 
 
 def classify_role(
@@ -271,7 +279,7 @@ def classify_role(
     explicit_foreign = bool(_FOREIGN_LOCATION_RE.search(location_lower)) and not bool(
         _CANADA_LOCATION_RE.search(location_lower)
     )
-    is_ottawa_ncr = any(term in location_lower for term in _OTTAWA_GATINEAU_TERMS)
+    is_ottawa_ncr = _is_ottawa_ncr(location_lower)
 
     if explicit_foreign:
         # US / international roles: exceptional, review-only
