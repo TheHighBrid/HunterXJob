@@ -333,6 +333,9 @@ class _FlowPage:
     def locator(self, sel: str) -> _Loc:
         return _Loc(sel, _Page(RuntimeError("x"), fails=lambda _s: False))
 
+    def on(self, *_a: Any, **_k: Any) -> None:
+        return None
+
 
 class _Tracing:
     def __init__(self, fail: set[str]) -> None:
@@ -353,6 +356,9 @@ class _Context:
         self.tracing = _Tracing(fail)
 
     async def add_init_script(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    async def route(self, *_a: Any, **_k: Any) -> None:
         return None
 
     async def new_page(self) -> _FlowPage:
