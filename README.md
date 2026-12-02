@@ -49,7 +49,7 @@ It discovers live job postings, evaluates match scores against your verified pro
 
 ---
 
-## Multi-Platform & Mobile Release (v1.0.0)
+## Multi-Platform & Mobile Release (v1.2.2)
 
 HunterXJob is officially available as an Android APK release, a portable browser extension for desktop browsers, web dashboard operations, and planned native releases across iOS, macOS, and Windows.
 
@@ -58,12 +58,12 @@ HunterXJob is officially available as an Android APK release, a portable browser
   - Quick foreground autofill with **`Alt + Shift + F`** (`⌥ + ⇧ + F` on macOS) on **Indeed**, **LinkedIn (Easy Apply)**, **GC Jobs 🇨🇦**, **Ontario Public Service (OPS)**, **City of Ottawa / Gatineau**, **Canada Job Bank**, and major ATS platforms (**Workday, Greenhouse, Lever, Ashby**).
   - Strictly non-destructive with **Truth Guard** enforcement and an in-page **Pre-Submission Review Drawer** (`Alt + Shift + R` or on-screen floating HUD) so you review all answers before sending.
   - Zero-server portable operation (embedded 129 verified facts & 63 answer policies) plus live daemon sync via `./hunterx extension sync`.
-* **Android Native App (`releases/HunterXJob-v1.0.0.apk`)**: Standalone, installable APK package (`com.hunterxjob.app` v1.0.0, SHA-256 verified) ready for direct install and Google Play Store rollout.
+* **Android Native App (`releases/HunterXJob-v1.0.0.apk`)**: Standalone, installable APK package (`com.hunterxjob.app` v1.2.2, versionCode 6, SHA-256 verified) ready for direct install and Google Play Store rollout. The original v1.0.0 release is still published under this artifact filename.
 * **Monetization & Tiers**:
   * **Free Hunter Tier**: Multi-board job search, fit scoring, form inspection, and up to **2 applications filled per day** with manual human verification. Full unattended autonomy is locked.
   * **HunterX Pro (Unlimited)**: Unlimited daily applications, continuous background scheduler, full autonomous looping, automated submissions, and priority ATS queueing.
 * **Cross-Platform Roadmap**:
-  1. 📱 **Android**: v1.0.0 APK released; Google Play Store release in progress.
+  1. 📱 **Android**: current app version 1.2.2 (versionCode 6); original v1.0.0 APK released; Google Play Store release in progress.
   2. 🍎 **iOS**: TestFlight & App Store release via Expo iOS framework.
   3. 💻 **macOS Native**: Desktop operations client for Apple Silicon / Intel Macs.
   4. 🪟 **Windows Native**: Windows client for desktop background job hunting.
@@ -166,13 +166,13 @@ Open [http://127.0.0.1:8011](http://127.0.0.1:8011) in your browser. Copy the `A
 HunterXJob provides the `./hunterx autonomous-run` CLI (runnable from the repo root or `v2/`):
 
 ### Mode 1: Verified Browser Dry-Run (Default & Safe)
-Fills real employer application forms in a headless browser, attaches your tailored résumé PDF and cover letter, verifies all required DOM read-backs, takes screenshots, and records cryptographic SHA-256 evidence **without clicking final submit**:
+Plans answers on real employer application forms in a headless browser, attaches your tailored résumé PDF and cover letter, verifies all required DOM read-backs, takes screenshots, and records cryptographic SHA-256 evidence **without clicking final submit**:
 ```bash
 ./hunterx autonomous-run --limit 5 --min-score 70.0
 ```
 
 ### Mode 2: Visual Inspection Mode (`--headed`)
-Watch the Playwright browser open Google Chrome / Chromium, type answers, select dropdown options, click radio labels, and attach documents live on screen (with configurable `--pause` seconds before closing):
+Watch the Playwright browser open Google Chrome / Chromium, plan answers, select dropdown options, click radio labels, and attach documents live on screen (with configurable `--pause` seconds before closing):
 ```bash
 ./hunterx autonomous-run --headed --pause 5 --limit 1
 ```
