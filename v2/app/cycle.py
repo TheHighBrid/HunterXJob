@@ -37,10 +37,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
+from app.adapter_runtime import detect_platform
 from app.ai import LocalAI
 from app.backup import create_backup, latest_backup_time
 from app.config import Settings
-from app.discovery import JobRecord, configured_sources, discover_all, upsert_records
+from app.discovery import JobRecord, configured_sources, discover_all, discover_run, upsert_records
 from app.flags import is_enabled, kill_switch_engaged, set_flag
 from app.job_liveness import CheckContext, Probe, ensure_live, hint_missing_from_feed, run_due_checks
 from app.material_store import MaterialsError
@@ -49,7 +50,19 @@ from app.models import Application, ApplicationMaterial, Job, PipelineStage, Sch
 from app.pipeline import execute_apply, score_pending_jobs
 from app.profile import readiness, verified_profile
 from app.resume_facts import read_resume_facts
-from app.scheduler import day_start_utc, dry_runs_today, in_quiet_hours, local_now, submissions_today
+from app.scheduler import (
+    advance_cursor,
+    build_daily_digest,
+    day_start_utc,
+    dry_runs_today,
+    enqueue_action,
+    in_quiet_hours,
+    is_circuit_open,
+    local_now,
+    record_failure,
+    record_success,
+    submissions_today,
+)
 
 if TYPE_CHECKING:
     from app.real_forms import FormProvider
@@ -275,17 +288,42 @@ class CycleRunner:
         if not sources:
             return _skipped("no job sources configured (GREENHOUSE_BOARD_TOKENS / LEVER_COMPANIES / ASHBY_ORGS)")
         errors: list[str] = []
-        records = self.deps.discover(s, errors)
+        skipped: list[dict[str, str]] = []
+        if self.deps.discover is discover_all:
+            run = discover_run(s, db=db)
+            records = run.records
+            errors = run.errors
+            complete = set(run.complete_boards)
+            skipped = [{"source": src, "board": brd, "reason": rsn} for src, brd, rsn in run.skipped_boards]
+        else:
+            records = self.deps.discover(s, errors)
+            failed = {error.split(": ", 1)[0] for error in errors}
+            for error in errors:
+                head = error.split(": ", 1)[0]
+                src = head.split(":", 1)[0] if ":" in head else "unknown"
+                brd = head.split(":", 1)[1].lower() if ":" in head else ""
+                record_failure(db, src, "discover_error", "discover", retryable=True, normalized_error=error)
+                if brd:
+                    advance_cursor(db, f"{src}:{brd}", success=False)
+            complete = {(source, board.lower()) for source, board in sources if f"{source}:{board}" not in failed}
         result = upsert_records(db, records)
         # Boards that answered completely: queued postings they no longer list get an early liveness check.
-        failed = {error.split(": ", 1)[0] for error in errors}
         seen = {record.canonical_id for record in records}
         hinted = sum(
             hint_missing_from_feed(db, source, board.lower(), seen)
-            for source, board in sources if f"{source}:{board}" not in failed
+            for source, board in sources if (source, board.lower()) in complete
         )
-        return {"status": "ok", "discovered": len(records), "added": result.added, "duplicates": result.duplicates,
-                "missing_from_feed": hinted, "errors": errors[:20]}
+        payload: dict[str, Any] = {
+            "status": "ok",
+            "discovered": len(records),
+            "added": result.added,
+            "duplicates": result.duplicates,
+            "missing_from_feed": hinted,
+            "errors": errors[:20],
+        }
+        if skipped:
+            payload["skipped"] = skipped
+        return payload
 
     def _liveness(self, db: Session, _ctx: _Context) -> dict[str, Any]:
         if self.settings.cycle_max_liveness == 0:
@@ -369,7 +407,11 @@ class CycleRunner:
 
     def _dry_run_one(self, db: Session, application_id: str) -> dict[str, Any]:
         application = db.get(Application, application_id)
+        platform = ""
         if application is not None:
+            platform = application.job.platform or detect_platform(application.job.url)
+            if platform and is_circuit_open(db, platform):
+                return {"application_id": application_id, "status": "deferred", "reason": f"circuit_open:{platform}"}
             gate = ensure_live(db, self.settings, application.job, action="dry_run",
                                ctx=CheckContext(probe=self.deps.liveness_probe))
             if not gate.allowed:
@@ -381,7 +423,64 @@ class CycleRunner:
         if result.get("submitted") is not False:
             set_flag(db, "global_kill_switch", True, "engaged by scheduler: a dry-run reported a submission")
             raise LiveSubmissionLockViolation(f"dry-run for {application_id} did not report submitted=False")
+        if platform and application is not None:
+            self._record_dry_run_outcome(db, application, platform, result)
         return {"application_id": application_id, "status": result.get("status"), "reason": result.get("reason")}
+
+    @staticmethod
+    def _record_dry_run_outcome(
+        db: Session,
+        application: Application,
+        platform: str,
+        result: dict[str, object],
+    ) -> None:
+        status = result.get("status")
+        reason = str(result.get("reason") or "")
+        if status == "dry_run_complete":
+            record_success(db, platform)
+            return
+        if status != "needs_review":
+            return
+        if reason in {
+            "captcha_detected",
+            "anti_bot_challenge",
+            "blocked_by_bot_check",
+            "login_required",
+            "mfa_required",
+            "auth_required",
+            "challenge_required",
+        } or reason.startswith(("captcha", "auth_", "mfa_", "login_", "anti_bot", "blocked_by_bot")):
+            action_type = (
+                "challenge"
+                if any(token in reason for token in ("captcha", "challenge", "bot"))
+                else ("mfa" if "mfa" in reason else "auth")
+            )
+            enqueue_action(
+                db,
+                action_key=f"{platform}:{reason}:{application.job_id}",
+                action_type=action_type,
+                portal=platform,
+                metadata=json.dumps({
+                    "application_id": application.id,
+                    "job_id": application.job_id,
+                    "reason": reason,
+                    "url": application.job.url,
+                }),
+            )
+        elif reason == "form_fetch_failed" or reason.startswith(("http_", "timeout")):
+            detail = str(result.get("detail") or reason)
+            detail_lower = detail.lower()
+            retryable = reason in {"timeout", "http_429", "http_502", "http_503", "http_504"} or any(
+                marker in detail_lower for marker in ("429", "502", "503", "504", "timeout", "timed out")
+            )
+            record_failure(
+                db,
+                platform,
+                reason,
+                "dry_run",
+                retryable=retryable,
+                normalized_error=detail,
+            )
 
     # ------------------------------------------------------------- background
 
@@ -437,6 +536,10 @@ class CycleRunner:
             logger.warning("scheduled backup failed: %s", exc)
             self.last_backup = {"ok": False, "error": str(exc), "at": now.isoformat()}
         return self.last_backup
+
+    def daily_digest(self, db: Session, now: datetime | None = None) -> dict[str, Any]:
+        """Return a redacted 24h operating continuity digest."""
+        return build_daily_digest(db, self.settings, now=now)
 
     # ----------------------------------------------------------------- status
 

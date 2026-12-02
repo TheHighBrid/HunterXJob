@@ -12,17 +12,29 @@ from app.adapter_runtime import ADAPTER_CATALOG, AdapterInfo, platform_for_job
 from app.ai import AI_FAILURES, LocalAI
 from app.answer_vault import AnswerVault
 from app.config import Settings
-from app.decisioning import Decision, DecisionContext, JobFacts, evaluate_job
+from app.decisioning import Decision, DecisionContext, JobFacts, compute_fit_score, evaluate_job
 from app.dedup import RELEASING_STAGES, duplicate_guard, release_duplicates
 from app.evidence import record_evidence
-from app.flags import is_enabled, kill_switch_engaged
+from app.evidence_index import EvidenceIndex, build_evidence_index
+from app.flags import is_enabled, kill_switch_engaged, submit_kill_switch_engaged
 from app.form_engine import FillPlan, FormControl, detect_handoff, parse_controls, plan_fill
 from app.greenhouse_form import FormFetchError, RealForm
 from app.job_liveness import ensure_live
 from app.material_store import manifest, materials_ready, vault_records
-from app.models import AdapterMaturity, Application, Job, PipelineEvent, PipelineStage
+from app.models import (
+    AdapterMaturity,
+    Application,
+    ApplicationAttempt,
+    CrossPostAlias,
+    Job,
+    PipelineEvent,
+    PipelineStage,
+    utcnow,
+)
+from app.profile import verified_profile
 from app.review_queue import open_task
 from app.state_machine import assert_transition
+from app.targeting import Priority, classify_role
 from app.vault_store import load_vault
 
 if TYPE_CHECKING:
@@ -40,30 +52,46 @@ class EligibilityResult:
     report: dict[str, object] | None = None
 
 
-def deterministic_gate(job: Job, settings: Settings) -> EligibilityResult:
-    report = evaluate_job(
-        JobFacts(
-            title=job.title or "",
-            company=job.company or "",
-            location=job.location or "",
-            description=job.description or "",
-            remote=bool(job.remote),
-            url=job.url or "",
-        ),
-        DecisionContext(
-            target_locations=tuple(settings.target_location_list),
-            target_keywords=tuple(settings.target_keyword_list),
-            excluded_locations=tuple(settings.excluded_location_list),
-            excluded_titles=tuple(settings.excluded_title_list),
-            blacklisted_companies=tuple(settings.blacklisted_company_list),
-            shortlist_threshold=float(settings.min_match_score),
-        ),
+def deterministic_gate(
+    job: Job,
+    settings: Settings,
+    evidence: EvidenceIndex | None = None,
+) -> EligibilityResult:
+    job_facts = JobFacts(
+        title=job.title or "",
+        company=job.company or "",
+        location=job.location or "",
+        description=job.description or "",
+        remote=bool(job.remote),
+        url=job.url or "",
+    )
+    context = DecisionContext(
+        target_locations=tuple(settings.target_location_list),
+        target_keywords=tuple(settings.target_keyword_list),
+        excluded_locations=tuple(settings.excluded_location_list),
+        excluded_titles=tuple(settings.excluded_title_list),
+        blacklisted_companies=tuple(settings.blacklisted_company_list),
+        shortlist_threshold=float(settings.min_match_score),
+    )
+    report = evaluate_job(job_facts, context)
+    targeting = classify_role(
+        title=job.title or "",
+        description=job.description or "",
+        company=job.company or "",
+        location=job.location or "",
+        remote=bool(job.remote),
     )
     report_payload: dict[str, object] = {
         "decision": report.decision.value,
         "matched_keywords": list(report.matched_keywords),
         "review_flags": list(report.review_flags),
         "vetoes": list(report.vetoes),
+        "targeting": {
+            "priority": targeting.priority.value,
+            "reason": targeting.reason,
+            "vetoes": list(targeting.vetoes),
+            "flags": list(targeting.flags),
+        },
         "dimensions": [
             {
                 "name": dimension.name,
@@ -75,6 +103,43 @@ def deterministic_gate(job: Job, settings: Settings) -> EligibilityResult:
             for dimension in report.dimensions
         ],
     }
+
+    if "compensation_below_floor" in targeting.vetoes or (
+        targeting.priority is Priority.EXCLUDED and "excluded_title" in targeting.vetoes
+    ):
+        report_payload["decision"] = Decision.REJECT.value
+        report_payload["vetoes"] = list(dict.fromkeys([*report.vetoes, *targeting.vetoes]))
+        return EligibilityResult(
+            eligible=False,
+            reason=targeting.reason,
+            score=0.0,
+            decision=Decision.REJECT,
+            report=report_payload,
+        )
+
+    if evidence is not None and (evidence.roles or evidence.skills or evidence.certifications):
+        fit = compute_fit_score(job_facts, context, report, targeting, evidence)
+        report_payload["fit_score"] = {
+            "total": fit.total,
+            "breakdown": dict(fit.breakdown),
+            "ready": fit.ready,
+            "review": fit.review,
+            "archive": fit.archive,
+            "vetoes": list(fit.vetoes),
+            "flags": list(fit.flags),
+            "evidence_note": fit.evidence_note,
+        }
+        if "unverified_mandatory_credential" in fit.vetoes or "compensation_below_floor" in fit.vetoes:
+            report_payload["decision"] = Decision.REJECT.value
+            report_payload["vetoes"] = list(fit.vetoes)
+            return EligibilityResult(
+                eligible=False,
+                reason=fit.evidence_note or report.reason,
+                score=0.0,
+                decision=Decision.REJECT,
+                report=report_payload,
+            )
+
     return EligibilityResult(
         eligible=report.decision is Decision.SHORTLIST,
         reason=report.reason,
@@ -158,6 +223,8 @@ def score_pending_jobs(db: Session, settings: Settings, resume_facts: str, use_a
         query = query.limit(max(limit, 0))
     jobs = list(db.execute(query).scalars())
     ai = LocalAI(settings) if use_ai else None
+    profile = verified_profile(db)
+    evidence = build_evidence_index(profile) if profile.facts else None
     processed = 0
 
     for job in jobs:
@@ -165,7 +232,7 @@ def score_pending_jobs(db: Session, settings: Settings, resume_facts: str, use_a
             continue
         processed += 1
         job.platform = platform_for_job(job)
-        result = deterministic_gate(job, settings)
+        result = deterministic_gate(job, settings, evidence=evidence)
         job.eligible = result.eligible
         job.eligibility_reason = result.reason
         job.deterministic_score = result.score
@@ -258,10 +325,110 @@ def _apply_adapter(db: Session, settings: Settings, job: Job) -> tuple[str, Adap
         raise RuntimeError(f"no adapter catalog entry for {platform}")
     if not is_enabled(db, info.feature_flag):
         raise RuntimeError(f"adapter {platform} is feature-flagged off")
+    if submit_kill_switch_engaged(db):
+        raise RuntimeError("global submit kill switch is engaged")
     duplicate = duplicate_guard(db, job, "dry_run")
     if duplicate:
         raise RuntimeError(duplicate)
     return platform, info
+
+
+def _claim_attempt_key(
+    db: Session,
+    *,
+    applicant_id: str,
+    requisition_id: str,
+    job: Job,
+    application: Application,
+    answer_hash: str | None = None,
+    attachment_hash: str | None = None,
+    form_schema_revision: str | None = None,
+) -> ApplicationAttempt:
+    """Atomically claim one transactional attempt key per applicant and requisition.
+
+    The claim is recorded durably before any submit boundary is crossed.
+    Uses INSERT with IntegrityError handling to guarantee exactly-one-attempt
+    semantics across concurrent workers.
+    """
+    import hashlib
+    from sqlalchemy.exc import IntegrityError
+
+    attempt_key = hashlib.sha256(
+        f"{applicant_id}:{requisition_id}".encode("utf-8")
+    ).hexdigest()
+
+    attempt = ApplicationAttempt(
+        attempt_key=attempt_key,
+        applicant_id=applicant_id,
+        requisition_id=requisition_id,
+        job_id=job.id,
+        application_id=application.id,
+        claim_state="claimed",
+        answer_hash=answer_hash,
+        attachment_hash=attachment_hash,
+        form_schema_revision=form_schema_revision,
+        employer=job.company,
+        claimed_at=utcnow(),
+    )
+    db.add(attempt)
+    try:
+        db.commit()
+        db.refresh(attempt)
+        return attempt
+    except IntegrityError:
+        db.rollback()
+        # Conflict: an attempt row already exists. Fetch it and check its state.
+        existing = db.execute(
+            select(ApplicationAttempt).where(
+                ApplicationAttempt.applicant_id == applicant_id,
+                ApplicationAttempt.requisition_id == requisition_id,
+            )
+        ).scalar_one()
+
+    # Only allow re-claim if the previous attempt is NOT in a terminal or claimed state.
+    # "claimed" blocks other workers; only the claiming worker may finalize it.
+    # "unknown" is NOT blocking: it goes to receipt reconciliation before retry.
+    if existing.claim_state in {"claimed", "submitted", "confirmed", "blocked", "rolled_back"}:
+        raise RuntimeError(
+            f"attempt {existing.attempt_key} is already in state {existing.claim_state}; "
+            "cannot submit a duplicate application for this requisition"
+        )
+
+    # Re-claim: update the existing row.
+    existing.claim_state = "claimed"
+    existing.application_id = application.id
+    existing.answer_hash = answer_hash
+    existing.attachment_hash = attachment_hash
+    existing.form_schema_revision = form_schema_revision
+    existing.employer = job.company
+    existing.claimed_at = utcnow()
+    existing.updated_at = utcnow()
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+    return existing
+
+
+def _finalize_attempt(
+    db: Session,
+    attempt: ApplicationAttempt,
+    *,
+    state: str,
+    error: str | None = None,
+) -> ApplicationAttempt:
+    """Move an attempt to a terminal state (submitted/confirmed/unknown/blocked/rolled_back)."""
+    attempt.claim_state = state
+    attempt.updated_at = utcnow()
+    if state == "submitted":
+        attempt.submitted_at = utcnow()
+    elif state == "confirmed":
+        attempt.confirmed_at = utcnow()
+    if error:
+        attempt.last_error = error
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+    return attempt
 
 
 def _with_materials(db: Session, application: Application, vault: AnswerVault) -> AnswerVault:
@@ -503,6 +670,20 @@ def execute_apply(
     refusal = _liveness_refusal(db, settings, application)
     if refusal is not None:
         return refusal
+
+    # Dry-run apply never crosses a submit boundary, so do not claim/lock a
+    # live ApplicationAttempt row (doing so would block retries after review).
+    existing_attempt = db.execute(
+        select(ApplicationAttempt).where(
+            ApplicationAttempt.applicant_id == application.id,
+            ApplicationAttempt.requisition_id == (job.external_id or job.id),
+        )
+    ).scalar_one_or_none()
+    if existing_attempt is not None and existing_attempt.claim_state in {"submitted", "confirmed", "blocked"}:
+        raise RuntimeError(
+            f"attempt {existing_attempt.attempt_key} is already in state {existing_attempt.claim_state}; "
+            "cannot dry-run a submitted requisition"
+        )
 
     application.adapter_name = platform
     application.adapter_maturity = info.maturity.value

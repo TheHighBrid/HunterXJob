@@ -1,5 +1,5 @@
 """Modern, interactive single-page application dashboard for HunterXJob v2.
-Includes the native command center, autonomy center, and evidence dossier.
+Serves as a command center for autonomous operations with evidence tracking.
 Served directly from FastAPI without external build tools.
 """
 
