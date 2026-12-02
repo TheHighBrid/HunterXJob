@@ -1,0 +1,20 @@
+{
+  "active_task": "Complete Phase 3 precision targeting, bilingual EN/FR fit scoring wiring, and 50-posting holdout verification",
+  "status": "done",
+  "issue_id": 9,
+  "branch": "feat/phase3-targeting-holdout",
+  "commit": "7507d188aee96288230abdec7a6ac61c19694896",
+  "description": "Harden Phase 3 bilingual EN/FR role targeting and salary parsing in targeting.py, align compute_fit_score with verified evidence and mandatory credential gates in decisioning.py, wire Phase 3 targeting/fit scoring into pipeline.py, and execute the 50-posting mixed EN/FR holdout benchmark (>=90% relevant in top 20, zero hard-gate violations, zero unsupported claims).",
+  "started_at": "2026-11-28T12:18:00-05:00",
+  "last_updated": "2026-11-28T12:25:15-05:00",
+  "checkpoints": [
+    {
+      "timestamp": "2026-11-28T12:18:00-05:00",
+      "note": "Created branch feat/phase3-targeting-holdout from feat/phase2-continuity-wiring. Audited Phase 3 modules (evidence_index.py, targeting.py, decisioning.py, pipeline.py) and identified gaps: bilingual EN/FR targeting/salary parsing, credential & accented-token handling in compute_fit_score, pipeline.py wiring, and missing 50-posting EN/FR holdout execution."
+    },
+    {
+      "timestamp": "2026-11-28T12:25:15-05:00",
+      "note": "Completed Phase 3 precision targeting, bilingual EN/FR fit scoring, pipeline wiring, and 50-posting EN/FR holdout verification (20/20 relevant in top 20, 0 hard-gate violations, 0 unsupported claims). Verified compileall, ruff (test_phase3_targeting_holdout.py), bandit (0 issues), and 143 pytest cases (89 across Phase 1-4/holdout/decisioning/pipeline/OpenAPI + 54 across cycle/remote API) pass. Committed as 7507d18."
+    }
+  ]
+}

@@ -32,6 +32,14 @@ ALLOWED: dict[str, frozenset[str]] = {
         PipelineStage.shortlisted.value,
         PipelineStage.rejected.value,
         PipelineStage.review.value,
+        # v2: scored jobs proceed to ranking
+        PipelineStage.ranked.value,
+    }),
+    PipelineStage.ranked.value: frozenset({
+        PipelineStage.drafted.value,
+        PipelineStage.rejected.value,
+        PipelineStage.review.value,
+        PipelineStage.failed.value,
     }),
     PipelineStage.shortlisted.value: frozenset({
         PipelineStage.approved.value,
@@ -42,14 +50,22 @@ ALLOWED: dict[str, frozenset[str]] = {
     }),
     PipelineStage.approved.value: frozenset({
         PipelineStage.preparing.value,
+        PipelineStage.drafted.value,
         PipelineStage.materials_generated.value,
         PipelineStage.ready_to_apply.value,
         PipelineStage.withdrawn.value,
     }),
     PipelineStage.preparing.value: frozenset({
         PipelineStage.materials_generated.value,
+        PipelineStage.drafted.value,
         PipelineStage.failed.value,
         PipelineStage.needs_review.value,
+    }),
+    PipelineStage.drafted.value: frozenset({
+        PipelineStage.ready_review.value,
+        PipelineStage.needs_review.value,
+        PipelineStage.failed.value,
+        PipelineStage.rejected.value,
     }),
     PipelineStage.materials_generated.value: frozenset({
         PipelineStage.materials_reviewed.value,
@@ -64,7 +80,15 @@ ALLOWED: dict[str, frozenset[str]] = {
     }),
     PipelineStage.ready_to_apply.value: frozenset({
         PipelineStage.applying.value,
+        PipelineStage.ready_review.value,
         PipelineStage.needs_review.value,
+        PipelineStage.withdrawn.value,
+    }),
+    # v2: ready_review is the final gate before submit_pending
+    PipelineStage.ready_review.value: frozenset({
+        PipelineStage.submit_pending.value,
+        PipelineStage.needs_review.value,
+        PipelineStage.rejected.value,
         PipelineStage.withdrawn.value,
     }),
     PipelineStage.applying.value: frozenset({
@@ -85,14 +109,26 @@ ALLOWED: dict[str, frozenset[str]] = {
         PipelineStage.submission_uncertain.value,
         PipelineStage.needs_review.value,
         PipelineStage.ready_to_apply.value,
+        # v2: validated jobs proceed to ready_review before submission
+        PipelineStage.ready_review.value,
     }),
     PipelineStage.needs_review.value: frozenset({
         PipelineStage.applying.value,
         PipelineStage.ready_to_apply.value,
+        PipelineStage.ready_review.value,
         PipelineStage.rejected.value,
         PipelineStage.withdrawn.value,
         PipelineStage.failed.value,
         PipelineStage.submission_uncertain.value,
+    }),
+    # v2: submit_pending = awaiting owner confirmation or portal action
+    PipelineStage.submit_pending.value: frozenset({
+        PipelineStage.submitted.value,
+        PipelineStage.submission_unknown.value,
+        PipelineStage.confirmed.value,
+        PipelineStage.needs_review.value,
+        PipelineStage.failed.value,
+        PipelineStage.blocked.value,
     }),
     PipelineStage.submission_uncertain.value: frozenset({
         PipelineStage.submitted.value,
@@ -102,12 +138,24 @@ ALLOWED: dict[str, frozenset[str]] = {
         PipelineStage.failed.value,
         PipelineStage.withdrawn.value,
     }),
+    # v2: submission_unknown = submit boundary crossed but receipt not confirmed
+    PipelineStage.submission_unknown.value: frozenset({
+        PipelineStage.confirmed.value,
+        PipelineStage.submission_uncertain.value,
+        PipelineStage.needs_review.value,
+        PipelineStage.blocked.value,
+    }),
     PipelineStage.submitted.value: frozenset({
         PipelineStage.confirmed.value,
         PipelineStage.submission_uncertain.value,
         PipelineStage.needs_review.value,
     }),
     PipelineStage.confirmed.value: frozenset(),
+    # v2: blocked = circuit breaker, unrecoverable error, or owner hold
+    PipelineStage.blocked.value: frozenset({
+        PipelineStage.ready_review.value,
+        PipelineStage.needs_review.value,
+    }),
     PipelineStage.rejected.value: frozenset(),
     PipelineStage.withdrawn.value: frozenset(),
     PipelineStage.failed.value: frozenset({
@@ -124,10 +172,13 @@ ALLOWED: dict[str, frozenset[str]] = {
 # Neither is reachable from an in-flight or submission stage.
 _DEDUP_SOURCES = (
     PipelineStage.discovered, PipelineStage.normalized, PipelineStage.eligible, PipelineStage.review,
-    PipelineStage.scored, PipelineStage.shortlisted, PipelineStage.approved, PipelineStage.materials_generated,
-    PipelineStage.materials_reviewed, PipelineStage.ready_to_apply, PipelineStage.needs_review, PipelineStage.failed,
+    PipelineStage.scored, PipelineStage.ranked, PipelineStage.shortlisted, PipelineStage.approved,
+    PipelineStage.preparing, PipelineStage.drafted, PipelineStage.materials_generated,
+    PipelineStage.materials_reviewed, PipelineStage.ready_to_apply, PipelineStage.ready_review,
+    PipelineStage.needs_review, PipelineStage.failed,
 )
-_CLOSE_SOURCES = (*_DEDUP_SOURCES, PipelineStage.validated, PipelineStage.duplicate, PipelineStage.submission_uncertain)
+_CLOSE_SOURCES = (*_DEDUP_SOURCES, PipelineStage.validated, PipelineStage.duplicate, PipelineStage.submission_uncertain,
+                  PipelineStage.submit_pending, PipelineStage.submission_unknown)
 
 for _stage in _DEDUP_SOURCES:
     ALLOWED[_stage.value] = ALLOWED[_stage.value] | {PipelineStage.duplicate.value}
@@ -139,7 +190,7 @@ ALLOWED[PipelineStage.duplicate.value] = ALLOWED[PipelineStage.duplicate.value] 
 ALLOWED[PipelineStage.closed.value] = frozenset({PipelineStage.discovered.value})
 
 #: Stages from which a job can never again be prepared or dry-run without re-gating.
-INACTIVE_STAGES = frozenset({PipelineStage.duplicate.value, PipelineStage.closed.value})
+INACTIVE_STAGES = frozenset({PipelineStage.duplicate.value, PipelineStage.closed.value, PipelineStage.blocked.value})
 
 
 class IllegalTransition(ValueError):
