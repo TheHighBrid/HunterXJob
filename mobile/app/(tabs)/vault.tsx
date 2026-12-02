@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { api, describeError } from "@/api/client";
+import type { VaultSimulateResult } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { Banner } from "@/components/Banner";
 import { Card, Muted, Row } from "@/components/Card";
@@ -12,7 +13,7 @@ import { ErrorView, LoadingView } from "@/components/StatusViews";
 import { useApiResource } from "@/hooks/useApiResource";
 import { notify } from "@/lib/confirm";
 import { useTheme } from "@/theme";
-import { humanize } from "@/utils/format";
+import { describeSimulateResult } from "@/vault";
 
 const SIMULATOR_PRESETS = [
   {
@@ -50,7 +51,7 @@ export default function VaultScreen() {
   const [simQuestion, setSimQuestion] = useState(SIMULATOR_PRESETS[0].question);
   const [simOptions, setSimOptions] = useState(SIMULATOR_PRESETS[0].options);
   const [simRunning, setSimRunning] = useState(false);
-  const [simResult, setSimResult] = useState<any | null>(null);
+  const [simResult, setSimResult] = useState<VaultSimulateResult | null>(null);
 
   // Add/update policy state
   const [newKey, setNewKey] = useState("");
@@ -133,6 +134,7 @@ export default function VaultScreen() {
     const q = searchQuery.toLowerCase();
     return a.key.toLowerCase().includes(q) || a.value.toLowerCase().includes(q) || (a.note || "").toLowerCase().includes(q);
   });
+  const simView = simResult ? describeSimulateResult(simResult) : null;
 
   return (
     <ScreenContainer>
@@ -202,17 +204,18 @@ export default function VaultScreen() {
             loading={simRunning}
             onPress={() => void handleSimulate()}
           />
-          {simResult ? (
-            <View style={[styles.simResultBox, { backgroundColor: theme.surfaceAlt, borderColor: simResult.resolved ? theme.success : theme.warning }]}>
+          {simView ? (
+            <View style={[styles.simResultBox, { backgroundColor: theme.surfaceAlt, borderColor: theme[simView.tone] }]}>
               <Row
                 label="Resolution Status"
-                value={simResult.resolved ? "Resolved Automatically ✓" : "Escalates to Review"}
-                valueColor={simResult.resolved ? theme.success : theme.warning}
+                value={simView.statusLabel}
+                valueColor={theme[simView.tone]}
               />
-              <Row label="Selected Answer" value={String(simResult.value ?? "—")} valueColor={theme.text} />
-              <Row label="Canonical Key" value={humanize(simResult.canonical_key || simResult.category)} />
-              <Row label="Source" value={humanize(simResult.source)} />
-              <Row label="Confidence" value={`${Math.round((simResult.confidence ?? 0) * 100)}%`} />
+              <Row label="Selected Answer" value={simView.answer} valueColor={theme.text} />
+              <Row label="Canonical Key" value={simView.canonicalKey} />
+              <Row label="Source" value={simView.source} />
+              <Row label="Confidence" value={simView.confidenceLabel} />
+              {simView.explanation ? <Row label="Explanation" value={simView.explanation} /> : null}
             </View>
           ) : null}
         </Card>
