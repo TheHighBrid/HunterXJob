@@ -5,7 +5,7 @@ import re
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,6 +42,7 @@ from app.material_workflow import generate_for_application
 from app.materials_api import router as materials_router
 from app.models import AnswerPolicy, Application, PipelineEvent, ReviewTask
 from app.pipeline import approve_application, execute_apply, score_pending_jobs
+from app.profile import VerifiedProfile, verified_profile
 from app.remote_api import router as remote_router
 from app.resume_facts import RESUME_FACTS_PATH, read_resume_facts
 from app.runtime import runner, settings
@@ -586,7 +587,7 @@ def get_certification_dossier() -> dict[str, object]:
 
 
 @api.get("/api/vault/catalog", response_model=VaultCatalogOut)
-def get_vault_catalog() -> dict[str, object]:
+def get_vault_catalog(db: DbSession) -> dict[str, object]:
     from app.question_catalog import QUESTION_CATALOG
 
     items = []
@@ -603,12 +604,38 @@ def get_vault_catalog() -> dict[str, object]:
     return {
         "catalog_size": len(items),
         "items": items,
-        "candidate": {
-            "name": "Mohamed Alem",
-            "location": "Ottawa, ON, Canada",
-            "languages": ["English (Fluent)", "French (Bilingual)"],
-            "work_authorization": "Canadian Citizen / Authorized without sponsorship",
-        },
+        "candidate": _catalog_candidate(verified_profile(db)),
+    }
+
+
+def _work_authorization_label(data: dict[str, Any]) -> str:
+    """One verified work-authorization fact as text; never adds a status the fact lacks."""
+    country = str(data.get("country") or "").strip()
+    status = str(data.get("status") or "").strip()
+    if not data.get("authorized"):
+        return f"{country}: not authorized" if country else ""
+    label = f"{country}: {status}" if status else f"{country}: authorized"
+    if data.get("requires_sponsorship") is False:
+        label += " without sponsorship"
+    elif data.get("requires_sponsorship") is True:
+        label += ", requires sponsorship"
+    return label
+
+
+def _catalog_candidate(profile: VerifiedProfile) -> dict[str, object]:
+    """The catalog's candidate block, read from verified profile facts only (empty when unset)."""
+    languages = []
+    for fact in profile.of("language"):
+        name = str(fact.data.get("name") or "").strip()
+        level = str(fact.data.get("proficiency") or "").strip()
+        if name:
+            languages.append(f"{name} ({level})" if level else name)
+    authorizations = [_work_authorization_label(fact.data) for fact in profile.of("work_authorization")]
+    return {
+        "name": profile.full_name,
+        "location": profile.contact.get("location", ""),
+        "languages": languages,
+        "work_authorization": " / ".join(label for label in authorizations if label),
     }
 
 

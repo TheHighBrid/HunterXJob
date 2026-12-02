@@ -88,7 +88,8 @@ def test_answers_round_trip_keeps_exact_keys(env):
 
 def test_vault_catalog_body_is_unchanged(env):
     body = env.client.get("/api/vault/catalog", headers=HEADERS).json()
-    raw = main.get_vault_catalog()
+    with env.session_factory() as session:
+        raw = main.get_vault_catalog(session)
     assert body == raw
     assert body["catalog_size"] == len(body["items"]) > 0
     assert set(body["items"][0]) == {
