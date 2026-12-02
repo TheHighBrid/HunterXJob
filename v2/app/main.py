@@ -567,7 +567,10 @@ def get_certification_dossier() -> dict[str, object]:
             return json.loads(DEFAULT_DOSSIER_PATH.read_text(encoding="utf-8"))
         except Exception:
             logger.warning("Stored certification dossier unreadable; rebuilding", exc_info=True)
-    return build_certification_dossier()
+    # A GET is read-only: rebuild into a throwaway directory so a missing or unreadable
+    # stored dossier never causes this request to write the committed evidence file.
+    with tempfile.TemporaryDirectory(prefix="hunterx-dossier-") as scratch:
+        return build_certification_dossier(output_path=Path(scratch) / "certification-dossier.json")
 
 
 @api.get("/api/vault/catalog")
