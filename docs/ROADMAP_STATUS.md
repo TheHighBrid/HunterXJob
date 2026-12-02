@@ -1,7 +1,7 @@
 # HunterXJob Roadmap & Autonomous Milestones
 
 Tracking issue: [#9](https://github.com/TheHighBrid/HunterXJob/issues/9)  
-Updated: 2026-12-02 (main `ff14cd7`, through [#92](https://github.com/TheHighBrid/HunterXJob/pull/92); [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) is `689c67d`).  
+Updated: 2026-12-02 (main `2667a8e`, through [#64](https://github.com/TheHighBrid/HunterXJob/pull/64)). [#68](https://github.com/TheHighBrid/HunterXJob/pull/68) is `53ad924`; [#92](https://github.com/TheHighBrid/HunterXJob/pull/92) is `ff14cd7`; [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) is `689c67d`.  
 The October 2026 certification snapshot below is **historical** (as of 2026-10-28) and has not been re-run as a certification on this tip: **597 / 597 passing tests** (`v2/tests/`); **CERTIFIED** (Gate 1: 100%, Gate 2: 100%, Gate 3: 100%); evidence ledger digest `b6daa8fc7c51db644f06528f3f7026c3633664391dcff7bb433ee539c8f4e102`; **17** verified live production submissions across **5** employers; **10 / 10** verified autonomous dry-runs on new units (commercial ATS and Canadian government portals).
 
 
@@ -122,7 +122,7 @@ HunterXJob has autonomously tailored, filled, and submitted **17 real-world appl
 
 ## 6. Status refresh (2026-11-29 to 2026-12-02)
 
-This section is the verified first-parent history of `main` through `ff14cd7` ([#92](https://github.com/TheHighBrid/HunterXJob/pull/92)). [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) landed immediately before it, as `689c67d`. Every merge cites its first-parent merge commit and pull-request number. The owner Phase 0–5 work is cited by commit SHA (it was pushed to `main`, not merged via a pull request). These Phase 0–5 numbers are **not** the same as the October Phase 1–17 table in section 1.
+This section is the verified first-parent history of `main` through `2667a8e` ([#64](https://github.com/TheHighBrid/HunterXJob/pull/64)). Immediately before that: [#68](https://github.com/TheHighBrid/HunterXJob/pull/68) (`53ad924`), [#92](https://github.com/TheHighBrid/HunterXJob/pull/92) (`ff14cd7`), and [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) (`689c67d`). Every merge cites its first-parent merge commit and pull-request number. The owner Phase 0–5 work is cited by commit SHA (it was pushed to `main`, not merged via a pull request). These Phase 0–5 numbers are **not** the same as the October Phase 1–17 table in section 1.
 
 Nothing here claims that live submit is on by default. After [#71](https://github.com/TheHighBrid/HunterXJob/pull/71) (`905eb30`), `POST /api/autonomous/run` treats a missing `live` flag as a dry run.
 
@@ -184,6 +184,8 @@ Nothing here claims that live submit is on by default. After [#71](https://githu
 | `6ed1437` | [#91](https://github.com/TheHighBrid/HunterXJob/pull/91) | Mobile vault screen reads real simulate fields. |
 | `689c67d` | [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) | Role keywords match at word boundaries. |
 | `ff14cd7` | [#92](https://github.com/TheHighBrid/HunterXJob/pull/92) | Typed `response_model` on 10 phone routes (`api_schemas.py`, OpenAPI, mobile schema). |
+| `53ad924` | [#68](https://github.com/TheHighBrid/HunterXJob/pull/68) | CSS-escaped id selectors and strict phone dial-code and location read-back in the browser filler. |
+| `2667a8e` | [#64](https://github.com/TheHighBrid/HunterXJob/pull/64) | Wave 2 answer-policy pre-flight readiness linter (`preflight_answer_policy` / `build_answer_policy_readiness`). The helper is in `truth_guard.py` and is covered by tests; it is not yet called from `browser_filler.py`, `pipeline.py`, `autonomous_loop.py`, `submission_engine.py`, or `main.py`, so it does not run on browser launch. |
 
 ### Closed without merge
 
@@ -194,8 +196,6 @@ Nothing here claims that live submit is on by default. After [#71](https://githu
 | PR | State | Title (as on GitHub) |
 |---|---|---|
 | [#60](https://github.com/TheHighBrid/HunterXJob/pull/60) | Open draft, on hold for the owner | Opt-in Context.dev fallback for incomplete public job postings |
-| [#64](https://github.com/TheHighBrid/HunterXJob/pull/64) | Open | Wave 2 answer-policy pre-flight readiness linter |
-| [#68](https://github.com/TheHighBrid/HunterXJob/pull/68) | Open | CSS-escaped id selectors, strict phone dial-code and location read-back |
 | [#76](https://github.com/TheHighBrid/HunterXJob/pull/76) | Open | Truth Guard marketing-consent handling |
 
 
