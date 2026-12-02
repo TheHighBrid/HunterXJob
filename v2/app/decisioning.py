@@ -105,6 +105,23 @@ _OTTAWA_NCR_TERMS = (
 )
 _NEW_ORLEANS_RE = re.compile(r"\bnew\s+orleans\b")
 _REMOTE_TERMS = ("remote", "telework", "télétravail", "travail à distance", "à distance", "work from home", "wfh", "anywhere")
+_DESC_REMOTE_RE = re.compile(r"\b(?:100%|fully)[\s-]+remote\b", re.IGNORECASE)
+_REMOTE_NEGATION_RE = re.compile(
+    r"\b(?:is(?:n't|\s+not)|are(?:n't|\s+not)|not(?:\s+a)?|no)\s+$",
+    re.IGNORECASE,
+)
+_REMOTE_NEGATION_WINDOW = 24
+
+
+def _has_affirmative_remote_desc(description: str) -> bool:
+    """True only when the text affirms 100%/fully remote, not when it denies it."""
+    sample = (description or "")[:800].lower()
+    for match in _DESC_REMOTE_RE.finditer(sample):
+        prefix = sample[max(0, match.start() - _REMOTE_NEGATION_WINDOW):match.start()]
+        if not _REMOTE_NEGATION_RE.search(prefix):
+            return True
+    return False
+
 _HYBRID_ON_SITE_TERMS = ("hybrid", "hybride", "on-site", "onsite", "sur place", "en présentiel", "in-person", "in office", "office-based")
 
 _CANADA_GEO_RE = re.compile(
@@ -305,8 +322,7 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
     is_remote = (
         job.remote
         or any(term in norm_location or term in norm_title for term in _REMOTE_TERMS)
-        or "100% remote" in desc_sample
-        or "fully remote" in desc_sample
+        or _has_affirmative_remote_desc(desc_sample)
     )
     is_ottawa_ncr = _is_ottawa_ncr(norm_location)
     ncr_targeted = any(
