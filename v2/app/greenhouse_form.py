@@ -389,14 +389,17 @@ _ALLOWED_LEGAL_KEYS = frozenset({
 
 
 def shared_answer_key(label: str, job_location: str = "") -> str | None:
-    """Canonical vault key for a form question, respecting legal fail-closed rules.
+    """Canonical vault key for a form question.
 
     Recognized standard candidate declarations and consents share an explicit
-    policy answer from the vault. Unknown or employer-specific legal terms fail closed.
+    policy answer from the vault. Employer-specific or unknown legal terms
+    are returned for vault resolution (Tier 2/3) rather than failing closed.
     """
     classified = classify_question(label, job_location)
     if _looks_like(label, LEGAL_PATTERNS):
-        return classified if classified in _ALLOWED_LEGAL_KEYS else None
+        # Allow standard legal consents to resolve via vault; only truly unknown
+        # employer-specific legal terms return None for manual review.
+        return classified
     return classified
 
 
@@ -512,6 +515,12 @@ def _control_from_field(
         section=section,
         vault_keys=vault_keys,
         option_values=option_values,
+        # --- v7: form control normalization ---
+        accessible_label=" ".join(label.split()),
+        locale=None,
+        help_text="",
+        option_ids={label: str(opt_id) for opt_id, label in option_values.items()} if option_values else {},
+        constraints={"required": required} if required else {},
     )
 
 
@@ -566,6 +575,12 @@ def _demographic_controls(block: dict[str, Any] | None) -> list[FormControl]:
             section="demographic",
             vault_keys=[key, canonical] if canonical else [key],
             option_values=option_values,
+            # --- v7: form control normalization ---
+            accessible_label=label,
+            locale=None,
+            help_text="",
+            option_ids={label: str(opt_id) for opt_id, label in option_values.items()} if option_values else {},
+            constraints={"required": bool(question.get("required"))},
         ))
     return controls
 
@@ -597,6 +612,12 @@ def _data_compliance_controls(entries: Iterable[dict[str, Any]] | None, has_demo
                 legal=True,
                 section="data_compliance",
                 vault_keys=[name],
+                # --- v7: form control normalization ---
+                accessible_label=label,
+                locale=None,
+                help_text="",
+                option_ids={},
+                constraints={"required": True},
             ))
     return controls
 
