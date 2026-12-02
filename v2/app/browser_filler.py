@@ -1017,6 +1017,8 @@ async def fill_application_form(
 
         page = await context.new_page()
 
+        verified_nav_url = url
+        verified_iframe_tenant: str | None = None
         try:
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
@@ -1032,8 +1034,20 @@ async def fill_application_form(
                         if await gh_iframe.count() > 0:
                             iframe_src = await gh_iframe.first.get_attribute("src")
                             if iframe_src and iframe_src.startswith("http"):
-                                logger.info("Found embedded Greenhouse iframe %s; navigating directly", iframe_src)
-                                await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
+                                from app.redirect_validator import validate_redirect_origin
+
+                                origin_check = validate_redirect_origin(
+                                    iframe_src,
+                                    tenant="greenhouse",
+                                    allow_loopback_http=True,
+                                )
+                                if origin_check.allowed:
+                                    logger.info("Found embedded Greenhouse iframe %s; navigating directly", iframe_src)
+                                    await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
+                                    verified_nav_url = iframe_src
+                                    verified_iframe_tenant = "greenhouse"
+                                else:
+                                    logger.warning("Blocked embedded iframe redirect to %s: %s", iframe_src, origin_check.reason)
                     except Exception:
                         pass
             except Exception as e:
@@ -1058,6 +1072,19 @@ async def fill_application_form(
                     unmatched.append(key)
 
             # 2. Attach files (e.g. resume, cover_letter)
+            if target_files and verified_nav_url.startswith(("http://", "https://")):
+                from app.adapter_runtime import detect_platform
+                from app.redirect_validator import allowed_origins_for_tenant, validate_upload_origin
+
+                detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
+                tenant_allow = allowed_origins_for_tenant(detected_tenant, allow_loopback_http=True)
+                validate_upload_origin(
+                    page.url,
+                    allowed_origins=tenant_allow or None,
+                    expected_origin=verified_nav_url if not tenant_allow else None,
+                    allow_loopback_http=True,
+                )
+
             for file_key, file_val in target_files.items():
                 file_path = Path(file_val)
                 if not file_path.is_file():

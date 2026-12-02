@@ -1,7 +1,7 @@
 """Application Question Catalog, Control Primitives, and Matching Engine.
 
 Hardened question taxonomy, text normalization, and 4-tier option scoring
-borrowed and adapted from JobTomatik for HunterXJob v2.
+for HunterXJob v2.
 """
 from __future__ import annotations
 

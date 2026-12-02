@@ -17,6 +17,7 @@ from app.follow_up import (
     canonical_follow_up_payload,
     follow_up_payload_hash,
     follow_up_send_key,
+    supervised_payload_hash,
 )
 
 NOW = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
@@ -50,15 +51,15 @@ def test_canonical_payload_is_stable_and_order_independent():
 
 
 def test_payload_hash_is_sha256_hex_and_changes_with_body():
-    first = follow_up_payload_hash(_draft(), RECIPIENT)
+    first = supervised_payload_hash(_draft(), RECIPIENT)
     assert len(first) == 64
     assert int(first, 16) >= 0
-    assert first == follow_up_payload_hash(_draft(), RECIPIENT)
-    assert first != follow_up_payload_hash(_draft(body="Different body"), RECIPIENT)
+    assert first == supervised_payload_hash(_draft(), RECIPIENT)
+    assert first != supervised_payload_hash(_draft(body="Different body"), RECIPIENT)
 
 
 def test_send_key_is_deterministic_and_scoped():
-    digest = follow_up_payload_hash(_draft(), RECIPIENT)
+    digest = supervised_payload_hash(_draft(), RECIPIENT)
     key = follow_up_send_key("app-1", 1, digest)
     assert key == follow_up_send_key("app-1", 1, digest)
     assert key != follow_up_send_key("app-1", 2, digest)
@@ -101,7 +102,7 @@ def test_approval_refused_for_invalid_recipient_or_empty_body():
 def test_approved_follow_up_passes_preflight():
     followup = _approved()
     assert followup.preflight(now=NOW) == []
-    assert followup.approved_payload_hash == follow_up_payload_hash(_draft(), RECIPIENT)
+    assert followup.approved_payload_hash == supervised_payload_hash(_draft(), RECIPIENT)
 
 
 def test_payload_drift_after_approval_blocks_send():
@@ -177,3 +178,13 @@ def test_supervised_path_never_touches_smtp(monkeypatch):
 
     monkeypatch.setattr(smtplib, "SMTP", refuse)
     FollowUpSendLedger().record_send_intent(_approved(), enabled=True, now=NOW)
+
+
+def test_supervised_hash_does_not_shadow_dispatch_guard_hash():
+    # The #69 dispatch guard on main hashes (subject, body, recipient); the supervised
+    # model hashes the whole draft. Both must coexist under distinct names.
+    draft = _draft()
+    guard = follow_up_payload_hash(draft.subject, draft.body, RECIPIENT)
+    assert len(guard) == 64
+    assert guard == follow_up_payload_hash(draft.subject, draft.body, RECIPIENT)
+    assert supervised_payload_hash(draft, RECIPIENT) != guard

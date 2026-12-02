@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.hunterxjob.scheduler</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2/hunterx</string>
+        <string>cycle</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2</string>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StartInterval</key>
+    <integer>1800</integer>
+    <key>KeepAlive</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2/logs/scheduler.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2/logs/scheduler.err.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+</dict>
+</plist>
