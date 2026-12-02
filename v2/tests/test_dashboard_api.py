@@ -95,7 +95,8 @@ def test_vault_catalog_endpoint(client_env):
     assert "items" in data
     assert len(data["items"]) == data["catalog_size"]
     assert "candidate" in data
-    assert data["candidate"]["name"] == "Mohamed Alem"
+    # Empty profile: the candidate block is read from verified facts, never a literal.
+    assert data["candidate"] == {"name": "", "location": "", "languages": [], "work_authorization": ""}
 
 
 def test_inbox_matcher_endpoint(client_env):
