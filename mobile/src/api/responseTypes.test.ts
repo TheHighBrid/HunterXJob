@@ -1,7 +1,7 @@
 /**
- * Type-level and fixture checks for the hand-written (and revalidate)
- * response interfaces. Fixtures mirror the return dicts in v2/app/main.py
- * and, for apply, v2/app/pipeline.py.
+ * Type-level and fixture checks for the generated response aliases (and
+ * revalidate). Fixtures must satisfy the OpenAPI schemas in schema.d.ts
+ * and still mirror the return dicts in v2/app/main.py and pipeline.py.
  */
 import type {
   AnswerListItem,
