@@ -9,7 +9,7 @@ AML/regulatory/security considered when mandatory requirements are evidenced.
 Filters out roadmap ownership, product strategy, Product Manager roles; retains
 "Product Fraud" analyst roles if fraud operations are the actual job.
 
-Seed queries EN/FR. Ottawa–Gatineau priority; remote elsewhere in Canada when
+Seed queries EN/FR. Ottawa-Gatineau priority; remote elsewhere in Canada when
 the posting explicitly allows the candidate's location. US roles stay
 exceptional and review-only. CAD 60,000+ target.
 """
@@ -19,7 +19,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
 
 
 class Priority(str, Enum):
@@ -91,10 +90,10 @@ _PRIORITY_C_TERMS = (
 
 _EXCLUDED_TITLE_PATTERNS = (
     # Roadmap ownership / product strategy / PM roles
-    re.compile(r"\bproduct\s+(?:manager|management|owner|lead|director|specialist)\b", re.I),
-    re.compile(r"\broadmap\s+owner\b", re.I),
-    re.compile(r"\bproduct\s+strategy\b", re.I),
-    re.compile(r"\btechnical\s+product\s+(?:manager|lead)\b", re.I),
+    re.compile(r"\bproduct\s+(?:manager|management|owner|lead|director|specialist)\b", re.IGNORECASE),
+    re.compile(r"\broadmap\s+owner\b", re.IGNORECASE),
+    re.compile(r"\bproduct\s+strategy\b", re.IGNORECASE),
+    re.compile(r"\btechnical\s+product\s+(?:manager|lead)\b", re.IGNORECASE),
     # French product / roadmap roles
     re.compile(r"\b(?:chef|gestionnaire|directeur|responsable)\s+de\s+produit\b", re.IGNORECASE),
     re.compile(r"\b(?:propriétaire|responsable)\s+(?:de\s+la\s+)?feuille\s+de\s+route\b", re.IGNORECASE),
