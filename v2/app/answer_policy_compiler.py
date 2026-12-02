@@ -1,6 +1,6 @@
 """Master Answer Policy Compiler and Runtime Engine.
 
-Compiles, loads, and indexes the comprehensive HunterXJob / JobTomatik
+Compiles, loads, and indexes the comprehensive HunterXJob
 portable Answer Policy (v3.0) containing 140+ question families,
 multilingual patterns (EN/FR), canonical answers, variant formats,
 option equivalents, decision contracts, and safety guardrails.

@@ -89,6 +89,52 @@ KERNEL_TABLES = (
     "kernel_promotions",
 )
 
+_ANSWER_POLICY_V7_COLUMNS = (
+    "version", "verification_date", "expires_at", "sensitivity_level",
+    "source_fact_ids", "en_label", "fr_label", "value_type",
+)
+
+_MIGRATION_V7_TABLES = (
+    "application_attempts",
+    "cross_post_aliases",
+)
+
+
+def _answer_policy_v7(connection: Connection) -> None:
+    """v7a: extend AnswerPolicy with versioning, expiry, sensitivity, EN/FR aliases, fact IDs."""
+    jobs = Base.metadata.tables["answer_policies"]
+    existing = {column["name"] for column in inspect(connection).get_columns("answer_policies")}
+    for name in _ANSWER_POLICY_V7_COLUMNS:
+        if name in existing:
+            continue
+        column_type = jobs.c[name].type.compile(dialect=connection.dialect)
+        connection.exec_driver_sql(f'ALTER TABLE answer_policies ADD COLUMN "{name}" {column_type}')
+
+
+def _v7_tables(connection: Connection) -> None:
+    """v7b: transactional attempt keys and cross-post alias table."""
+    _create_tables(*_MIGRATION_V7_TABLES)(connection)
+
+
+_PHASE2_TABLES = (
+    "failure_clusters",
+    "circuit_breakers",
+    "job_cursors",
+    "action_queue",
+)
+
+
+def _phase2_tables(connection: Connection) -> None:
+    """v8: failure clusters, circuit breakers, job cursors, action queue."""
+    _create_tables(*_PHASE2_TABLES)(connection)
+
+
+def _answer_policy_v7_and_tables(connection: Connection) -> None:
+    """Apply v7 schema changes in one transaction."""
+    _answer_policy_v7(connection)
+    _v7_tables(connection)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "baseline schema (v0.2)", _create_tables(*BASELINE_TABLES)),
     Migration(2, "scheduler cycle ledger", _create_tables("scheduler_cycles")),
@@ -97,6 +143,9 @@ MIGRATIONS: tuple[Migration, ...] = (
               _create_tables("profile_facts", "application_materials")),
     Migration(5, "canonical job identity, duplicate links and liveness checks", _discovery_identity),
     Migration(6, "autonomous improvement kernel tables", _create_tables(*KERNEL_TABLES)),
+    Migration(7, "answer policy versioning, expiry, sensitivity, EN/FR aliases; attempt keys and cross-post aliases",
+              _answer_policy_v7_and_tables),
+    Migration(8, "failure clusters, circuit breakers, job cursors, action queue", _phase2_tables),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

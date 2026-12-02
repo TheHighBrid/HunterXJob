@@ -7,6 +7,9 @@ from app.models import FeatureFlag
 
 DEFAULT_FLAGS = {
     "global_kill_switch": False,
+    # Global submit kill switch: instantly freezes all submissions regardless
+    # of per-portal settings. Owner action only.
+    "global_submit_kill_switch": False,
     "unattended_mode": False,
     # Pauses scheduled continuous-run cycles without a restart (the kill switch
     # stops everything; this only stops new cycles).
@@ -22,6 +25,16 @@ DEFAULT_FLAGS = {
     "adapter.icims": False,
     "adapter.taleo": False,
     "adapter.government": False,
+    # Per-portal disable flags (owner can disable any portal independently).
+    "adapter.td": False,
+    "adapter.rbc": False,
+    "adapter.bmo": False,
+    "adapter.scotiabank": False,
+    "adapter.gc_jobs": False,
+    "adapter.ottawa_careers": False,
+    "adapter.ops_careers": False,
+    "adapter.gatineau_careers": False,
+    "adapter.quebec_emploi": False,
 }
 
 
@@ -65,9 +78,15 @@ def kill_switch_engaged(db: Session) -> bool:
     return is_enabled(db, "global_kill_switch")
 
 
+def submit_kill_switch_engaged(db: Session) -> bool:
+    """Return True if the global submit kill switch is engaged."""
+    return is_enabled(db, "global_submit_kill_switch")
+
+
 # ----------------------------------------------------------------- API policy
 
 KILL_SWITCH = "global_kill_switch"
+SUBMIT_KILL_SWITCH = "global_submit_kill_switch"
 # Flags on the path to a live submission. The API may turn them off, never on;
 # enabling them needs local access to the database (and a certified adapter,
 # which does not exist yet).
@@ -86,12 +105,12 @@ def check_api_flag_change(key: str, enabled: bool, confirm: bool = False) -> Non
 
     * unknown keys are refused (404);
     * live-submission flags can only be turned off (403);
-    * disengaging the kill switch needs an explicit ``confirm`` (428);
+    * disengaging a kill switch needs an explicit ``confirm`` (428);
       engaging it is always allowed.
     """
     if key not in DEFAULT_FLAGS:
         raise FlagChangeRefused(404, f"unknown flag {key}")
     if enabled and key in API_ENABLE_FORBIDDEN:
         raise FlagChangeRefused(403, f"{key} cannot be enabled through the API; live submission stays locked")
-    if key == KILL_SWITCH and not enabled and not confirm:
+    if key in (KILL_SWITCH, SUBMIT_KILL_SWITCH) and not enabled and not confirm:
         raise FlagChangeRefused(428, "disengaging the kill switch needs confirm=true")

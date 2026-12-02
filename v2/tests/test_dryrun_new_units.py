@@ -31,16 +31,17 @@ import threading
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
+from app.adapter_capability import TENANT_CAPABILITIES
 from app.autonomous_loop import AutonomousConfig, AutonomousRunner
 from app.browser_filler import fill_application_form
 from app.db import Base
 from app.form_engine import ControlType, FormControl
 from app.greenhouse_form import RealForm
-from app.models import Application, Job, PipelineEvent, PipelineStage
+from app.models import Job, PipelineEvent, PipelineStage
 from app.truth_guard import audit_form_answers, enforce_answer_truthfulness
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -285,8 +286,47 @@ def test_dryrun_lever_unit(fixture_server, tmp_path):
     assert screenshot.is_file()
 
 
-def test_dryrun_greenhouse_unit(fixture_server, tmp_path):
+def _allow_fixture_origin_for_greenhouse(monkeypatch, origin):
+    """Explicitly allowlist the loopback fixture origin for the greenhouse tenant only.
+
+    ``detect_platform`` maps ``/ats/greenhouse_apply.html`` to the greenhouse tenant, so
+    Phase 4's upload-origin check (correctly) refuses any origin outside the tenant's
+    allowlist. The test adds its own server's exact origin; the validator is unchanged.
+    """
+    cap = TENANT_CAPABILITIES["greenhouse"]
+    monkeypatch.setattr(cap, "allowed_redirect_origins", [*cap.allowed_redirect_origins, origin])
+
+
+def _run_greenhouse_dryrun(fixture_server, tmp_path):
+    resume_file = tmp_path / "jordan_lee_greenhouse_resume.pdf"
+    resume_file.write_bytes(b"%PDF-1.4 Greenhouse Resume")
+    return asyncio.run(
+        fill_application_form(
+            url=f"{fixture_server}/ats/greenhouse_apply.html",
+            answers={"first_name": "Jordan", "last_name": "Lee", "email": "jordan.lee@example.com"},
+            files={"resume": resume_file},
+            screenshot_path=None,
+            headless=True,
+            allow_live_submit=False,
+        )
+    )
+
+
+def test_greenhouse_loopback_fixture_upload_pinned_to_own_origin(fixture_server, tmp_path):
+    """A loopback fixture page with no verified iframe tenant uploads only to its own origin.
+
+    The greenhouse tenant allowlist is not touched. A different loopback port is refused in
+    ``test_browser_filler_loopback_upload_origin.py``.
+    """
+    result = _run_greenhouse_dryrun(fixture_server, tmp_path)
+    assert result.success is True
+    assert result.submitted is False
+    assert len(result.files_attached) == 1
+
+
+def test_dryrun_greenhouse_unit(fixture_server, tmp_path, monkeypatch):
     """Verify dry-run execution on Greenhouse form."""
+    _allow_fixture_origin_for_greenhouse(monkeypatch, fixture_server)
     resume_file = tmp_path / "jordan_lee_greenhouse_resume.pdf"
     resume_file.write_bytes(b"%PDF-1.4 Greenhouse Resume")
 

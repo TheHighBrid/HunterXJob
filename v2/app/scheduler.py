@@ -1,18 +1,37 @@
 from __future__ import annotations
 
 import logging
+import secrets
+import time as time_mod
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, tzinfo
+from datetime import UTC, datetime, time, timedelta, tzinfo
+from email.utils import parsedate_to_datetime
 from functools import lru_cache
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.adapter_runtime import ADAPTER_CATALOG, detect_platform
 from app.config import Settings
-from app.flags import is_enabled, kill_switch_engaged
-from app.models import AdapterMaturity, Application, Job, PipelineEvent, PipelineStage
+from app.credential_store import redact_mapping, redact_secrets
+from app.flags import is_enabled, kill_switch_engaged, submit_kill_switch_engaged
+from app.models import (
+    ActionQueue,
+    AdapterMaturity,
+    Application,
+    CircuitBreaker,
+    FailureCluster,
+    Job,
+    JobCursor,
+    PipelineEvent,
+    PipelineStage,
+    ReviewTask,
+    SchedulerCycle,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +102,8 @@ def can_run_unattended(db: Session, settings: Settings, job: Job | None = None, 
     now = local_now(settings, now)
     if kill_switch_engaged(db):
         return SchedulerDecision(False, "global kill switch")
+    if submit_kill_switch_engaged(db):
+        return SchedulerDecision(False, "global submit kill switch")
     if not settings.automation_enabled:
         return SchedulerDecision(False, "automation disabled")
     if not is_enabled(db, "unattended_mode"):
@@ -100,6 +121,457 @@ def can_run_unattended(db: Session, settings: Settings, job: Job | None = None, 
             return SchedulerDecision(False, f"{platform} adapter disabled")
         if info.maturity is not AdapterMaturity.certified_autonomous:
             return SchedulerDecision(False, f"{platform} is {info.maturity.value}, not certified_autonomous")
+        if is_circuit_open(db, platform):
+            return SchedulerDecision(False, f"{platform} circuit breaker open")
         if job.company.lower() in {name.lower() for name in settings.blacklisted_company_list}:
             return SchedulerDecision(False, "employer excluded")
     return SchedulerDecision(True, "eligible for unattended apply")
+
+
+# ------------------------------------------------------------------ circuit breaker
+
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def circuit_state(db: Session, adapter_name: str, *, now: datetime | None = None) -> str:
+    """Return the circuit breaker state for an adapter: closed, open, or half_open."""
+    cb = db.execute(
+        select(CircuitBreaker).where(CircuitBreaker.adapter_name == adapter_name)
+    ).scalar_one_or_none()
+    if cb is None:
+        return "closed"
+    current = now or datetime.now(UTC)
+    if cb.state == "open":
+        if cb.opened_at and cb.cool_down_seconds is not None:
+            opened = _as_utc(cb.opened_at)
+            if (current - opened).total_seconds() >= cb.cool_down_seconds:
+                return "half_open"
+        return "open"
+    return cb.state
+
+
+def record_failure(
+    db: Session,
+    adapter_name: str,
+    error_code: str,
+    stage: str,
+    schema_fingerprint: str = "",
+    retryable: bool = True,
+    *,
+    now: datetime | None = None,
+    normalized_error: str | None = None,
+    receipt_metadata: str | None = None,
+) -> None:
+    """Record a failure and open the circuit if the threshold is reached."""
+    current = now or datetime.now(UTC)
+    effective_state = circuit_state(db, adapter_name, now=current)
+
+    # Cluster the failure.
+    cluster = db.execute(
+        select(FailureCluster).where(
+            FailureCluster.portal == adapter_name,
+            FailureCluster.schema_fingerprint == schema_fingerprint,
+            FailureCluster.stage == stage,
+            FailureCluster.error_code == error_code,
+        )
+    ).scalar_one_or_none()
+    clean_error = redact_secrets(normalized_error)[:255] if normalized_error else None
+    clean_meta = redact_secrets(receipt_metadata) if receipt_metadata else None
+    if cluster is None:
+        cluster = FailureCluster(
+            portal=adapter_name,
+            schema_fingerprint=schema_fingerprint,
+            stage=stage,
+            error_code=error_code,
+            retryable=retryable,
+            attempt_count=1,
+            first_seen=current,
+            last_seen=current,
+            normalized_error=clean_error,
+            receipt_metadata=clean_meta,
+        )
+        db.add(cluster)
+    else:
+        cluster.attempt_count += 1
+        cluster.last_seen = current
+        cluster.retryable = retryable
+        if clean_error is not None:
+            cluster.normalized_error = clean_error
+        if clean_meta is not None:
+            cluster.receipt_metadata = clean_meta
+    db.add(cluster)
+
+    # Update circuit breaker.
+    cb = db.execute(
+        select(CircuitBreaker).where(CircuitBreaker.adapter_name == adapter_name)
+    ).scalar_one_or_none()
+    if cb is None:
+        cb = CircuitBreaker(
+            adapter_name=adapter_name,
+            state="closed",
+            failure_count=0,
+            failure_threshold=5,
+            cool_down_seconds=300,
+        )
+        db.add(cb)
+    cb.failure_count = (cb.failure_count or 0) + 1
+    cb.last_failure_at = current
+    threshold = cb.failure_threshold or 5
+    if effective_state == "half_open" or (cb.state == "closed" and cb.failure_count >= threshold):
+        cb.state = "open"
+        cb.opened_at = current
+        cb.half_open_at = None
+    db.add(cb)
+    db.commit()
+
+
+def record_success(db: Session, adapter_name: str, *, now: datetime | None = None) -> None:
+    """Record a success; if half-open, close the circuit."""
+    current = now or datetime.now(UTC)
+    effective_state = circuit_state(db, adapter_name, now=current)
+    cb = db.execute(
+        select(CircuitBreaker).where(CircuitBreaker.adapter_name == adapter_name)
+    ).scalar_one_or_none()
+    if cb is None:
+        return
+    cb.last_success_at = current
+    if effective_state == "half_open":
+        cb.state = "closed"
+        cb.opened_at = None
+        cb.half_open_at = None
+        cb.failure_count = 0
+    else:
+        cb.failure_count = max(0, (cb.failure_count or 0) - 1)
+    db.add(cb)
+    db.commit()
+
+
+def is_circuit_open(db: Session, adapter_name: str, *, now: datetime | None = None) -> bool:
+    """Return True if the circuit breaker is open for this adapter."""
+    return circuit_state(db, adapter_name, now=now) == "open"
+
+
+# ------------------------------------------------------------------ retries & backoff
+
+
+def parse_retry_after(
+    value: str | None,
+    *,
+    now: datetime | None = None,
+    max_delay: float = 30.0,
+) -> float | None:
+    """Parse an HTTP Retry-After header (seconds or HTTP-date), clamped to [0, max_delay]."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+        return max(0.0, min(seconds, max_delay))
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return None
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=UTC)
+    current = now or datetime.now(UTC)
+    delta = (target - current).total_seconds()
+    return max(0.0, min(delta, max_delay))
+
+
+def is_transient_http_status(status_code: int) -> bool:
+    """Return True for HTTP status codes safe to retry with backoff."""
+    return status_code in _TRANSIENT_HTTP_STATUSES
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    """Return True if ``exc`` represents a transient read/transport error."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return is_transient_http_status(exc.response.status_code)
+    return isinstance(
+        exc,
+        (
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+            TimeoutError,
+            ConnectionError,
+        ),
+    )
+
+
+def classify_error_code(exc: BaseException) -> tuple[str, bool]:
+    """Return ``(error_code, retryable)`` for clustering and circuit breakers."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return f"http_{code}", is_transient_http_status(code)
+    if isinstance(exc, httpx.TimeoutException | TimeoutError):
+        return "timeout", True
+    if isinstance(exc, httpx.ConnectError | ConnectionError):
+        return "connect_error", True
+    if isinstance(exc, httpx.RemoteProtocolError):
+        return "protocol_error", True
+    return type(exc).__name__.lower(), False
+
+
+def _default_jitter(delay: float) -> float:
+    return delay * (secrets.randbelow(250) / 1000.0)
+
+
+def retry_with_backoff(
+    fn: Callable[[], Any],
+    *,
+    max_retries: int = 2,
+    base_delay: float = 0.25,
+    max_delay: float = 10.0,
+    sleep_fn: Callable[[float], None] = time_mod.sleep,
+    jitter_fn: Callable[[float], float] | None = None,
+) -> Any:
+    """Execute ``fn`` with bounded exponential backoff, jitter, and Retry-After support."""
+    jitter = jitter_fn or _default_jitter
+    attempts = max(0, max_retries) + 1
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt >= attempts - 1 or not is_transient_error(exc):
+                raise
+            retry_after: float | None = None
+            if isinstance(exc, httpx.HTTPStatusError):
+                retry_after = parse_retry_after(
+                    exc.response.headers.get("Retry-After"),
+                    max_delay=max_delay,
+                )
+            if retry_after is not None:
+                wait = retry_after
+            else:
+                backoff = min(max_delay, max(0.0, base_delay) * (2 ** attempt))
+                wait = min(max_delay, backoff + max(0.0, jitter(backoff)))
+            if wait > 0:
+                sleep_fn(wait)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+# ------------------------------------------------------------------ job cursor
+
+def get_cursor(db: Session, source_name: str) -> JobCursor | None:
+    """Get the persistent cursor for a source (None if never polled)."""
+    return db.execute(
+        select(JobCursor).where(JobCursor.source_name == source_name)
+    ).scalar_one_or_none()
+
+
+def cursor_allows_poll(
+    db: Session,
+    source_name: str,
+    *,
+    now: datetime | None = None,
+    min_pace_override: int | None = None,
+) -> bool:
+    """Return True if ``source_name`` has no cursor or its pacing interval has elapsed."""
+    cursor = get_cursor(db, source_name)
+    if cursor is None or cursor.last_polled_at is None:
+        return True
+    pace = min_pace_override if min_pace_override is not None else (cursor.pace_min_seconds or 0)
+    if pace <= 0:
+        return True
+    current = now or datetime.now(UTC)
+    elapsed = (current - _as_utc(cursor.last_polled_at)).total_seconds()
+    return elapsed >= pace
+
+
+def advance_cursor(db: Session, source_name: str, cursor_token: str | None = None,
+                   success: bool = True, pace_min_seconds: int = 30,
+                   *, now: datetime | None = None) -> JobCursor:
+    """Advance the cursor for a source after a poll cycle."""
+    current = now or datetime.now(UTC)
+    cursor = get_cursor(db, source_name)
+    if cursor is None:
+        cursor = JobCursor(
+            source_name=source_name,
+            cursor_token=cursor_token,
+            consecutive_failures=0,
+            pace_min_seconds=pace_min_seconds,
+        )
+        db.add(cursor)
+    if cursor_token is not None:
+        cursor.cursor_token = cursor_token
+    cursor.last_polled_at = current
+    if success:
+        cursor.last_success_at = current
+        cursor.consecutive_failures = 0
+    else:
+        cursor.consecutive_failures = (cursor.consecutive_failures or 0) + 1
+    cursor.updated_at = current
+    db.add(cursor)
+    db.commit()
+    db.refresh(cursor)
+    return cursor
+
+
+def list_cursors(db: Session) -> list[JobCursor]:
+    """List persistent poll cursors ordered by source name."""
+    return list(db.execute(select(JobCursor).order_by(JobCursor.source_name.asc())).scalars())
+
+
+# ------------------------------------------------------------------ action queue
+
+def enqueue_action(db: Session, *, action_key: str, action_type: str, portal: str,
+                   metadata: str | None = None, expires_at: Any = None) -> None:
+    """Enqueue an owner action (auth/MFA/challenge/attestation) in the action queue."""
+    clean_metadata = redact_secrets(metadata) if metadata else None
+    existing = db.execute(
+        select(ActionQueue).where(ActionQueue.action_key == action_key)
+    ).scalar_one_or_none()
+    if existing is None:
+        db.add(ActionQueue(
+            action_key=action_key,
+            action_type=action_type,
+            portal=portal,
+            metadata_json=clean_metadata,
+            expires_at=expires_at,
+        ))
+        db.commit()
+
+
+def complete_action(db: Session, action_key: str) -> None:
+    """Mark an action queue item as completed."""
+    item = db.execute(
+        select(ActionQueue).where(ActionQueue.action_key == action_key)
+    ).scalar_one_or_none()
+    if item is not None:
+        item.status = "completed"
+        item.resolved_at = datetime.now(UTC)
+        db.add(item)
+        db.commit()
+
+
+def list_pending_actions(db: Session, *, portal: str | None = None) -> list[ActionQueue]:
+    """Return pending/owner-action-required items from the action queue."""
+    query = select(ActionQueue).where(ActionQueue.status.in_(["pending", "owner_action_required"]))
+    if portal:
+        query = query.where(ActionQueue.portal == portal)
+    return list(db.execute(query.order_by(ActionQueue.created_at.asc())).scalars())
+
+
+def list_open_circuits(db: Session, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Return all adapters whose circuit breaker is currently open or half-open."""
+    rows = db.execute(select(CircuitBreaker).order_by(CircuitBreaker.adapter_name.asc())).scalars().all()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        state = circuit_state(db, row.adapter_name, now=now)
+        if state != "closed":
+            out.append({
+                "adapter_name": row.adapter_name,
+                "state": state,
+                "failure_count": row.failure_count,
+                "opened_at": _as_utc(row.opened_at).isoformat() if row.opened_at else None,
+            })
+    return out
+
+
+def top_failure_clusters(db: Session, *, limit: int = 10) -> list[FailureCluster]:
+    """Return highest-frequency failure clusters."""
+    return list(
+        db.execute(
+            select(FailureCluster)
+            .order_by(FailureCluster.attempt_count.desc(), FailureCluster.last_seen.desc())
+            .limit(max(1, limit))
+        ).scalars()
+    )
+
+
+def build_daily_digest(
+    db: Session,
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+    extra_secrets: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Build a redacted 24-hour operating continuity digest for dashboard/owner alerts."""
+    current = now or datetime.now(UTC)
+    window_start = current - timedelta(hours=24)
+    day_start = day_start_utc(settings, current)
+
+    cycle_rows = db.execute(
+        select(SchedulerCycle).where(SchedulerCycle.started_at >= window_start)
+    ).scalars().all()
+    cycle_counts: dict[str, int] = {}
+    for row in cycle_rows:
+        cycle_counts[row.status] = cycle_counts.get(row.status, 0) + 1
+
+    jobs_discovered = int(
+        db.execute(select(func.count(Job.id)).where(Job.discovered_at >= window_start)).scalar_one()
+    )
+    open_reviews = int(
+        db.execute(select(func.count(ReviewTask.id)).where(ReviewTask.status == "open")).scalar_one()
+    )
+    pending_actions = [
+        {
+            "action_key": item.action_key,
+            "action_type": item.action_type,
+            "portal": item.portal,
+            "status": item.status,
+        }
+        for item in list_pending_actions(db)
+    ]
+    open_circuits = list_open_circuits(db, now=current)
+    clusters = [
+        {
+            "portal": c.portal,
+            "stage": c.stage,
+            "error_code": c.error_code,
+            "attempt_count": c.attempt_count,
+            "retryable": c.retryable,
+            "normalized_error": c.normalized_error,
+        }
+        for c in top_failure_clusters(db, limit=5)
+    ]
+    cursors = [
+        {
+            "source_name": c.source_name,
+            "cursor_token": c.cursor_token,
+            "consecutive_failures": c.consecutive_failures,
+            "last_success_at": _as_utc(c.last_success_at).isoformat() if c.last_success_at else None,
+        }
+        for c in list_cursors(db)
+    ]
+
+    dry_runs = dry_runs_today(db, day_start)
+    submissions = submissions_today(db, day_start)
+    secrets_to_scrub = tuple(extra_secrets) + tuple(
+        secret for secret in (settings.api_key, settings.materials_llm_api_key) if secret
+    )
+    summary_text = redact_secrets(
+        (
+            f"HunterXJob 24h digest ({settings.timezone}): "
+            f"cycles={sum(cycle_counts.values())} ({cycle_counts}), "
+            f"discovered={jobs_discovered}, dry_runs_today={dry_runs}, submissions_today={submissions}, "
+            f"open_reviews={open_reviews}, pending_actions={len(pending_actions)}, "
+            f"open_circuits={len(open_circuits)}"
+        ),
+        secrets_to_scrub,
+    )
+    return redact_mapping(
+        {
+            "generated_at": current.isoformat(),
+            "timezone": settings.timezone,
+            "window_hours": 24,
+            "cycles": cycle_counts,
+            "jobs_discovered_24h": jobs_discovered,
+            "dry_runs_today": dry_runs,
+            "submissions_today": submissions,
+            "open_review_tasks": open_reviews,
+            "pending_actions": pending_actions,
+            "open_circuits": open_circuits,
+            "top_failure_clusters": clusters,
+            "cursors": cursors,
+            "summary_text": summary_text,
+        },
+        secrets_to_scrub,
+    )

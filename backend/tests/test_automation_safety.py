@@ -108,11 +108,11 @@ def test_can_submit_now_combines_all_checks(db_session):
         min_delay_between_applications_seconds=90,
     )
 
-    allowed, reason = safety.can_submit_now(db_session, settings, "EvilCorp")
+    allowed, reason = safety.can_submit_now(db_session, settings, "EvilCorp", "greenhouse")
     assert allowed is False
     assert "blacklisted" in reason
 
-    allowed, reason = safety.can_submit_now(db_session, settings, "GoodCorp")
+    allowed, reason = safety.can_submit_now(db_session, settings, "GoodCorp", "greenhouse")
     assert allowed is True
     assert reason == ""
 
@@ -120,6 +120,6 @@ def test_can_submit_now_combines_all_checks(db_session):
 def test_can_submit_now_blocked_when_automation_disabled(db_session):
     settings = _runtime(automation_enabled=False)
 
-    allowed, reason = safety.can_submit_now(db_session, settings, "GoodCorp")
+    allowed, reason = safety.can_submit_now(db_session, settings, "GoodCorp", "greenhouse")
     assert allowed is False
     assert "disabled" in reason

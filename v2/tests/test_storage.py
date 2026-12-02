@@ -96,7 +96,7 @@ def test_v4_jobs_table_gains_identity_columns_and_backfilled_canonical_ids(tmp_p
                 text("INSERT INTO schema_version (version, description, applied_at) VALUES (:version, :description, '2026-01-01')"),
                 {"version": version, "description": f"v{version}"},
             )
-    assert run_migrations(engine) == [5, 6]
+    assert run_migrations(engine) == [5, 6, 7, 8]
     columns = {column["name"] for column in inspect(engine).get_columns("jobs")}
     assert {"canonical_id", "board", "duplicate_of_id", "liveness_next_check_at", "closed_at"} <= columns
     with engine.connect() as connection:
@@ -197,3 +197,20 @@ def test_installed_metadata_matches_the_package_version():
     from importlib.metadata import version
 
     assert version("hunterxjob-v2") == __version__
+
+
+def test_v8_tables_and_action_queue_column_mapping(tmp_path):
+    from app.models import ActionQueue
+
+    engine = _engine(tmp_path)
+    run_migrations(engine)
+    tables = set(inspect(engine).get_table_names())
+    assert {"application_attempts", "cross_post_aliases", "failure_clusters", "circuit_breakers", "job_cursors", "action_queue"} <= tables
+    action_cols = {c["name"] for c in inspect(engine).get_columns("action_queue")}
+    assert "metadata" in action_cols
+    with sessionmaker(bind=engine)() as db:
+        row = ActionQueue(action_key="k1", action_type="mfa", portal="ashby", metadata_json='{"step":"otp"}')
+        db.add(row)
+        db.commit()
+        loaded = db.get(ActionQueue, row.id)
+        assert loaded is not None and loaded.metadata_json == '{"step":"otp"}'

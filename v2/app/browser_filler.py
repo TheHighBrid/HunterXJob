@@ -11,18 +11,16 @@ Fills real application forms inside a Playwright browser session:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
+import ipaddress
 import logging
 import re
 import sys
-import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-from sqlalchemy.exc import SQLAlchemyError
+from urllib.parse import urlsplit
 
 from app.form_engine import phone_values_equivalent
 from app.greenhouse_browser import (
@@ -40,122 +38,36 @@ from app.question_catalog import (
     score_option,
 )
 
-try:
-    from playwright.async_api import Error as PlaywrightError
-except ImportError:  # pragma: no cover - optional [browser] extra
+from app.greenhouse_form import (
+    choose_location_option as choose_location_option,
+    css_escape as css_escape,
+    css_id_selector as css_id_selector,
+    id_attribute_selector as id_attribute_selector,
+    resolve_element_by_id as resolve_element_by_id,
+    split_idrefs as split_idrefs,
+)
 
-    class _FallbackPlaywrightError(Exception):
-        pass
-
-    PlaywrightError = _FallbackPlaywrightError  # type: ignore[misc, assignment]
-
-# Bot 04 PR #66 (commit 3b25c0a, stacked on #51) defines CSSOM-compatible id
-# helpers and location option choice on app.greenhouse_form. This branch is
-# based on #58, so those symbols are imported when present and otherwise
-# mirrored locally until #66 merges.
-_ELEMENT_BY_ID_JS = "(id) => document.getElementById(id)"
+logger = logging.getLogger(__name__)
 
 
-def _fallback_css_helpers() -> tuple[Any, Any, Any]:
-    """CSSOM-compatible id helpers used when PR #66 is not on this base."""
-
-    def _css_escape_char(char: str, index: int, value: str) -> str:
-        code = ord(char)
-        if code == 0:
-            return "\ufffd"
-        if 0x01 <= code <= 0x1F or code == 0x7F:
-            return f"\\{code:x} "
-        if char.isdigit() and char.isascii() and (index == 0 or (index == 1 and value[0] == "-")):
-            return f"\\{code:x} "
-        if code >= 0x80 or char in "-_" or (char.isascii() and char.isalnum()):
-            return char
-        return "\\" + char
-
-    def css_escape(value: str) -> str:
-        """Python mirror of CSSOM ``CSS.escape``."""
-        if value == "-":
-            return "\\-"
-        return "".join(_css_escape_char(char, index, value) for index, char in enumerate(value))
-
-    def id_attribute_selector(element_id: str) -> str:
-        escaped = element_id.replace("\\", "\\\\").replace('"', '\\"')
-        return f'[id="{escaped}"]'
-
-    def split_idrefs(value: str | None) -> list[str]:
-        return (value or "").split()
-
-    return css_escape, id_attribute_selector, split_idrefs
+class _PlaywrightUnavailableError(Exception):
+    """Stand-in for ``playwright.async_api.Error`` when the optional extra is not installed."""
 
 
-async def _fallback_resolve_element_by_id(page: Any, element_id: str) -> Any | None:
-    if not element_id:
-        return None
+def _traceback_is_safe(exc: BaseException) -> bool:
+    """Return whether the traceback of a swallowed exception may be logged.
+
+    Playwright error messages embed a call log that echoes typed text and any selector
+    built from an answer, so for those errors only the exception type is logged.
+    """
     try:
-        handle = await page.evaluate_handle(_ELEMENT_BY_ID_JS, element_id)
-        return handle.as_element()
-    except (PlaywrightError, ValueError, TypeError, AttributeError):
-        return None
-
-
-def _fallback_choose_location_option(answer: str, options: list[str]) -> str | None:
-    provinces = {
-        "on": "ontario", "qc": "quebec", "bc": "british columbia", "ab": "alberta",
-        "mb": "manitoba", "sk": "saskatchewan", "ns": "nova scotia",
-        "nb": "new brunswick", "nl": "newfoundland and labrador",
-        "pe": "prince edward island", "pei": "prince edward island", "yt": "yukon",
-        "nt": "northwest territories", "nu": "nunavut",
-    }
-
-    def _location_tokens(text: str) -> list[str]:
-        folded = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().casefold()
-        tokens: list[str] = []
-        for raw in re.split(r"[^a-z0-9]+", folded):
-            if raw:
-                tokens.extend(provinces.get(raw, raw).split())
-        return tokens
-
-    wanted = _location_tokens(answer)
-    if not wanted:
-        return None
-    ranked: list[tuple[int, str]] = []
-    for option in options:
-        tokens = _location_tokens(option)
-        if tokens == wanted:
-            return option
-        if all(token in tokens for token in wanted):
-            ranked.append((len(tokens) - len(wanted), option))
-    ranked.sort(key=lambda item: item[0])
-    if not ranked or (len(ranked) > 1 and ranked[0][0] == ranked[1][0]):
-        return None
-    return ranked[0][1]
-
-
-try:
-    from app.greenhouse_form import (  # type: ignore[attr-defined]
-        choose_location_option,
-        css_escape,
-        id_attribute_selector,
-        resolve_element_by_id,
-        split_idrefs,
-    )
-except ImportError:  # pragma: no cover - exercised on bases that predate #66
-    css_escape, id_attribute_selector, split_idrefs = _fallback_css_helpers()
-    resolve_element_by_id = _fallback_resolve_element_by_id
-    choose_location_option = _fallback_choose_location_option
-
-
-def css_id_selector(element_id: str) -> str:
-    """CSS ``#id`` selector using the same CSSOM escape as ``css_escape``."""
-    if not element_id:
-        raise ValueError("an element id is required")
-    return "#" + css_escape(element_id)
+        from playwright.async_api import Error as playwright_error
+    except ImportError:
+        playwright_error = _PlaywrightUnavailableError
+    return not isinstance(exc, playwright_error)
 
 
 _DIAL_CODE_RE = re.compile(r"\+(\d{1,4})")
-_CA_LABELS = frozenset({"ca", "can", "canada", "canadian"})
-_US_LABELS = frozenset({
-    "us", "usa", "united states", "united states of america", "america", "american",
-})
 _COUNTRY_DIAL_CODES = {
     "ca": "1", "can": "1", "canada": "1", "canadian": "1",
     "us": "1", "usa": "1", "united states": "1", "united states of america": "1",
@@ -240,7 +152,6 @@ def phone_dial_code_readback_is_valid(
     return True
 
 
-
 async def _read_selected_phone_country(page: Any) -> str | None:
     """Visible value of a phone-country / country widget, if one is on the page."""
     selectors = (
@@ -254,7 +165,7 @@ async def _read_selected_phone_country(page: Any) -> str | None:
         "input[name='country']",
     )
     for sel in selectors:
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             loc = page.locator(sel)
             if await loc.count() == 0:
                 continue
@@ -271,6 +182,12 @@ async def _read_selected_phone_country(page: Any) -> str | None:
             )
             if str(text or "").strip():
                 return str(text).strip()
+        except Exception as exc:
+            logger.debug(
+                "Phone-country widget probe failed: %s",
+                type(exc).__name__,
+                exc_info=logger.isEnabledFor(logging.DEBUG) and _traceback_is_safe(exc),
+            )
     return None
 
 
@@ -293,9 +210,6 @@ def _id_locator(page: Any, element_id: str) -> Any:
     return page.locator(id_attribute_selector(element_id))
 
 
-logger = logging.getLogger(__name__)
-
-
 def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
     """Dynamically fetch the active champion agent harness config in real time without restarting the daemon.
 
@@ -310,8 +224,8 @@ def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
             champion = get_current_champion(session, project=project)
             if champion and champion.harness_config:
                 return dict(champion.harness_config)
-    except (ImportError, OSError, SQLAlchemyError, ValueError, TypeError) as exc:
-        logger.debug("Failed fetching active champion harness in real time: %s", exc)
+    except Exception:
+        logger.debug("Failed fetching active champion harness in real time", exc_info=True)
     return {}
 
 
@@ -444,8 +358,8 @@ async def _find_input_in_target(
                 loc = page.locator(sel)
                 if await loc.count() > 0 and await loc.first.is_visible():
                     return loc.first, f"champion:{sel}"
-            except (PlaywrightError, ValueError, TypeError, AttributeError) as exc:
-                logger.debug("Skipping promoted selector %r for %s: %s", sel, key, exc)
+            except Exception:
+                logger.debug("Champion selector probe failed for key=%s", key, exc_info=True)
                 continue
 
     # Location specialized locator (Ashby _systemfield_location, Greenhouse, Workable)
@@ -457,9 +371,11 @@ async def _find_input_in_target(
             "input[placeholder*='Location' i], input[aria-label*='Location' i], "
             "input[name*='location' i], input[id*='location' i]"
         )
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             if await loc_candidates.count() > 0 and await loc_candidates.first.is_visible():
                 return loc_candidates.first, "specialized:location_input"
+        except Exception:
+            logger.debug("Location input probe failed for key=%s", key, exc_info=True)
 
     # Phone country specialized locator (Greenhouse #country React-Select / select)
     if key.lower() in ("phone_country", "country_code"):
@@ -467,22 +383,26 @@ async def _find_input_in_target(
             "input#country, select#country, input[name='country'], select[name='country'], "
             "input[aria-labelledby='country-label'], input[aria-label*='Country' i], select[aria-label*='Country' i]"
         )
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             if await country_candidates.count() > 0 and await country_candidates.first.is_visible():
                 return country_candidates.first, "specialized:phone_country"
+        except Exception:
+            logger.debug("Phone country probe failed for key=%s", key, exc_info=True)
 
     # 0a. Check for button option toggles (e.g. Ashby yes/no buttons)
     if value_hint is not None:
         v_str = str(value_hint).strip().lower()
         btn_loc = page.locator(f'[data-field-path*="{key}"] button[data-option="{v_str}" i], [id*="{key}"] button[data-option="{v_str}" i]')
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             if await btn_loc.count() > 0 and await btn_loc.first.is_visible():
                 return btn_loc.first, f'button[data-option="{v_str}"]'
+        except Exception as exc:
+            logger.debug("Button option probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 0b. Check for data-field-path container (Ashby standard container)
     for k in (key, key_camel):
         container = page.locator(f'[data-field-path="{k}" i], [data-field-path*="{k}" i]')
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             if await container.count() > 0:
                 if value_hint is not None:
                     v_str = str(value_hint).strip().lower()
@@ -494,11 +414,12 @@ async def _find_input_in_target(
                     for b_idx in range(await btns.count()):
                         btn_el = btns.nth(b_idx)
                         b_text = (await btn_el.inner_text()).strip().lower()
-                        if (
+                        text_hit = (
                             b_text == v_str
                             or (v_str in ("yes", "true", "1") and b_text == "yes")
                             or (v_str in ("no", "false", "0") and b_text == "no")
-                        ) and await btn_el.is_visible():
+                        )
+                        if text_hit and await btn_el.is_visible():
                             return btn_el, f'[data-field-path="{k}"] button:{b_text}'
                     # Check radio or checkbox buttons inside container matching value_hint
                     c_options = container.locator('input[type="radio"], input[type="checkbox"]')
@@ -521,6 +442,8 @@ async def _find_input_in_target(
                 any_input = container.locator('input, select, textarea')
                 if await any_input.count() > 0:
                     return any_input.first, f'[data-field-path="{k}"] backing-input'
+        except Exception as exc:
+            logger.debug("Field-path container probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 0c. Check for radio or checkbox group matching key (e.g. Lever cards[...][field0], Ashby compound {option_id}_{field_id}, or Greenhouse question_123[] checkboxes)
     for k in (key, key_camel):
@@ -532,7 +455,7 @@ async def _find_input_in_target(
             f'input[type="checkbox"][name*="{k}"]',
             f'input[type="checkbox"][id*="{k}"]',
         ):
-            with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+            try:
                 elements = page.locator(sel)
                 el_count = await elements.count()
                 if el_count > 0:
@@ -550,11 +473,13 @@ async def _find_input_in_target(
                                 opt_type = (await r.get_attribute("type")) or "choice"
                                 return r, f'{opt_type}:{k}={value_hint}'
                     return elements.first, f'choice:{k}'
+            except Exception as exc:
+                logger.debug("Choice group probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 1. Exact ID (snake_case and camelCase) via CSS-escaped [id="..."] / getElementById
     for k in (key, key_camel):
         loc = _id_locator(page, k)
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             if await loc.count() > 0 and await loc.first.is_visible():
                 tag = await loc.first.evaluate("el => el.tagName.toLowerCase()")
                 if tag not in ("input", "select", "textarea", "button"):
@@ -562,11 +487,13 @@ async def _find_input_in_target(
                     if await child_input.count() > 0:
                         return child_input.first, f'{id_attribute_selector(k)} {tag}->input'
                 return loc.first, id_attribute_selector(k)
+        except Exception:
+            logger.debug("Exact id probe failed for key=%s", key, exc_info=True)
 
     for part in key_parts:
         if len(part) >= 4:
             loc = _id_locator(page, part)
-            with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+            try:
                 if await loc.count() > 0 and await loc.first.is_visible():
                     tag = await loc.first.evaluate("el => el.tagName.toLowerCase()")
                     if tag not in ("input", "select", "textarea", "button"):
@@ -574,41 +501,53 @@ async def _find_input_in_target(
                         if await child_input.count() > 0:
                             return child_input.first, f'{id_attribute_selector(part)} {tag}->input'
                     return loc.first, id_attribute_selector(part)
+            except Exception:
+                logger.debug("Compound id probe failed for key=%s", key, exc_info=True)
 
     # 2. Exact Name (snake_case and camelCase)
     for k in (key, key_camel):
         loc = page.locator(f'[name="{k}"]')
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'[name="{k}"]'
+        except Exception:
+            logger.debug("Exact name probe failed for key=%s", key, exc_info=True)
 
     # 3. data-automation-id (Workday), data-qa, data-testid, data-ui (Workable)
     for k in (key, key_camel):
         for attr in ("data-automation-id", "data-qa", "data-testid", "data-ui"):
             loc = page.locator(f'[{attr}*="{k}" i]')
-            with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+            try:
                 if await loc.count() > 0 and await loc.first.is_visible():
                     return loc.first, f'[{attr}*="{k}"]'
+            except Exception:
+                logger.debug("Attribute probe failed for key=%s", key, exc_info=True)
 
     # 4. Partial Name or ID (e.g. key in cards[...][field0] or Ashby compound UUIDs)
     for k in (key, key_camel):
         loc = page.locator(f'input[name*="{k}" i], select[name*="{k}" i], textarea[name*="{k}" i], [id*="{k}" i]')
-        with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+        try:
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'name/id*="{k}"'
+        except Exception:
+            logger.debug("Partial name/id probe failed for key=%s", key, exc_info=True)
 
     # 5. Label text matching
     search_text = label_hint or key.replace("_", " ")
-    with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+    try:
         by_label = page.get_by_label(search_text, exact=False)
         if await by_label.count() > 0 and await by_label.first.is_visible():
             return by_label.first, f"label:{search_text}"
+    except Exception:
+        logger.debug("Label probe failed for key=%s", key, exc_info=True)
 
     # 6. Placeholder matching
-    with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+    try:
         by_placeholder = page.get_by_placeholder(search_text, exact=False)
         if await by_placeholder.count() > 0 and await by_placeholder.first.is_visible():
             return by_placeholder.first, f"placeholder:{search_text}"
+    except Exception:
+        logger.debug("Placeholder probe failed for key=%s", key, exc_info=True)
 
     # 7. Check if there's any element whose aria-label matches
     loc = page.locator(f'[aria-label*="{search_text}" i]')
@@ -661,19 +600,23 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
                         file_sels.append(s)
 
         for sel in file_sels:
-            with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+            try:
                 loc = page.locator(sel)
                 if await loc.count() > 0:
                     return loc.first, f"champion:{sel}"
+            except Exception:
+                logger.debug("Champion file selector probe failed for key=%s", key, exc_info=True)
 
     # Try direct id / name / data-qa / data-ui
     loc = page.locator(
         f'input[type="file"]{id_attribute_selector(key)}, input[type="file"][name="{key}"], '
         f'input[type="file"][data-qa*="{key}"], input[type="file"][data-ui*="{key}"]'
     )
-    with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+    try:
         if await loc.count() > 0:
             return loc.first, f'input[type="file"][name/id="{key}"]'
+    except Exception:
+        logger.debug("File input id/name probe failed for key=%s", key, exc_info=True)
 
     # Look for file inputs matching key or keywords
     keywords = ["resume", "cv"] if "resume" in key.lower() or "cv" in key.lower() else ["cover", "letter"]
@@ -737,8 +680,8 @@ async def _read_back_value(locator: Any, tag: str, control_type: str) -> Any:
             }"""
         )
         return custom_val or val
-    except (PlaywrightError, ValueError, TypeError, AttributeError) as exc:
-        logger.debug("Failed reading back value: %s", exc)
+    except Exception:
+        logger.debug("Failed reading back value", exc_info=True)
         return ""
 
 
@@ -833,8 +776,10 @@ async def _fill_input_by_heuristics(
                 bool_val = boolean_value(value) if boolean_value(value) is not None else (
                     value is not False and str(value).strip().lower() not in ("no", "false", "0", "")
                 )
-            with contextlib.suppress(PlaywrightError):
+            try:
                 await locator.scroll_into_view_if_needed()
+            except Exception:
+                logger.debug("Checkbox scroll_into_view failed for key=%s", key, exc_info=True)
             clicked_label = await locator.evaluate("""(el, targetChecked) => {
                 if (el.checked !== targetChecked) {
                     if (el.labels && el.labels[0]) {
@@ -852,7 +797,8 @@ async def _fill_input_by_heuristics(
             if not clicked_label:
                 try:
                     await locator.set_checked(bool_val)
-                except PlaywrightError:
+                except Exception:
+                    logger.debug("set_checked failed for key=%s; setting the DOM property", key, exc_info=True)
                     await locator.evaluate("""(el, checked) => {
                         el.checked = checked;
                         el.dispatchEvent(new Event('input', {bubbles: true}));
@@ -861,8 +807,10 @@ async def _fill_input_by_heuristics(
             await locator.dispatch_event("change")
 
         elif control_type == "radio":
-            with contextlib.suppress(PlaywrightError):
+            try:
                 await locator.scroll_into_view_if_needed()
+            except Exception:
+                logger.debug("Radio scroll_into_view failed for key=%s", key, exc_info=True)
             clicked_label = await locator.evaluate("""el => {
                 if (el.labels && el.labels[0]) {
                     el.labels[0].click();
@@ -902,10 +850,12 @@ async def _fill_input_by_heuristics(
                 val_str = enforce_length_constraints(val_str, min_length=min_l, max_length=max_l)
 
             is_combobox = False
-            with contextlib.suppress(PlaywrightError):
+            try:
                 is_combobox = await locator.evaluate(
                     "el => el.getAttribute('role') === 'combobox' || (el.className && (el.className.includes('autocomplete') || el.className.includes('select__input'))) || !!el.closest('[data-field-path*=\"location\"], .select-shell, .select__container, [class*=\"select__control\"]')"
                 )
+            except Exception:
+                logger.debug("Combobox detection failed for key=%s", key, exc_info=True)
 
             if is_combobox:
                 try:
@@ -913,7 +863,13 @@ async def _fill_input_by_heuristics(
                     await locator.click()
                     await asyncio.sleep(0.2)
                     await locator.press_sequentially(val_str, delay=30)
-                except PlaywrightError:
+                except Exception as exc:
+                    logger.debug(
+                        "Typing into combobox failed for key=%s: %s; falling back to fill",
+                        key,
+                        type(exc).__name__,
+                        exc_info=_traceback_is_safe(exc),
+                    )
                     await locator.fill(val_str)
             else:
                 await locator.fill(val_str)
@@ -923,11 +879,13 @@ async def _fill_input_by_heuristics(
 
             selected_combobox_text: str | None = None
             if is_combobox:
-                with contextlib.suppress(PlaywrightError, ValueError, TypeError, AttributeError):
+                try:
                     # 1. Target scoped listbox via aria-controls / aria-owns if available
                     controls_id = None
-                    with contextlib.suppress(PlaywrightError):
+                    try:
                         controls_id = await locator.get_attribute("aria-controls") or await locator.get_attribute("aria-owns")
+                    except Exception:
+                        logger.debug("aria-controls lookup failed for key=%s", key, exc_info=True)
 
                     opt_loc = None
                     if controls_id:
@@ -941,7 +899,8 @@ async def _fill_input_by_heuristics(
                                 if handle is not None:
                                     opt_loc = handle.locator('[role="option"]:visible')
                                     break
-                        except (PlaywrightError, ValueError, TypeError, AttributeError):
+                        except Exception:
+                            logger.debug("Listbox lookup via aria-controls failed for key=%s", key, exc_info=True)
                             opt_loc = None
 
                     if opt_loc is None or await opt_loc.count() == 0:
@@ -962,7 +921,7 @@ async def _fill_input_by_heuristics(
                     if opt_count == 0 and is_loc and "," in val_str:
                         city_prefix = val_str.split(",")[0].strip()
                         if city_prefix:
-                            with contextlib.suppress(PlaywrightError):
+                            try:
                                 await locator.fill("")
                                 await asyncio.sleep(0.1)
                                 await locator.press_sequentially(city_prefix, delay=35)
@@ -971,6 +930,8 @@ async def _fill_input_by_heuristics(
                                     opt_count = await opt_loc.count()
                                     if opt_count > 0:
                                         break
+                            except Exception as exc:
+                                logger.debug("City-prefix retry failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
                     clicked_option = False
                     if opt_count > 0 and is_loc:
@@ -1036,10 +997,13 @@ async def _fill_input_by_heuristics(
                                         if nums:
                                             has_k = "k" in text
                                             ranges = nums if has_k else [n // 1000 if n >= 1000 else n for n in nums]
-                                            if (
-                                                (len(ranges) == 1 and ((val_k >= ranges[0] and "+" in text) or val_k == ranges[0]))
-                                                or (len(ranges) >= 2 and (ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]))
-                                            ):
+                                            single_hit = len(ranges) == 1 and (
+                                                (val_k >= ranges[0] and "+" in text) or val_k == ranges[0]
+                                            )
+                                            span_hit = len(ranges) >= 2 and (
+                                                ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]
+                                            )
+                                            if single_hit or span_hit:
                                                 score += 500.0
 
                             if score > best_score:
@@ -1065,8 +1029,12 @@ async def _fill_input_by_heuristics(
                         selected_combobox_text = val_str
                     await asyncio.sleep(0.3)
                     if not clicked_option:
-                        with contextlib.suppress(PlaywrightError):
+                        try:
                             await locator.press("Escape")
+                        except Exception:
+                            logger.debug("Escape press failed for key=%s", key, exc_info=True)
+                except Exception as exc:
+                    logger.debug("Combobox option selection failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
         # Read back for verification
         read_back = await _read_back_value(locator, tag, control_type)
@@ -1140,7 +1108,13 @@ async def _fill_input_by_heuristics(
             matched=matched,
         )
 
-    except (PlaywrightError, ValueError, TypeError, AttributeError, RuntimeError, OSError) as exc:
+    except Exception as exc:
+        logger.debug(
+            "Field fill failed for key=%s: %s",
+            key,
+            type(exc).__name__,
+            exc_info=_traceback_is_safe(exc),
+        )
         return FieldFillReport(
             key=key,
             control_type=tag if tag in ("select", "textarea") else (control_type or "text"),
@@ -1202,6 +1176,41 @@ async def launch_playwright_browser(playwright: Any, headless: bool = True) -> A
         raise
 
 
+def _is_loopback_url(url: str) -> bool:
+    """True only when the URL's parsed host is ``localhost`` or a loopback IP literal.
+
+    Never a string-prefix test: ``127.0.0.1.evil.example`` and ``localhost.evil.example``
+    are ordinary DNS names and are not loopback.
+    """
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _upload_origin_policy(verified_nav_url: str, verified_iframe_tenant: str | None) -> tuple[tuple[str, ...], str | None]:
+    """Return ``(tenant_allowlist, expected_origin)`` for the pre-upload origin check.
+
+    A loopback page (local test fixture) is pinned to its own exact origin; its tenant is
+    never guessed from the URL path. Every other page keeps the Phase 4 tenant allowlist,
+    falling back to the verified navigation origin when the tenant has none.
+    """
+    from app.adapter_runtime import detect_platform
+    from app.redirect_validator import allowed_origins_for_tenant
+
+    if not verified_iframe_tenant and _is_loopback_url(verified_nav_url):
+        return (), verified_nav_url
+    detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
+    tenant_allow = allowed_origins_for_tenant(detected_tenant, allow_loopback_http=True)
+    return tenant_allow, (None if tenant_allow else verified_nav_url)
+
+
 async def _create_fill_context(
     browser: Any,
     allow_live_submit: bool,
@@ -1241,8 +1250,12 @@ async def _collect_read_only_evidence(
     try:
         submit_events = await _submit_attempts(page, read_only_evidence)
         unreadable_frames = list(read_only_evidence.get("unreadable_frames") or [])
-    except PlaywrightError as sub_exc:
-        logger.debug("Could not read submit attempts: %s", sub_exc)
+    except Exception as exc:
+        logger.debug(
+            "Could not read submit attempts: %s",
+            type(exc).__name__,
+            exc_info=logger.isEnabledFor(logging.DEBUG) and _traceback_is_safe(exc),
+        )
     if network_log is not None:
         read_only_evidence.update(network_log.summary())
     read_only_evidence["submit_events"] = submit_events
@@ -1350,23 +1363,41 @@ async def fill_application_form(
                 else None,
             )
 
+        verified_nav_url = url
+        verified_iframe_tenant: str | None = None
         try:
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-                with contextlib.suppress(PlaywrightError):
+                try:
                     await page.wait_for_load_state("networkidle", timeout=4000)
+                except Exception:
+                    logger.debug("networkidle wait did not settle", exc_info=True)
 
                 # If an external wrapper page embeds a Greenhouse application iframe, navigate directly
                 if not any(ats in page.url.lower() for ats in ("greenhouse.io", "ashbyhq.com", "jobs.lever.co")):
-                    with contextlib.suppress(PlaywrightError):
+                    try:
                         gh_iframe = page.locator('iframe[src*="job-boards.greenhouse.io/embed"], iframe[src*="boards.greenhouse.io/embed"], iframe#grnhse_iframe')
                         if await gh_iframe.count() > 0:
                             iframe_src = await gh_iframe.first.get_attribute("src")
                             if iframe_src and iframe_src.startswith("http"):
-                                logger.info("Found embedded Greenhouse iframe %s; navigating directly", iframe_src)
-                                await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
-            except (PlaywrightError, OSError, ValueError) as e:
-                logger.warning("Navigation warning for %s: %s", url, e)
+                                from app.redirect_validator import validate_redirect_origin
+
+                                origin_check = validate_redirect_origin(
+                                    iframe_src,
+                                    tenant="greenhouse",
+                                    allow_loopback_http=True,
+                                )
+                                if origin_check.allowed:
+                                    logger.info("Found embedded Greenhouse iframe %s; navigating directly", iframe_src)
+                                    await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
+                                    verified_nav_url = iframe_src
+                                    verified_iframe_tenant = "greenhouse"
+                                else:
+                                    logger.warning("Blocked embedded iframe redirect to %s: %s", iframe_src, origin_check.reason)
+                    except Exception:
+                        logger.debug("Embedded Greenhouse iframe probe failed", exc_info=True)
+            except Exception as e:
+                logger.warning("Navigation warning for %s: %s", url, e, exc_info=logger.isEnabledFor(logging.DEBUG))
 
             # Fetch latest promoted champion harness in real time for dynamic selector overrides
             champion_harness = get_current_champion_harness("hunterxjob")
@@ -1378,12 +1409,8 @@ async def fill_application_form(
                 label_hint = labels.get(key, "")
                 report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness, answers=items_to_fill)
                 # If element wasn't found on the page and required_fields is specified
-                if (
-                    not report.matched
-                    and not report.selector_used
-                    and required_fields is not None
-                    and key not in required_fields
-                ):
+                extra_unasked = required_fields is not None and key not in required_fields
+                if not report.matched and not report.selector_used and extra_unasked:
                     # Extra unasked profile answer; do not penalize
                     continue
                 field_reports[key] = report
@@ -1391,6 +1418,17 @@ async def fill_application_form(
                     unmatched.append(key)
 
             # 2. Attach files (e.g. resume, cover_letter)
+            if target_files and verified_nav_url.startswith(("http://", "https://")):
+                from app.redirect_validator import validate_upload_origin
+
+                tenant_allow, expected_origin = _upload_origin_policy(verified_nav_url, verified_iframe_tenant)
+                validate_upload_origin(
+                    page.url,
+                    allowed_origins=tenant_allow or None,
+                    expected_origin=expected_origin,
+                    allow_loopback_http=True,
+                )
+
             for file_key, file_val in target_files.items():
                 file_path = Path(file_val)
                 if not file_path.is_file():
@@ -1400,8 +1438,10 @@ async def fill_application_form(
                 file_loc, sel_used = await _find_file_input(page, file_key, harness=champion_harness)
                 if file_loc:
                     await file_loc.set_input_files(str(file_path))
-                    with contextlib.suppress(PlaywrightError):
+                    try:
                         await file_loc.dispatch_event("change", timeout=1000)
+                    except Exception:
+                        logger.debug("change dispatch after upload failed for key=%s", file_key, exc_info=True)
                     record = _file_record(file_path, file_key)
                     files_attached.append(record)
                     file_report = FieldFillReport(
@@ -1490,7 +1530,12 @@ async def fill_application_form(
                 if not submitted and sub_res.error:
                     submit_error = sub_res.error
 
-        except Exception as exc:  # noqa: BLE001 - fail-closed across unexpected DOM/solver/submit errors
+        except Exception as exc:
+            logger.warning(
+                "Form fill aborted: %s",
+                type(exc).__name__,
+                exc_info=logger.isEnabledFor(logging.DEBUG) and _traceback_is_safe(exc),
+            )
             if not allow_live_submit:
                 submit_events, unreadable_frames = await _collect_read_only_evidence(
                     page, read_only_evidence, network_log
@@ -1512,19 +1557,27 @@ async def fill_application_form(
             )
         finally:
             if not headless and headed_pause_ms > 0:
-                with contextlib.suppress(PlaywrightError):
+                try:
                     await page.wait_for_timeout(headed_pause_ms)
+                except Exception:
+                    logger.debug("Headed pause failed", exc_info=True)
             trace_sha256 = None
             if trace_path:
-                with contextlib.suppress(PlaywrightError, OSError):
+                try:
                     await context.tracing.stop(path=str(trace_path))
                     if trace_path.is_file():
                         trace_sha256 = hashlib.sha256(trace_path.read_bytes()).hexdigest()
-            with contextlib.suppress(PlaywrightError):
+                except Exception:
+                    logger.debug("Trace stop or hash failed", exc_info=True)
+            try:
                 await context.close()
+            except Exception:
+                logger.debug("Browser context close failed", exc_info=True)
             if owns_browser:
-                with contextlib.suppress(PlaywrightError):
+                try:
                     await browser.close()
+                except Exception:
+                    logger.debug("Browser close failed", exc_info=True)
 
     non_get_attempts = int(read_only_evidence.get("non_get_attempts") or 0)
     aborted_requests = int(read_only_evidence.get("aborted") or 0)

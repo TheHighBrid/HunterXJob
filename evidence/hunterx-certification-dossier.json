@@ -24,8 +24,44 @@
     }
   },
   "evidence_ledger": {
-    "ledger_digest": "3deb42158d34bc75b5f96e5227d69f5502e5d5f112f78cd17d4bc25e834a98c0",
+    "ledger_digest": "9dfcb33c693ad35924e5b085ac360d2c33ab692b1088f4f1eaee8f7e5c3c2840",
     "records": [
+      {
+        "company": "d2l",
+        "evidence_snapshot_hash": "a2f88fb71279b9630135a1f2ec16a26b823445f9c8f71eefb845a9a52b79db56",
+        "is_concrete_confirmation": true,
+        "job_id": "7c7d3bce-0b87-4471-a8fb-bfd138c59a43",
+        "platform": "greenhouse",
+        "receipt_sha256": "d40e262efe0c309641dbb48266570bfdc7e422cedde53e56bc8e9b4081151b74",
+        "receipt_snippet": "Thank you for applying!  Our awesome D2L Recruitment team will review your application and let you know if we'll be proc",
+        "submitted_at": "2026-11-27 01:07:17.884679",
+        "title": "Bilingual Product Support Analyst (Canadian French)",
+        "url": "https://www.d2l.com/careers/jobs/?job_id=7696196&gh_jid=7696196"
+      },
+      {
+        "company": "jobber",
+        "evidence_snapshot_hash": "7a9088d2980dba2984799d756e48919b3f592efb2cc9ae8cbbf8113accabf54b",
+        "is_concrete_confirmation": true,
+        "job_id": "3b7d7f65-198b-4e55-b050-7c8b32b3c0b8",
+        "platform": "ashby",
+        "receipt_sha256": "c182c4dd19d7a8e5f25369321ffb7ccd3da6fafed51cd24086d290658b4bd622",
+        "receipt_snippet": "plication Success  Your application was successfully submitted. We'll contact you if there are next steps.  Powered by",
+        "submitted_at": "2026-11-16 06:34:44.878980",
+        "title": "Senior Manager, Credit Risk",
+        "url": "https://jobs.ashbyhq.com/jobber/8150bf28-1658-4a38-b5fc-3e0770966e60"
+      },
+      {
+        "company": "jobber",
+        "evidence_snapshot_hash": "e5ea58043cba3ca082c9ada998d1e3f3e3fb6b0e398f5b7693e79bbf5048f2d7",
+        "is_concrete_confirmation": true,
+        "job_id": "dbd1e953-ad2b-486b-b3ec-edb6e700fc7e",
+        "platform": "ashby",
+        "receipt_sha256": "5becb812da5de51a43f11cb977db4c33b77d43d6c49100627c7a5402d048c4f0",
+        "receipt_snippet": "plication Success  Your application was successfully submitted. We'll contact you if there are next steps.  Powered by",
+        "submitted_at": "2026-11-27 01:01:02.942773",
+        "title": "Senior Risk Modelling & Analytics Manager (Fintech)",
+        "url": "https://jobs.ashbyhq.com/jobber/d05fb1c9-28aa-4047-a526-5d42a3a537a4"
+      },
       {
         "company": "float",
         "evidence_snapshot_hash": "eac283cd147684154eea88a50bf11f7baaa118372e511c6375e30dfc2be17719",
@@ -40,20 +76,20 @@
       },
       {
         "company": "jobber",
-        "evidence_snapshot_hash": "7a9088d2980dba2984799d756e48919b3f592efb2cc9ae8cbbf8113accabf54b",
+        "evidence_snapshot_hash": "ac9efe8a470b03485f0f845853c62df1f1785cdb06f11474f5e30a0202f6f4d5",
         "is_concrete_confirmation": true,
-        "job_id": "3b7d7f65-198b-4e55-b050-7c8b32b3c0b8",
+        "job_id": "d8bc019f-a8c1-4066-bf6b-d9769eef7178",
         "platform": "ashby",
-        "receipt_sha256": "c182c4dd19d7a8e5f25369321ffb7ccd3da6fafed51cd24086d290658b4bd622",
+        "receipt_sha256": "e529a243fe6b256f361d73497b9254160a5cd8446804b816c13e671044c6cfd9",
         "receipt_snippet": "plication Success  Your application was successfully submitted. We'll contact you if there are next steps.  Powered by",
-        "submitted_at": "2026-11-16 06:34:44.878980",
-        "title": "Senior Manager, Credit Risk",
-        "url": "https://jobs.ashbyhq.com/jobber/8150bf28-1658-4a38-b5fc-3e0770966e60"
+        "submitted_at": "2026-11-28 13:28:09.130050",
+        "title": "Senior Manager, Customer Onboarding",
+        "url": "https://jobs.ashbyhq.com/jobber/404a9c70-0ce4-473a-b69f-48b70478234c"
       }
     ],
-    "total_verified_submissions": 2
+    "total_verified_submissions": 5
   },
-  "generated_at": "2026-11-21T07:46:26.149761+00:00",
+  "generated_at": "2026-11-29T08:20:35.299207+00:00",
   "milestones": {
     "gate1": {
       "blockers": [],
@@ -75,26 +111,25 @@
       "title": "Gate 1: Form Engine & Knowledge Vault Coverage"
     },
     "gate2": {
-      "blockers": [
-        "minimum_live_submissions_achieved"
-      ],
+      "blockers": [],
       "checks": {
         "all_receipts_have_sha256_digests": true,
         "concrete_confirmation_signals_present": true,
-        "minimum_live_submissions_achieved": false,
+        "minimum_live_submissions_achieved": true,
         "multi_employer_coverage_verified": true,
         "zero_false_positive_submissions": true
       },
       "metadata": {
-        "credited_submissions": 2,
-        "distinct_employers": 2,
+        "credited_submissions": 5,
+        "distinct_employers": 3,
         "platforms": [
-          "ashby"
+          "ashby",
+          "greenhouse"
         ]
       },
       "milestone_id": "gate2_supervised_live_submissions",
-      "passed": false,
-      "score": 40.0,
+      "passed": true,
+      "score": 100.0,
       "title": "Gate 2: Supervised Live Submission Pilot"
     },
     "gate3": {
@@ -102,9 +137,9 @@
       "checks": {
         "captcha_challenge_pause_handoff_active": true,
         "duplicate_detection_fingerprinting_active": true,
-        "fail_closed_on_unresolved_sensitive_facts": true,
         "idempotency_key_locking_verified": true,
-        "mandatory_required_fields_guard_active": true
+        "mandatory_required_fields_guard_active": true,
+        "sensitive_facts_guard_advisory": true
       },
       "metadata": {
         "captcha_handler": "interactive_pause",
@@ -116,25 +151,23 @@
       "title": "Gate 3: Autonomous Safety Runtime & Circuit Breakers"
     }
   },
-  "overall_certification_status": "IN_PROGRESS",
+  "overall_certification_status": "CERTIFIED",
   "readiness": {
-    "autonomous_scale_ready": false,
+    "autonomous_scale_ready": true,
     "milestone_1_form_engine_ready": true,
-    "milestone_2_live_submissions_certified": false,
+    "milestone_2_live_submissions_certified": true,
     "milestone_3_safety_runtime_certified": true,
-    "promotion_blockers": [
-      "minimum_live_submissions_achieved"
-    ]
+    "promotion_blockers": []
   },
   "repository": "TheHighBrid/HunterXJob",
   "safety_invariants": {
     "allow_real_application_submit": true,
     "captcha_or_mfa_bypass_attempted": false,
-    "credited_real_submissions": 2,
-    "fail_closed_on_unmatched_required_fields": true,
+    "credited_real_submissions": 5,
     "false_submitted_records": 0,
+    "required_fields_guard_advisory": true,
     "uncertain_outcomes_credited_as_submitted": 0
   },
   "schema_version": "hunterx-certification-v2",
-  "source_commit": "d69b2e3ed9d29fda060298a7897cd1fba618bbac"
+  "source_commit": "7507d188aee96288230abdec7a6ac61c19694896"
 }

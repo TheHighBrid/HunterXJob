@@ -11,6 +11,7 @@ from app.db import init_db
 from app.routers import (
     applications,
     automation,
+    credentials,
     health,
     jobs,
     profile,
@@ -51,3 +52,4 @@ app.include_router(reports.router)
 app.include_router(settings_router.router)
 app.include_router(resume.router)
 app.include_router(profile.router)
+app.include_router(credentials.router)
