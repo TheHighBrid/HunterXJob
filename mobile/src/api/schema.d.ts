@@ -1344,6 +1344,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AnswerDeletedOut */
+        AnswerDeletedOut: {
+            /** Deleted */
+            deleted: boolean;
+            /** Id */
+            id: string;
+            /** Key */
+            key: string;
+        };
         /** AnswerIn */
         AnswerIn: {
             /**
@@ -1376,6 +1385,49 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** AnswerOut */
+        AnswerOut: {
+            /** Confidence */
+            confidence: number;
+            /** Created At */
+            created_at: string | null;
+            /** Id */
+            id: string;
+            /** Key */
+            key: string;
+            /** Note */
+            note: string;
+            /** Scope */
+            scope: string;
+            /** Sensitive */
+            sensitive: boolean;
+            /** Source */
+            source: string;
+            /** Updated At */
+            updated_at: string | null;
+            /** Value */
+            value: string;
+        };
+        /** AnswerSavedOut */
+        AnswerSavedOut: {
+            /** Id */
+            id: string;
+            /** Key */
+            key: string;
+            /** Scope */
+            scope: string;
+            /** Source */
+            source: string;
+        };
+        /** ApplicationApprovedOut */
+        ApplicationApprovedOut: {
+            /** Id */
+            id: string;
+            /** Job Stage */
+            job_stage: string;
+            /** Stage */
+            stage: string;
+        };
         /** ApplicationsSummaryOut */
         ApplicationsSummaryOut: {
             /** By Stage */
@@ -1387,6 +1439,92 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * ApplyFormSummaryOut
+         * @description ``form.summary`` from the fetched or supplied form. Only the keys every
+         *     source writes are typed; the rest (sections, metadata, browser evidence...)
+         *     pass through unchanged.
+         */
+        ApplyFormSummaryOut: {
+            /** Fields Total */
+            fields_total?: number;
+            /** Source */
+            source: string;
+            /** Url */
+            url?: string;
+            /** Warnings */
+            warnings?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ApplyMaterialEntryOut */
+        ApplyMaterialEntryOut: {
+            /** Content Sha256 */
+            content_sha256: string;
+            /** Docx Sha256 */
+            docx_sha256: string | null;
+            /** Kind */
+            kind: string;
+            /** Material Id */
+            material_id: string;
+            /** Pdf Sha256 */
+            pdf_sha256: string | null;
+            /** Profile Sha256 */
+            profile_sha256: string | null;
+            /** Status */
+            status: string;
+            /** Version */
+            version: number;
+        };
+        /** ApplyMaterialsManifestOut */
+        ApplyMaterialsManifestOut: {
+            /** Attached */
+            attached: components["schemas"]["ApplyMaterialEntryOut"][];
+            /** Problems */
+            problems: string[];
+        };
+        /**
+         * ApplyResultOut
+         * @description One apply outcome. Which keys appear depends on ``status`` (deferred/closed,
+         *     needs_review or dry_run_complete); the route serialises with ``exclude_unset``
+         *     so keys a branch does not return stay absent. ``submitted`` is always false.
+         *     Optional keys are never null when present, except ``form_source``.
+         */
+        ApplyResultOut: {
+            /** Adapter */
+            adapter?: string;
+            /** Application Id */
+            application_id: string;
+            /** Blocked Fields */
+            blocked_fields?: string[];
+            /** Blockers */
+            blockers?: string[];
+            /** Detail */
+            detail?: string;
+            /** Filled */
+            filled?: string[];
+            form?: components["schemas"]["ApplyFormSummaryOut"];
+            /** Form Source */
+            form_source?: string | null;
+            materials?: components["schemas"]["ApplyMaterialsManifestOut"];
+            /** Maturity */
+            maturity?: string;
+            /** Reason */
+            reason?: string;
+            /** Status */
+            status: string;
+            /** Submitted */
+            submitted: boolean;
+        };
+        /** ArtifactOut */
+        ArtifactOut: {
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Url */
+            url: string;
+        };
         /** AuthCheckOut */
         AuthCheckOut: {
             /** Auth */
@@ -1395,6 +1533,44 @@ export interface components {
             ok: boolean;
             /** Version */
             version: string;
+        };
+        /** AutonomousJobRunOut */
+        AutonomousJobRunOut: {
+            /** Error */
+            error: string | null;
+            /** Evidence Sha256 */
+            evidence_sha256: string | null;
+            /** Job Id */
+            job_id: string;
+            /** Platform */
+            platform: string;
+            /** Stage */
+            stage: string;
+            /** Status */
+            status: string;
+            /** Submitted */
+            submitted: boolean;
+        };
+        /** AutonomousRunOut */
+        AutonomousRunOut: {
+            /** Aborted By Kill Switch */
+            aborted_by_kill_switch: boolean;
+            /** Candidates Considered */
+            candidates_considered: number;
+            /** Errors */
+            errors: number;
+            /** Finished At */
+            finished_at: string | null;
+            /** Shortlisted */
+            shortlisted: number;
+            /** Skipped Duplicates */
+            skipped_duplicates: number;
+            /** Started At */
+            started_at: string;
+            /** Submitted Live */
+            submitted_live: number;
+            /** Verified Dry Runs */
+            verified_dry_runs: number;
         };
         /** BackupOut */
         BackupOut: {
@@ -1903,6 +2079,13 @@ export interface components {
             stage: string;
             /** Updated At */
             updated_at: string | null;
+        };
+        /** JobArtifactsOut */
+        JobArtifactsOut: {
+            /** Artifacts */
+            artifacts: components["schemas"]["ArtifactOut"][];
+            /** Job Id */
+            job_id: string;
         };
         /** JobDetailOut */
         JobDetailOut: {
@@ -2795,6 +2978,42 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** VaultCandidateOut */
+        VaultCandidateOut: {
+            /** Languages */
+            languages: string[];
+            /** Location */
+            location: string;
+            /** Name */
+            name: string;
+            /** Work Authorization */
+            work_authorization: string;
+        };
+        /** VaultCatalogItemOut */
+        VaultCatalogItemOut: {
+            /** Canonical Key */
+            canonical_key: string | null;
+            /** Category */
+            category: string;
+            /** Description */
+            description: string;
+            /** Id */
+            id: string | null;
+            /** Label */
+            label: string;
+            /** Resolved Answer */
+            resolved_answer: string;
+            /** Setup Group */
+            setup_group: string;
+        };
+        /** VaultCatalogOut */
+        VaultCatalogOut: {
+            candidate: components["schemas"]["VaultCandidateOut"];
+            /** Catalog Size */
+            catalog_size: number;
+            /** Items */
+            items: components["schemas"]["VaultCatalogItemOut"][];
+        };
         /** VaultSimulateIn */
         VaultSimulateIn: {
             /**
@@ -2817,6 +3036,39 @@ export interface components {
              * @default global
              */
             scope: string;
+        };
+        /**
+         * VaultSimulateOut
+         * @description ``resolved_key``, ``source`` and ``options_provided`` are absent when no
+         *     question was given; the route serialises with ``exclude_unset`` so they stay absent.
+         *     When present, ``resolved_key`` and ``options_provided`` are never null.
+         */
+        VaultSimulateOut: {
+            /** Canonical Key */
+            canonical_key: string | null;
+            /** Confidence */
+            confidence: number;
+            /** Explanation */
+            explanation: string;
+            /** Matched Option */
+            matched_option: string | null;
+            /** Options Provided */
+            options_provided?: number;
+            /** Question */
+            question: string;
+            /** Resolved Key */
+            resolved_key?: string;
+            /** Source */
+            source?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "resolved" | "missing" | "review";
+            /** Stored Value */
+            stored_value: string | null;
+            /** Tier */
+            tier: string | null;
         };
     };
     responses: never;
@@ -2939,9 +3191,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["AnswerOut"][];
                 };
             };
             /** @description Validation Error */
@@ -2974,9 +3224,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AnswerSavedOut"];
                 };
             };
             /** @description Validation Error */
@@ -3007,9 +3255,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AnswerDeletedOut"];
                 };
             };
             /** @description Validation Error */
@@ -3062,9 +3308,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApplyResultOut"];
                 };
             };
             /** @description Validation Error */
@@ -3095,9 +3339,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApplicationApprovedOut"];
                 };
             };
             /** @description Validation Error */
@@ -3272,9 +3514,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AutonomousRunOut"];
                 };
             };
             /** @description Validation Error */
@@ -3756,9 +3996,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["JobArtifactsOut"];
                 };
             };
             /** @description Validation Error */
@@ -4014,9 +4252,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AutonomousJobRunOut"];
                 };
             };
             /** @description Validation Error */
@@ -5050,9 +5286,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["VaultCatalogOut"];
                 };
             };
         };
@@ -5076,9 +5310,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["VaultSimulateOut"];
                 };
             };
             /** @description Validation Error */

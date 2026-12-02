@@ -18,7 +18,19 @@ from sqlalchemy.orm import Session
 from app import __version__
 from app.adapter_runtime import ADAPTER_CATALOG
 from app.ai import LocalAI
-from app.api_schemas import HealthOut
+from app.api_schemas import (
+    AnswerDeletedOut,
+    AnswerOut,
+    AnswerSavedOut,
+    ApplicationApprovedOut,
+    ApplyResultOut,
+    AutonomousJobRunOut,
+    AutonomousRunOut,
+    HealthOut,
+    JobArtifactsOut,
+    VaultCatalogOut,
+    VaultSimulateOut,
+)
 from app.autofill_api import router as autofill_router
 from app.config import Settings, get_settings
 from app.dashboard_template import get_dashboard_html
@@ -306,7 +318,7 @@ def save_resume_facts(payload: ResumeFactsIn) -> dict[str, object]:
     return {"saved": True, "characters": len(payload.text.strip())}
 
 
-@api.get("/api/answers")
+@api.get("/api/answers", response_model=list[AnswerOut])
 def list_answers(db: DbSession, scope: str | None = None) -> list[dict[str, object]]:
     query = select(AnswerPolicy).order_by(AnswerPolicy.key.asc())
     if scope:
@@ -326,13 +338,13 @@ def list_answers(db: DbSession, scope: str | None = None) -> list[dict[str, obje
     } for r in rows]
 
 
-@api.post("/api/answers")
+@api.post("/api/answers", response_model=AnswerSavedOut)
 def save_answer(payload: AnswerIn, db: DbSession) -> dict[str, object]:
     row = upsert_answer(db, **payload.model_dump())
     return {"id": row.id, "key": row.key, "scope": row.scope, "source": row.source}
 
 
-@api.delete("/api/answers/{answer_id}")
+@api.delete("/api/answers/{answer_id}", response_model=AnswerDeletedOut)
 def delete_answer(answer_id: str, db: DbSession) -> dict[str, object]:
     row = db.get(AnswerPolicy, answer_id)
     if row is None:
@@ -342,7 +354,7 @@ def delete_answer(answer_id: str, db: DbSession) -> dict[str, object]:
     return {"deleted": True, "id": answer_id, "key": row.key}
 
 
-@api.post("/api/vault/simulate")
+@api.post("/api/vault/simulate", response_model=VaultSimulateOut, response_model_exclude_unset=True)
 def simulate_vault_matching(payload: VaultSimulateIn, db: DbSession) -> dict[str, object]:
     from app.answer_vault import FieldRequest, ResolutionStatus
     from app.form_engine import _normalize_option, _score_best_option
@@ -470,7 +482,7 @@ def generate(application_id: str, db: DbSession) -> dict[str, object]:
     return {"id": application_id, "materials": [{"id": row.id, "kind": row.kind, "version": row.version} for row in rows]}
 
 
-@api.post("/api/applications/{application_id}/approve")
+@api.post("/api/applications/{application_id}/approve", response_model=ApplicationApprovedOut)
 def approve(application_id: str, db: DbSession) -> dict[str, object]:
     try:
         result = approve_application(db, application_id)
@@ -479,7 +491,7 @@ def approve(application_id: str, db: DbSession) -> dict[str, object]:
     return {"id": result.id, "stage": result.stage, "job_stage": result.job.stage}
 
 
-@api.post("/api/applications/{application_id}/apply")
+@api.post("/api/applications/{application_id}/apply", response_model=ApplyResultOut, response_model_exclude_unset=True)
 def apply(application_id: str, db: DbSession) -> dict[str, object]:
     try:
         return execute_apply(db, settings, application_id)
@@ -506,7 +518,7 @@ def events(job_id: str, db: DbSession) -> list[dict[str, object]]:
     return [{"from": e.from_stage, "to": e.to_stage, "message": e.message, "created_at": e.created_at} for e in rows]
 
 
-@api.post("/api/autonomous/run")
+@api.post("/api/autonomous/run", response_model=AutonomousRunOut)
 def trigger_autonomous_run(
     db: DbSession,
     current: CurrentSettings,
@@ -573,7 +585,7 @@ def get_certification_dossier() -> dict[str, object]:
         return build_certification_dossier(output_path=Path(scratch) / "certification-dossier.json")
 
 
-@api.get("/api/vault/catalog")
+@api.get("/api/vault/catalog", response_model=VaultCatalogOut)
 def get_vault_catalog() -> dict[str, object]:
     from app.question_catalog import QUESTION_CATALOG
 
@@ -600,7 +612,7 @@ def get_vault_catalog() -> dict[str, object]:
     }
 
 
-@api.post("/api/jobs/{job_id}/run-autonomous")
+@api.post("/api/jobs/{job_id}/run-autonomous", response_model=AutonomousJobRunOut)
 def run_job_autonomous(
     job_id: str,
     db: DbSession,
@@ -732,7 +744,7 @@ def dispatch_follow_up(
     return res
 
 
-@api.get("/api/jobs/{job_id}/artifacts")
+@api.get("/api/jobs/{job_id}/artifacts", response_model=JobArtifactsOut)
 def list_job_artifacts(job_id: str, current: CurrentSettings) -> dict[str, object]:
     out_dir = Path(getattr(current, "artifact_dir", None) or _DEFAULT_ARTIFACT_DIR)
     job_dir = out_dir / f"job_{job_id}"
