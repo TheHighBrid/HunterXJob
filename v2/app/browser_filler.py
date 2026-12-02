@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import logging
 import re
 import sys
@@ -19,6 +20,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.form_engine import phone_values_equivalent
 from app.greenhouse_browser import (
@@ -1002,6 +1004,41 @@ async def launch_playwright_browser(playwright: Any, headless: bool = True) -> A
         raise
 
 
+def _is_loopback_url(url: str) -> bool:
+    """True only when the URL's parsed host is ``localhost`` or a loopback IP literal.
+
+    Never a string-prefix test: ``127.0.0.1.evil.example`` and ``localhost.evil.example``
+    are ordinary DNS names and are not loopback.
+    """
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _upload_origin_policy(verified_nav_url: str, verified_iframe_tenant: str | None) -> tuple[tuple[str, ...], str | None]:
+    """Return ``(tenant_allowlist, expected_origin)`` for the pre-upload origin check.
+
+    A loopback page (local test fixture) is pinned to its own exact origin; its tenant is
+    never guessed from the URL path. Every other page keeps the Phase 4 tenant allowlist,
+    falling back to the verified navigation origin when the tenant has none.
+    """
+    from app.adapter_runtime import detect_platform
+    from app.redirect_validator import allowed_origins_for_tenant
+
+    if not verified_iframe_tenant and _is_loopback_url(verified_nav_url):
+        return (), verified_nav_url
+    detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
+    tenant_allow = allowed_origins_for_tenant(detected_tenant, allow_loopback_http=True)
+    return tenant_allow, (None if tenant_allow else verified_nav_url)
+
+
 async def _create_fill_context(
     browser: Any,
     allow_live_submit: bool,
@@ -1210,15 +1247,13 @@ async def fill_application_form(
 
             # 2. Attach files (e.g. resume, cover_letter)
             if target_files and verified_nav_url.startswith(("http://", "https://")):
-                from app.adapter_runtime import detect_platform
-                from app.redirect_validator import allowed_origins_for_tenant, validate_upload_origin
+                from app.redirect_validator import validate_upload_origin
 
-                detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
-                tenant_allow = allowed_origins_for_tenant(detected_tenant, allow_loopback_http=True)
+                tenant_allow, expected_origin = _upload_origin_policy(verified_nav_url, verified_iframe_tenant)
                 validate_upload_origin(
                     page.url,
                     allowed_origins=tenant_allow or None,
-                    expected_origin=verified_nav_url if not tenant_allow else None,
+                    expected_origin=expected_origin,
                     allow_loopback_http=True,
                 )
 

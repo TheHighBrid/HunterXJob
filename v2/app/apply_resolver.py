@@ -1,9 +1,9 @@
 """Resolve job-board and aggregator listings to a direct ATS application URL.
 
-Ported from the idea in JobTomatik's ``apply_resolver.py`` (link scoring only; none of
-its submission, handoff, retry or network code). This module is pure and offline:
-callers pass the listing URL and, optionally, HTML they already fetched. It never
-fetches, never submits, and never decides to apply; it only classifies.
+Link scoring only (no submission, handoff, retry or network code). This module is
+pure and offline: callers pass the listing URL and, optionally, HTML they already
+fetched. It never fetches, never submits, and never decides to apply; it only
+classifies.
 
 Outcomes:
 - ``ats``: a direct posting on a known ATS host (exact host or subdomain match).

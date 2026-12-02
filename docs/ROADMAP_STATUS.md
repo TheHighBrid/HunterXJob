@@ -8,6 +8,11 @@ Evidence Ledger Digest: `b6daa8fc7c51db644f06528f3f7026c3633664391dcff7bb433ee53
 Verified Live Production Submissions: **17** across **5 distinct employers**
 Verified Autonomous Dry-Runs on New Units: **10 / 10 passed (100%)** across Commercial ATS & Canadian Government Portals 🇨🇦
 
+
+## Owner architecture decision
+
+HunterXJob owns discovery, matching, browser execution, live submission, confirmation, evidence and the application ledger end to end. The native live engine is not a dry-run-only system. Dry-run remains a safety mode; actual submissions require explicit authorization and existing gates. No other job-application engine may be integrated as its submission or handoff runtime. See [LIVE_PATHWAY.md](LIVE_PATHWAY.md).
+
 ---
 
 ## 1. Recovery Gates & Core Milestone Matrix
