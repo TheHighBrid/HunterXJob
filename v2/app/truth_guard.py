@@ -31,7 +31,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.answer_vault import Disposition
 from app.profile import Fact, VerifiedProfile
 
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -457,7 +456,7 @@ def enforce_answer_truthfulness(
 
 _NEGATION_RE = re.compile(
     r"\b(?:will\s+you\s+require|do\s+you\s+require|require|need|is\s+visa|visa\s+required|sponsorship\s+(?:required|needed))\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 # Question keys where the natural language phrasing is negated relative to the
@@ -504,7 +503,7 @@ def resolve_negated_boolean(
 
 _AMBIGUOUS_OPTION_RE = re.compile(
     r"\b(?:other|please\s+specify|describe|if\s+other|select\s+all|choose\s+one)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -526,12 +525,16 @@ def detect_ambiguous_option(
         return True, f"ambiguous option '{selected_label}' requires free-text specification"
 
     # Stable option ID present but rendered text doesn't match -> ambiguous.
-    if stable_option_id is not None and rendered_text is not None:
-        if stable_option_id.lower() not in rendered_text.lower() and selected_label.lower() not in rendered_text.lower():
-            return True, (
-                f"rendered text '{rendered_text}' does not match stable option ID '{stable_option_id}' "
-                f"or selected label '{selected_label}'"
-            )
+    if (
+        stable_option_id is not None
+        and rendered_text is not None
+        and stable_option_id.lower() not in rendered_text.lower()
+        and selected_label.lower() not in rendered_text.lower()
+    ):
+        return True, (
+            f"rendered text '{rendered_text}' does not match stable option ID '{stable_option_id}' "
+            f"or selected label '{selected_label}'"
+        )
 
     return False, None
 
@@ -540,7 +543,7 @@ def detect_ambiguous_option(
 
 _PREFER_NOT_TO_ANSWER_RE = re.compile(
     r"\b(?:prefer\s+not\s+to\s+(?:answer|disclose|say|respond|self)|decline\s+to\s+self.?identif|choose\s+not|wish\s+not|do\s+not\s+wish|don.?t\s+wish)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -551,9 +554,7 @@ def is_prefer_not_to_answer(value: Any, label_text: str = "") -> bool:
     val_str = str(value).strip().lower()
     if _PREFER_NOT_TO_ANSWER_RE.search(val_str):
         return True
-    if _PREFER_NOT_TO_ANSWER_RE.search(label_text or ""):
-        return True
-    return False
+    return bool(_PREFER_NOT_TO_ANSWER_RE.search(label_text or ""))
 
 
 def preflight_answer_policy(**kwargs):
