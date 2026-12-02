@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -40,7 +40,7 @@ def _cmd_vault_seed(args: argparse.Namespace) -> int:
     auto_items = [item for item in policy.items_list if item.mode == "auto" and item.answer]
 
     if not args.apply:
-        print(f"=== ANSWER VAULT SEED PREVIEW ===")
+        print("=== ANSWER VAULT SEED PREVIEW ===")
         print(f"Direct user JSON seed records: {len(seed_records)}")
         for rec in seed_records:
             print(f"  [JSON] {rec.get('scope', 'global')}:{rec.get('key')} = {rec.get('value')}")
@@ -121,6 +121,15 @@ def _cmd_vault_set(args: argparse.Namespace) -> int:
             confidence=args.confidence,
             sensitive=args.sensitive,
             note=args.note,
+            # --- v7 fields ---
+            version=getattr(args, "version", None),
+            verification_date=getattr(args, "verification_date", None),
+            expires_at=getattr(args, "expires_at", None),
+            sensitivity_level=getattr(args, "sensitivity_level", None),
+            source_fact_ids=getattr(args, "source_fact_ids", None),
+            en_label=getattr(args, "en_label", None),
+            fr_label=getattr(args, "fr_label", None),
+            value_type=getattr(args, "value_type", None),
         )
         print(f"Saved: {row.scope}:{row.key} = {row.value}")
     return 0
@@ -131,7 +140,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     v_sub = vault_parser.add_subparsers(dest="vault_subcommand", required=True)
 
     # vault seed
-    p_seed = v_sub.add_parser("seed", help="preview or apply seed answers from JobTomatik vault docs")
+    p_seed = v_sub.add_parser("seed", help="preview or apply seed answers from HunterXJob vault docs")
     p_seed.add_argument("--apply", action="store_true", help="write seed answers into the active database")
     p_seed.add_argument("--force", action="store_true", help="overwrite existing answers with same key/scope")
     p_seed.add_argument("--json-only", action="store_true", help="seed only user JSON file, skip master YAML")
@@ -157,4 +166,13 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p_set.add_argument("--confidence", type=float, default=1.0, help="confidence (default: 1.0)")
     p_set.add_argument("--sensitive", action="store_true", help="mark answer as sensitive")
     p_set.add_argument("--note", default="", help="context note")
+    # --- v7 fields ---
+    p_set.add_argument("--version", type=int, default=None, help="schema/rule version of this answer")
+    p_set.add_argument("--verification-date", default=None, help="date last verified (ISO-8601)")
+    p_set.add_argument("--expires-at", default=None, help="expiry date (ISO-8601)")
+    p_set.add_argument("--sensitivity-level", default=None, help="low|medium|high|critical")
+    p_set.add_argument("--source-fact-ids", default=None, help="comma-separated source fact IDs")
+    p_set.add_argument("--en-label", default=None, help="English display label")
+    p_set.add_argument("--fr-label", default=None, help="French display label")
+    p_set.add_argument("--value-type", default=None, help="text|boolean|number|date|file|enum|multiselect")
     p_set.set_defaults(handler=_cmd_vault_set)

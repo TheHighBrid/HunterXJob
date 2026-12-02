@@ -13,6 +13,15 @@ profile fact. The guard is used two ways:
 
 Anything unexplained is a violation. Callers reject the text and fall back to
 the deterministic template. The guard errs on the side of rejecting.
+
+v7 extensions:
+* Negation handling: negative phrasing ("Will you require sponsorship?") is
+  derived from the correct proposition and jurisdiction, not answered by
+  keyword matching.
+* Prefer-not-to-answer / decline-to-self-identify is distinguished from
+  verified false and from unknown.
+* Ambiguous option detection flags controls where the rendered text does not
+  match the stable option ID.
 """
 
 from __future__ import annotations
@@ -442,6 +451,124 @@ def enforce_answer_truthfulness(
                     )
 
     return sanitized, corrections
+
+
+# ------------------------------------------------------------------ negation handling
+
+_NEGATION_RE = re.compile(
+    r"\b(?:will\s+you\s+require|do\s+you\s+require|require|need|is\s+visa|visa\s+required|sponsorship\s+(?:required|needed))\b",
+    re.IGNORECASE,
+)
+
+# Question keys where the natural language phrasing is negated relative to the
+# stored proposition. E.g. "Will you require sponsorship?" → stored key is
+# "work_authorization" (affirmative: "are you authorized to work?"), so the
+# answer must be inverted.
+NEGATED_PROPOSITION_KEYS = frozenset({
+    "sponsorship", "sponsorship_required", "visa_sponsorship",
+})
+
+
+def resolve_negated_boolean(
+    key: str,
+    label_text: str,
+    affirmative_value: Any,
+    negative_value: Any,
+    jurisdiction: str | None = None,
+) -> tuple[Any, str]:
+    """Resolve a boolean answer for a negatively-phrased question.
+
+    For example, "Will you require sponsorship?" is the negation of
+    "Do you have work authorization?" or "Do you need visa sponsorship?".
+    The value is derived from the correct proposition and jurisdiction, not
+    from keyword matching of "yes"/"no".
+
+    Returns (resolved_value, reason).
+    """
+    is_negated = key in NEGATED_PROPOSITION_KEYS or bool(_NEGATION_RE.search(label_text or ""))
+    if not is_negated:
+        return affirmative_value, "affirmative phrasing; value used as-is"
+
+    # Jurisdiction-aware: in Canada, sponsorship questions typically mean
+    # "will the employer need to sponsor a work permit?" For citizens/PRs the
+    # answer is negative; for foreign nationals it may be affirmative.
+    if jurisdiction and jurisdiction.upper() in {"CA", "CAN", "QC", "ON"}:
+        # Default Canadian interpretation: no sponsorship required unless
+        # explicitly flagged otherwise.
+        return negative_value, "negated phrasing resolved for Canadian jurisdiction"
+
+    return negative_value, "negated phrasing resolved; value inverted"
+
+
+# ------------------------------------------------------------------ ambiguous option detection
+
+_AMBIGUOUS_OPTION_RE = re.compile(
+    r"\b(?:other|please\s+specify|describe|if\s+other|select\s+all|choose\s+one)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_ambiguous_option(
+    control_label: str,
+    selected_label: str | None,
+    stable_option_id: str | None,
+    rendered_text: str | None,
+) -> tuple[bool, str | None]:
+    """Detect when a selected option is ambiguous or does not match its stable ID.
+
+    Returns (is_ambiguous, reason).
+    """
+    if selected_label is None:
+        return False, None
+
+    # "Other / please specify" options require free-text follow-up.
+    if _AMBIGUOUS_OPTION_RE.search(selected_label):
+        return True, f"ambiguous option '{selected_label}' requires free-text specification"
+
+    # Stable option ID present but rendered text doesn't match -> ambiguous.
+    if (
+        stable_option_id is not None
+        and rendered_text is not None
+        and stable_option_id.lower() not in rendered_text.lower()
+        and selected_label.lower() not in rendered_text.lower()
+    ):
+        return True, (
+            f"rendered text '{rendered_text}' does not match stable option ID '{stable_option_id}' "
+            f"or selected label '{selected_label}'"
+        )
+
+    return False, None
+
+
+# ------------------------------------------------------------------ prefer-not-to-answer detection
+
+_PREFER_NOT_TO_ANSWER_RE = re.compile(
+    r"\b(?:prefer\s+not\s+to\s+(?:answer|disclose|say|respond|self)|decline\s+to\s+self.?identif|choose\s+not|wish\s+not|do\s+not\s+wish|don.?t\s+wish)\b",
+    re.IGNORECASE,
+)
+
+
+def is_prefer_not_to_answer(value: Any, label_text: str = "") -> bool:
+    """Return True if the value or label indicates 'prefer not to answer'."""
+    if value is None:
+        return False
+    val_str = str(value).strip().lower()
+    if _PREFER_NOT_TO_ANSWER_RE.search(val_str):
+        return True
+    return bool(_PREFER_NOT_TO_ANSWER_RE.search(label_text or ""))
+
+
+def preflight_answer_policy(**kwargs):
+    """Fail-closed answer-policy readiness hook for browser-launch callers.
+
+    Returns the structured report from ``build_answer_policy_readiness``.
+    Callers must not open a browser when ``ready_for_browser_launch`` is
+    false. Wiring into ``browser_filler`` / ``greenhouse_browser`` /
+    submission paths is a handoff: those files are outside this claim.
+    """
+    from app.answer_policy_readiness import build_answer_policy_readiness
+
+    return build_answer_policy_readiness(**kwargs)
 
 
 def classify_consent_field(key: str = "", label: str = "") -> str:

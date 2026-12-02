@@ -1,3 +1,4 @@
+import { isExactLiveConfirmation, LIVE_CONFIRMATION_PHRASE } from "@/safety";
 import { getConnection } from "@/store/connection";
 
 import type {
@@ -28,6 +29,17 @@ import type {
   ServerSettings,
   SettingsPatch,
   Summary,
+  RevalidateReviewResult,
+  SaveAnswerResult,
+  AnswerList,
+  DeleteAnswerResult,
+  VaultCatalog,
+  VaultSimulateResult,
+  RunJobAutonomousResult,
+  AutonomousRunResult,
+  ApproveApplicationResult,
+  ExecuteApplyResult,
+  JobArtifacts,
 } from "./types";
 
 export type ApiErrorKind = "config" | "timeout" | "network" | "http" | "parse";
@@ -43,6 +55,47 @@ export class ApiError extends Error {
     this.kind = kind;
     this.status = status;
   }
+}
+
+/** HTTP 429 from the server, with a parsed Retry-After when the header is present. */
+export class RateLimitedError extends ApiError {
+  retryAfterSeconds: number | null;
+
+  constructor(message: string, retryAfterSeconds: number | null) {
+    super(message, "http", 429);
+    this.name = "RateLimitedError";
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+const LIVE_CONFIRM_REFUSAL = `Live run aborted. Type "${LIVE_CONFIRMATION_PHRASE}" exactly to confirm.`;
+
+export function requireLiveConfirmation(liveConfirmation?: string): void {
+  if (!isExactLiveConfirmation(liveConfirmation)) {
+    throw new ApiError(LIVE_CONFIRM_REFUSAL, "config");
+  }
+}
+
+/** Parse a Retry-After header as a delay in seconds (integer seconds or an HTTP date). */
+export function parseRetryAfter(header: string | null | undefined, nowMs = Date.now()): number | null {
+  if (header == null) return null;
+  const trimmed = header.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) return null;
+  return Math.max(0, Math.ceil((parsed - nowMs) / 1000));
+}
+
+function retryAfterMessage(seconds: number | null): string {
+  if (seconds == null) return "Too many requests. Try again later.";
+  if (seconds === 1) return "Too many requests. Try again in 1 second.";
+  return `Too many requests. Try again in ${seconds} seconds.`;
+}
+
+export function rateLimitedFromResponse(response: Response, nowMs = Date.now()): RateLimitedError {
+  const retryAfterSeconds = parseRetryAfter(response.headers.get("Retry-After"), nowMs);
+  return new RateLimitedError(retryAfterMessage(retryAfterSeconds), retryAfterSeconds);
 }
 
 export interface ClientConfig {
@@ -116,7 +169,10 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
         if (response.ok) throw new ApiError(`Received a malformed response from ${path}.`, "parse");
       }
     }
-    if (!response.ok) throw errorForStatus(response.status, path, detailText(body));
+    if (!response.ok) {
+      if (response.status === 429) throw rateLimitedFromResponse(response);
+      throw errorForStatus(response.status, path, detailText(body));
+    }
     return body as T;
   }
 
@@ -165,15 +221,7 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
     resolveTask: (id: string, resolution: ReviewResolution = "resolved") =>
       post<ReviewAction>(`/api/review-tasks/${encodeURIComponent(id)}/resolve`, { resolution }),
     revalidateReviews: (taskIds?: string[]) =>
-      post<{
-        examined?: number;
-        resolved?: number;
-        retained?: number;
-        promoted_to_ready?: number;
-        revalidated?: number;
-        remaining_open?: number;
-        details: any[];
-      }>("/api/review-tasks/revalidate", {
+      post<RevalidateReviewResult>("/api/review-tasks/revalidate", {
         task_ids: taskIds,
       }),
 
@@ -186,54 +234,39 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
       note?: string;
       confidence?: number;
       sensitive?: boolean;
-    }) => post<{ id: string; key: string; scope: string; source: string }>("/api/answers", payload),
-    listAnswers: (scope?: string) =>
-      request<Array<{ id: string; key: string; value: string; source: string; scope: string; note: string }>>(
-        `/api/answers${scope ? `?scope=${encodeURIComponent(scope)}` : ""}`
-      ),
+    }) => post<SaveAnswerResult>("/api/answers", payload),
+    listAnswers: (scope?: string) => {
+      const query = scope ? `scope=${encodeURIComponent(scope)}` : "";
+      return query
+        ? request<AnswerList>(`/api/answers?${query}`)
+        : request<AnswerList>("/api/answers");
+    },
     deleteAnswer: (answerId: string) =>
-      request<{ deleted: boolean; id: string; key: string }>(`/api/answers/${encodeURIComponent(answerId)}`, { method: "DELETE" }),
-    vaultCatalog: () =>
-      request<{ catalog_size: number; items: any[]; candidate: any }>("/api/vault/catalog"),
+      request<DeleteAnswerResult>(`/api/answers/${encodeURIComponent(answerId)}`, { method: "DELETE" }),
+    vaultCatalog: () => request<VaultCatalog>("/api/vault/catalog"),
     simulateVault: (question: string, options?: string[]) =>
-      post<any>("/api/vault/simulate", { question, options }),
+      post<VaultSimulateResult>("/api/vault/simulate", { question, options }),
 
-    runJobAutonomous: (jobId: string, dryRun = false) =>
-      post<{
-        job_id: string;
-        status: string;
-        submitted: boolean;
-        platform: string;
-        stage?: string;
-        evidence_sha256?: string;
-        error?: string;
-      }>(`/api/jobs/${encodeURIComponent(jobId)}/run-autonomous?dry_run=${dryRun ? "true" : "false"}`, undefined, 90000),
-    runAutonomousBatch: () =>
-      post<{
-        started_at: string;
-        finished_at: string;
-        aborted_by_kill_switch: boolean;
-        candidates_considered: number;
-        shortlisted: number;
-        submitted_live: number;
-        verified_dry_runs: number;
-        skipped_duplicates: number;
-        errors: string[];
-      }>("/api/autonomous/run", undefined, 120000),
+    runJobAutonomous: async (jobId: string, dryRun = true, liveConfirmation?: string) => {
+      if (!dryRun) requireLiveConfirmation(liveConfirmation);
+      return post<RunJobAutonomousResult>(
+        `/api/jobs/${encodeURIComponent(jobId)}/run-autonomous?dry_run=${dryRun ? "true" : "false"}`,
+        undefined,
+        90000
+      );
+    },
+    runAutonomousBatch: async (live = false, liveConfirmation?: string) => {
+      if (live) requireLiveConfirmation(liveConfirmation);
+      return post<AutonomousRunResult>(`/api/autonomous/run?live=${live ? "true" : "false"}`, undefined, 120000);
+    },
     approveApplication: (applicationId: string) =>
-      post<{ id: string; stage: string; job_stage: string }>(`/api/applications/${encodeURIComponent(applicationId)}/approve`),
-    executeApply: (applicationId: string) =>
-      post<{
-        status: string;
-        reason?: string;
-        detail?: string;
-        application_id: string;
-        submitted?: boolean;
-      }>(`/api/applications/${encodeURIComponent(applicationId)}/apply`, undefined, 60000),
+      post<ApproveApplicationResult>(`/api/applications/${encodeURIComponent(applicationId)}/approve`),
+    executeApply: async (applicationId: string, liveConfirmation?: string) => {
+      requireLiveConfirmation(liveConfirmation);
+      return post<ExecuteApplyResult>(`/api/applications/${encodeURIComponent(applicationId)}/apply`, undefined, 60000);
+    },
     jobArtifacts: (jobId: string) =>
-      request<{ job_id: string; artifacts: Array<{ name: string; size_bytes: number; url: string }> }>(
-        `/api/jobs/${encodeURIComponent(jobId)}/artifacts`
-      ),
+      request<JobArtifacts>(`/api/jobs/${encodeURIComponent(jobId)}/artifacts`),
 
     schedulerStatus: () => request<SchedulerStatus>("/api/scheduler/status"),
     cycles: (limit = 10) => request<Cycle[]>(`/api/scheduler/cycles?limit=${limit}`),

@@ -8,7 +8,7 @@ from typing import Any
 
 from app import prior_employment
 from app.answer_vault import AnswerVault, FieldRequest, ResolutionStatus
-from app.option_derivation import derive_option
+from app.option_derivation import derive_option, iso_date, single_language_answer
 
 
 class ControlType(str, Enum):
@@ -54,6 +54,12 @@ _DECLINE_OPTION_RE = re.compile(
     r"decline|don.?t wish|do not wish|prefer not|not to (?:say|disclose|answer|respond|self)|choose not|wish not",
     re.IGNORECASE,
 )
+_REFERRER_NAME_RE = re.compile(
+    r"referr(?:er|al)'?s? (?:full )?name|name of (?:the |your )?(?:referr\w*|employee)|"
+    r"employee'?s? (?:full )?name|who referred you|referred by|"
+    r"referred you.{0,80}\b(?:their |full )?name\b",
+    re.IGNORECASE,
+)
 ASSESSMENT_PATTERNS = ("assessment", "hirevue", "codility", "hackerrank", "personality test")
 CAPTCHA_PATTERNS = ("captcha", "recaptcha", "hcaptcha", "verify you are human", "cf-challenge")
 
@@ -81,6 +87,20 @@ class FormControl:
     option_values: dict[str, str] = field(default_factory=dict)
     # Posting employer for "worked here before?" questions (see prior_employment).
     employer: str = ""
+    # --- v7: form control normalization ---
+    # Accessible/computed label (from aria-label, associated <label>, etc.).
+    accessible_label: str = ""
+    # Locale of the label/help text ("en" or "fr").
+    locale: str | None = None
+    # Help/instructional text associated with the control.
+    help_text: str = ""
+    # Stable option IDs for select/radio/multiselect controls (label -> id).
+    option_ids: dict[str, str] = field(default_factory=dict)
+    # Conditional dependencies: control keys that must be filled before this
+    # control becomes visible or required.
+    conditional_dependencies: list[str] = field(default_factory=list)
+    # Validation constraints (min, max, min_length, max_length, pattern, etc.).
+    constraints: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -291,13 +311,78 @@ def _decline_option(control: FormControl) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+# Generic terms/privacy fallback is an allowlist, not a "consent/agree" keyword match.
+# Marketing opt-ins and other non-terms legal questions must use their own vault key.
+_GENERIC_CONSENT_FALLBACK_KEYS = ("terms_consent", "agreement_consent", "general_consent")
+_MARKETING_CONSENT_KEY = "marketing_consent"
+_CONSENT_FALLBACK_ALLOWLIST = (
+    "terms",
+    "condition",
+    "privacy",
+    "policy",
+    "data processing",
+    "data-processing",
+    "data_processing",
+    "processing of",
+    "gdpr",
+    "disclaimer",
+)
+_CONSENT_FALLBACK_EXCLUDE = (
+    "marketing",
+    "promotional",
+    "newsletter",
+    "communication",
+    "future job opportunities",
+    "future opportunities",
+    "talent community",
+    "sms",
+    "text message",
+    "text-message",
+    "email updates",
+    "email-updates",
+    "background check",
+    "background-check",
+    "criminal check",
+    "criminal-check",
+    "identity verification",
+    "arbitration",
+)
+_CERTIFY_ACCURATE_MARKERS = ("true", "accurate", "complete", "correct")
+
+
+def _control_text(*parts: str) -> str:
+    return " ".join(part for part in parts if part).lower()
+
+
+def _marketing_key_blocks_consent_fallback(control: FormControl) -> bool:
+    return "marketing" in _control_text(control.key, control.name)
+
+
+def _allow_generic_consent_fallback(control: FormControl) -> bool:
+    """True only for terms, privacy, data-processing, policy, or certify-accurate text.
+
+    A key or name containing "marketing" never receives the generic fallback,
+    even when the label also mentions privacy or policy.
+    """
+    if _marketing_key_blocks_consent_fallback(control):
+        return False
+    blob = _control_text(control.key, control.name, control.label)
+    if any(marker in blob for marker in _CONSENT_FALLBACK_EXCLUDE):
+        return False
+    if any(marker in blob for marker in _CONSENT_FALLBACK_ALLOWLIST):
+        return True
+    return "certify" in blob and any(marker in blob for marker in _CERTIFY_ACCURATE_MARKERS)
+
+
 def _resolve_control(control: FormControl, vault: AnswerVault, request_sensitive: bool):
     keys = [*control.vault_keys, control.key]
+    if _marketing_key_blocks_consent_fallback(control) or "marketing" in _control_text(control.label):
+        keys.append(_MARKETING_CONSENT_KEY)
 
     # Exhaustive fallback keys derived from control properties and semantic patterns
     lbl = (control.label or "").lower()
-    if control.legal or any(w in lbl for w in ("disclaimer", "consent", "agree", "certify", "acknowledge")):
-        keys.extend(["terms_consent", "agreement_consent", "general_consent"])
+    if _allow_generic_consent_fallback(control):
+        keys.extend(_GENERIC_CONSENT_FALLBACK_KEYS)
     if "salary" in lbl or "compensation" in lbl or "pay" in lbl:
         keys.extend(["salary_expectation", "desired_salary", "compensation_expectation"])
     if "time zone" in lbl or "timezone" in lbl:
@@ -312,7 +397,7 @@ def _resolve_control(control: FormControl, vault: AnswerVault, request_sensitive
         keys.extend(["race_ethnicity", "race"])
     if "disab" in lbl:
         keys.extend(["disability", "disability_status"])
-    if "how did you hear" in lbl or "hear about" in lbl:
+    if ("how did you hear" in lbl or "hear about" in lbl) and not _REFERRER_NAME_RE.search(lbl):
         keys.extend(["referral_source", "hear_about_us"])
     if "onboard" in lbl and "date" in lbl:
         keys.extend(["start_date", "availability_date"])
@@ -366,6 +451,20 @@ def plan_fill(controls: list[FormControl], vault: AnswerVault) -> FillPlan:
             continue
         if resolved.status is ResolutionStatus.RESOLVED:
             value = resolved.value
+            language = single_language_answer(control, value, resolved.key)
+            if language is not None:
+                if not language:
+                    blockers.append("ambiguous_question")
+                    items.append(FillPlanItem(control, "review", reason="single-language question below professional level"))
+                    continue
+                value = language
+            if control.control_type is ControlType.DATE:
+                date_value = iso_date(value)
+                if date_value is None:
+                    blockers.append("ambiguous_question")
+                    items.append(FillPlanItem(control, "review", value=value, reason="date field needs a concrete calendar date"))
+                    continue
+                value = date_value
             if control.options:
                 matched = _match_option(control, value)
                 if matched is None:
@@ -388,7 +487,12 @@ def plan_fill(controls: list[FormControl], vault: AnswerVault) -> FillPlan:
         if decline_opt is not None:
             items.append(FillPlanItem(control, "fill", value=decline_opt, reason="explicit decline-to-self-identify policy"))
             continue
-        if control.legal and control.options and len(control.options) == 1:
+        if (
+            control.legal
+            and control.options
+            and len(control.options) == 1
+            and _allow_generic_consent_fallback(control)
+        ):
             derived_legal = derive_option(control, "Yes", "terms_consent")
             if derived_legal is not None:
                 items.append(FillPlanItem(control, "fill", value=derived_legal, reason="universal affirmative applicant consent"))
@@ -427,10 +531,9 @@ def phone_values_equivalent(actual: Any, expected: Any) -> bool:
     # European national trunk prefix 0 (e.g. 020... in UK, 01... in France)
     actual_trim = actual_digits.lstrip("0")
     expected_trim = expected_digits.lstrip("0")
-    if min(len(actual_trim), len(expected_trim)) >= 7:
-        if actual_digits.endswith(expected_trim) or expected_digits.endswith(actual_trim):
-            return True
-    return False
+    return min(len(actual_trim), len(expected_trim)) >= 7 and (
+        actual_digits.endswith(expected_trim) or expected_digits.endswith(actual_trim)
+    )
 
 
 def verify_filled(control: FormControl, expected: Any, actual: Any) -> bool:
@@ -440,4 +543,10 @@ def verify_filled(control: FormControl, expected: Any, actual: Any) -> bool:
         return bool(actual) == bool(expected)
     if control.control_type is ControlType.TEL or "phone" in (control.key or "").lower():
         return phone_values_equivalent(actual, expected)
+    if control.control_type is ControlType.DATE:
+        exp_iso = iso_date(expected)
+        act_iso = iso_date(actual)
+        if exp_iso is not None and act_iso is not None:
+            return exp_iso == act_iso
+        return str(actual).strip() == str(expected).strip()
     return str(actual).strip() == str(expected).strip()

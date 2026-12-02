@@ -1,7 +1,7 @@
 {
   "totals": {
-    "review": 27,
-    "skip": 35
+    "review": 30,
+    "skip": 36
   },
   "by_category": [
     {
@@ -33,18 +33,18 @@
       "required": 5
     },
     {
-      "name": "sensitive_self_id",
-      "total": 4,
-      "review": 0,
-      "skip": 4,
-      "required": 0
+      "name": "legal_consent",
+      "total": 5,
+      "review": 4,
+      "skip": 1,
+      "required": 4
     },
     {
-      "name": "legal_consent",
-      "total": 2,
-      "review": 2,
-      "skip": 0,
-      "required": 2
+      "name": "sensitive_self_id",
+      "total": 5,
+      "review": 1,
+      "skip": 4,
+      "required": 1
     },
     {
       "name": "option_mismatch",
@@ -92,10 +92,10 @@
     },
     {
       "name": "select",
-      "total": 12,
-      "review": 9,
+      "total": 15,
+      "review": 12,
       "skip": 3,
-      "required": 9
+      "required": 12
     },
     {
       "name": "file",
@@ -117,6 +117,13 @@
       "review": 2,
       "skip": 1,
       "required": 2
+    },
+    {
+      "name": "checkbox",
+      "total": 1,
+      "review": 0,
+      "skip": 1,
+      "required": 0
     }
   ],
   "controls": [
@@ -191,6 +198,14 @@
       "type": "text",
       "required": false,
       "label": "[Optional, if \"other\" is selected above] My pronouns are"
+    },
+    {
+      "form": "greenhouse/asana_8165477.json",
+      "status": "review",
+      "category": "sensitive_self_id",
+      "type": "select",
+      "required": true,
+      "label": "Asana is seeking the below information for the exclusive and limited purpose of "
     },
     {
       "form": "greenhouse/asana_8165477.json",
@@ -354,6 +369,14 @@
     },
     {
       "form": "greenhouse/gitlab_8556658002.json",
+      "status": "review",
+      "category": "legal_consent",
+      "type": "select",
+      "required": true,
+      "label": "Are you subject to any employment agreements and/or post-employment restrictions"
+    },
+    {
+      "form": "greenhouse/gitlab_8556658002.json",
       "status": "skip",
       "category": "sensitive_self_id",
       "type": "text",
@@ -415,6 +438,14 @@
       "type": "text",
       "required": false,
       "label": "Other website"
+    },
+    {
+      "form": "ats/lever_apply.html",
+      "status": "skip",
+      "category": "legal_consent",
+      "type": "checkbox",
+      "required": false,
+      "label": "consent[marketing]"
     },
     {
       "form": "ats/lever_apply.html",
@@ -535,6 +566,14 @@
       "type": "textarea",
       "required": true,
       "label": "What does delivering exceptional client service mean to you?"
+    },
+    {
+      "form": "ats/ashby_form_advisor.json",
+      "status": "review",
+      "category": "legal_consent",
+      "type": "select",
+      "required": true,
+      "label": "Interview Recording Consent"
     },
     {
       "form": "ats/ashby_form_advisor.json",

@@ -657,3 +657,164 @@ class SummaryOut(Out):
     review: ReviewSummaryOut
     cycles: CyclesSummaryOut
     history: list[HistoryDayOut]
+
+
+# ------------------------------------------------------- answers, vault, apply
+# These describe the dicts the main.py handlers already return, key for key. They
+# add types to the OpenAPI schema; they do not change any response body.
+
+
+class AnswerOut(Out):
+    id: str
+    key: str
+    value: str
+    source: str
+    scope: str
+    confidence: float
+    sensitive: bool
+    note: str
+    created_at: str | None
+    updated_at: str | None
+
+
+class AnswerSavedOut(Out):
+    id: str
+    key: str
+    scope: str
+    source: str
+
+
+class AnswerDeletedOut(Out):
+    deleted: bool
+    id: str
+    key: str
+
+
+class VaultCatalogItemOut(Out):
+    id: str | None
+    canonical_key: str | None
+    label: str
+    category: str
+    setup_group: str
+    resolved_answer: str
+    description: str
+
+
+class VaultCandidateOut(Out):
+    name: str
+    location: str
+    languages: list[str]
+    work_authorization: str
+
+
+class VaultCatalogOut(Out):
+    catalog_size: int
+    items: list[VaultCatalogItemOut]
+    candidate: VaultCandidateOut
+
+
+class VaultSimulateOut(BaseModel):
+    """``resolved_key``, ``source`` and ``options_provided`` are absent when no
+    question was given; the route serialises with ``exclude_unset`` so they stay absent.
+    When present, ``resolved_key`` and ``options_provided`` are never null."""
+
+    question: str
+    canonical_key: str | None
+    status: Literal["resolved", "missing", "review"]
+    stored_value: str | None
+    matched_option: str | None
+    tier: str | None
+    confidence: float
+    explanation: str
+    resolved_key: str = Field(default=None)
+    source: str | None = None
+    options_provided: int = Field(default=None)
+
+
+class AutonomousJobRunOut(Out):
+    job_id: str
+    status: str
+    submitted: bool
+    platform: str
+    stage: str
+    evidence_sha256: str | None
+    error: str | None
+
+
+class AutonomousRunOut(Out):
+    started_at: str
+    finished_at: str | None
+    aborted_by_kill_switch: bool
+    candidates_considered: int
+    shortlisted: int
+    submitted_live: int
+    verified_dry_runs: int
+    skipped_duplicates: int
+    errors: int
+
+
+class ApplicationApprovedOut(Out):
+    id: str
+    stage: str
+    job_stage: str
+
+
+class ApplyFormSummaryOut(BaseModel):
+    """``form.summary`` from the fetched or supplied form. Only the keys every
+    source writes are typed; the rest (sections, metadata, browser evidence...)
+    pass through unchanged."""
+
+    model_config = ConfigDict(extra="allow")
+
+    source: str
+    url: str = Field(default=None)
+    fields_total: int = Field(default=None)
+    warnings: list[str] = Field(default=None)
+
+
+class ApplyMaterialEntryOut(Out):
+    material_id: str
+    kind: str
+    version: int
+    status: str
+    content_sha256: str
+    pdf_sha256: str | None
+    docx_sha256: str | None
+    profile_sha256: str | None
+
+
+class ApplyMaterialsManifestOut(Out):
+    attached: list[ApplyMaterialEntryOut]
+    problems: list[str]
+
+
+class ApplyResultOut(BaseModel):
+    """One apply outcome. Which keys appear depends on ``status`` (deferred/closed,
+    needs_review or dry_run_complete); the route serialises with ``exclude_unset``
+    so keys a branch does not return stay absent. ``submitted`` is always false.
+    Optional keys are never null when present, except ``form_source``."""
+
+    status: str
+    application_id: str
+    submitted: bool
+    reason: str = Field(default=None)
+    detail: str = Field(default=None)
+    form_source: str | None = None
+    form: ApplyFormSummaryOut = Field(default=None)
+    adapter: str = Field(default=None)
+    maturity: str = Field(default=None)
+    filled: list[str] = Field(default=None)
+    materials: ApplyMaterialsManifestOut = Field(default=None)
+    blockers: list[str] = Field(default=None)
+    blocked_fields: list[str] = Field(default=None)
+
+
+class ArtifactOut(Out):
+    name: str
+    size_bytes: int
+    url: str
+
+
+class JobArtifactsOut(Out):
+    job_id: str
+    artifacts: list[ArtifactOut]
