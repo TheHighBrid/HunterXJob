@@ -321,6 +321,12 @@ def _standard_control(name: str, inputs: list[dict[str, Any]], block: _Block, jo
         section="eeoc" if eeo else ("consent" if consent else "application"),
         vault_keys=vault_keys,
         option_values=option_values,
+        # --- v7: form control normalization ---
+        accessible_label=label,
+        locale=None,
+        help_text="",
+        option_ids={option: option for option in options},
+        constraints={"required": block.required or any(item["required"] for item in inputs)},
     )
 
 
@@ -386,6 +392,12 @@ def _card_control(key: str, item: dict[str, Any], *, survey: bool, job_location:
         section="demographic" if survey else "application",
         vault_keys=[key] + ([canonical] if canonical else []),
         option_values={option: option for option in options},
+        # --- v7: form control normalization ---
+        accessible_label=label or key,
+        locale=None,
+        help_text="",
+        option_ids={option: option for option in options},
+        constraints={"required": bool(item.get("required")) and not survey},
     )
 
 

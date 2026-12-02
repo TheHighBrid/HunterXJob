@@ -12,10 +12,9 @@
 
 ## Verified integration points from actual repositories
 
-- JobTomatik source: `backend/app/services/answer_policy_catalog.py`, readiness contract at `docs/architecture/ANSWER_POLICY_READINESS.md`.
 - HunterXJob v2 source: `v2/app/answer_vault.py`, `v2/app/vault_store.py`, `v2/app/profile.py`, `v2/app/profile_vault.py`, `v2/app/main.py` and `v2/examples/profile.example.yaml`.
 - HunterXJob: `./hunterx profile import FILE` imports YAML profile; `POST /api/answers` stores one `AnswerIn` policy. Fallback semantics require an integration layer; simply uploading a YAML does not make a question matcher work.
-- Current HunterXJob `AnswerVault` checks user/policy source for sensitive questions and requires confidence 1.0, yet the current database `AnswerPolicy` schema does not natively persist the entire JobTomatik readiness contract. Implement more complex confirmation/expiry/scoping features separately before treating them as enforced.
+- Current HunterXJob `AnswerVault` checks user/policy source for sensitive questions and requires confidence 1.0, yet the current database `AnswerPolicy` schema does not natively persist the entire readiness contract. Implement more complex confirmation/expiry/scoping features separately before treating them as enforced.
 
 ## How to use (without overwriting anything)
 

@@ -251,6 +251,34 @@ def _entry_control(entry: dict[str, Any], *, section_title: str, survey: bool, j
     canonical = _canonical(path, raw_type, title, voluntary=voluntary, job_location=job_location)
     options, option_values = _options(raw_type, data)
     section_note = [f"section={section_title[:80]}"] if section_title else []
+    # --- v7: form control normalization ---
+    # Accessible label falls back to the visible title.
+    accessible_label = title
+    # Locale is not exposed by the Ashby API; default to the posting's job location hint.
+    locale = None
+    # Help text from the field description HTML, stripped of markup.
+    help_text = ""
+    desc_html = data.get("descriptionHtml") or ""
+    if desc_html:
+        import re as _re
+        help_text = " ".join(_re.sub(r"<[^>]+>", " ", desc_html).split())
+    # Option IDs: for ValueSelect/MultiValueSelect, use the selectable value IDs.
+    option_ids = {}
+    if raw_type in {"ValueSelect", "MultiValueSelect"}:
+        for item in data.get("selectableValues") or []:
+            if isinstance(item, dict):
+                label = " ".join(str(item.get("label") or "").split())
+                val = str(item.get("value") or label)
+                if label:
+                    option_ids[label] = val
+    # Constraints from nullability and type.
+    constraints: dict[str, Any] = {}
+    if data.get("isNullable") is False:
+        constraints["required"] = True
+    if raw_type == "Number":
+        constraints["input_type"] = "number"
+    if raw_type == "Date":
+        constraints["input_type"] = "date"
     return FormControl(
         key=path,
         label=title or path,
@@ -266,6 +294,11 @@ def _entry_control(entry: dict[str, Any], *, section_title: str, survey: bool, j
         section=section,
         vault_keys=[path] + ([canonical] if canonical and canonical != path else []),
         option_values=option_values,
+        accessible_label=accessible_label,
+        locale=locale,
+        help_text=help_text,
+        option_ids=option_ids,
+        constraints=constraints,
     )
 
 
