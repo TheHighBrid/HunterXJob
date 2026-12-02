@@ -81,6 +81,20 @@ class FormControl:
     option_values: dict[str, str] = field(default_factory=dict)
     # Posting employer for "worked here before?" questions (see prior_employment).
     employer: str = ""
+    # --- v7: form control normalization ---
+    # Accessible/computed label (from aria-label, associated <label>, etc.).
+    accessible_label: str = ""
+    # Locale of the label/help text ("en" or "fr").
+    locale: str | None = None
+    # Help/instructional text associated with the control.
+    help_text: str = ""
+    # Stable option IDs for select/radio/multiselect controls (label -> id).
+    option_ids: dict[str, str] = field(default_factory=dict)
+    # Conditional dependencies: control keys that must be filled before this
+    # control becomes visible or required.
+    conditional_dependencies: list[str] = field(default_factory=list)
+    # Validation constraints (min, max, min_length, max_length, pattern, etc.).
+    constraints: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
