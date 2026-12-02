@@ -25,7 +25,6 @@ from app.models import (
     AdapterMaturity,
     Application,
     ApplicationAttempt,
-    CrossPostAlias,
     Job,
     PipelineEvent,
     PipelineStage,
@@ -351,10 +350,11 @@ def _claim_attempt_key(
     semantics across concurrent workers.
     """
     import hashlib
+
     from sqlalchemy.exc import IntegrityError
 
     attempt_key = hashlib.sha256(
-        f"{applicant_id}:{requisition_id}".encode("utf-8")
+        f"{applicant_id}:{requisition_id}".encode()
     ).hexdigest()
 
     attempt = ApplicationAttempt(
