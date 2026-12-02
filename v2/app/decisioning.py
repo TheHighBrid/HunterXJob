@@ -246,8 +246,6 @@ def _title_alignment_matches(title: str, target_keywords: tuple[str, ...]) -> tu
     direct = _keyword_matches(title, target_keywords)
     if direct:
         return direct
-    if len(target_keywords) <= 1:
-        return ()
 
     norm_title = _normalize(title)
     expanded: list[str] = []
