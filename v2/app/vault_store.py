@@ -1,10 +1,47 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.strip())
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    raise TypeError(f"expected datetime or ISO-8601 string, got {type(value).__name__}")
+
+
+def _parse_fact_ids(value: Any) -> list[str] | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, list):
+        items = [str(item).strip() for item in value if str(item).strip()]
+        return items or None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if stripped.startswith("["):
+            try:
+                loaded = json.loads(stripped)
+                if isinstance(loaded, list):
+                    items = [str(item).strip() for item in loaded if str(item).strip()]
+                    return items or None
+            except ValueError:
+                pass
+        items = [part.strip() for part in stripped.split(",") if part.strip()]
+        return items or None
+    return None
 
 from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
 from app.models import AnswerPolicy
@@ -180,12 +217,33 @@ def load_vault(db: Session, scope: str | Iterable[str] = "global", *, profile: b
                 source = AnswerSource(row.source)
             except ValueError:
                 source = AnswerSource.IMPORTED
-        record = AnswerRecord(key=row.key, value=row.value, source=source, confidence=row.confidence, note=row.note)
+        parsed_fact_ids = _parse_fact_ids(row.source_fact_ids)
+        record = AnswerRecord(
+            key=row.key, value=row.value, source=source, confidence=row.confidence, note=row.note,
+            # --- v7 fields ---
+            version=row.version,
+            verification_date=row.verification_date,
+            expires_at=row.expires_at,
+            sensitivity_level=row.sensitivity_level,
+            source_fact_ids=parsed_fact_ids,
+            en_label=row.en_label,
+            fr_label=row.fr_label,
+            value_type=row.value_type,
+        )
         records.append(record)
         for alias in _POLICY_KEY_ALIASES.get(row.key.strip().lower(), ()):
             aliases.append(AnswerRecord(
                 key=alias, value=row.value, source=source, confidence=row.confidence,
                 note=row.note or f"fallback from {row.key}",
+                # Aliases inherit v7 metadata from the source row.
+                version=row.version,
+                verification_date=row.verification_date,
+                expires_at=row.expires_at,
+                sensitivity_level=row.sensitivity_level,
+                source_fact_ids=parsed_fact_ids,
+                en_label=row.en_label,
+                fr_label=row.fr_label,
+                value_type=row.value_type,
             ))
     # Primary keys (profile + explicit policy) win; aliases fill gaps only.
     vault = AnswerVault(records)
@@ -205,12 +263,33 @@ def upsert_answer(
     confidence: float = 1.0,
     sensitive: bool = False,
     note: str = "",
+    # --- v7 fields ---
+    version: int | None = None,
+    verification_date: Any = None,
+    expires_at: Any = None,
+    sensitivity_level: str | None = None,
+    source_fact_ids: list[str] | None = None,
+    en_label: str | None = None,
+    fr_label: str | None = None,
+    value_type: str | None = None,
 ) -> AnswerPolicy:
+    parsed_verification_dt = _parse_dt(verification_date)
+    parsed_expires_at = _parse_dt(expires_at)
+    normalized_fact_ids = _parse_fact_ids(source_fact_ids)
+    serialized_fact_ids = json.dumps(normalized_fact_ids) if normalized_fact_ids else None
+
     row = db.execute(
         select(AnswerPolicy).where(AnswerPolicy.key == key, AnswerPolicy.scope == scope)
     ).scalar_one_or_none()
     if row is None:
-        row = AnswerPolicy(key=key, value=value, source=source, scope=scope, confidence=confidence, sensitive=sensitive, note=note)
+        row = AnswerPolicy(
+            key=key, value=value, source=source, scope=scope,
+            confidence=confidence, sensitive=sensitive, note=note,
+            version=version, verification_date=parsed_verification_dt, expires_at=parsed_expires_at,
+            sensitivity_level=sensitivity_level,
+            source_fact_ids=serialized_fact_ids,
+            en_label=en_label, fr_label=fr_label, value_type=value_type,
+        )
         db.add(row)
     else:
         row.value = value
@@ -218,6 +297,22 @@ def upsert_answer(
         row.confidence = confidence
         row.sensitive = sensitive
         row.note = note
+        if version is not None:
+            row.version = version
+        if parsed_verification_dt is not None:
+            row.verification_date = parsed_verification_dt
+        if parsed_expires_at is not None:
+            row.expires_at = parsed_expires_at
+        if sensitivity_level is not None:
+            row.sensitivity_level = sensitivity_level
+        if serialized_fact_ids is not None:
+            row.source_fact_ids = serialized_fact_ids
+        if en_label is not None:
+            row.en_label = en_label
+        if fr_label is not None:
+            row.fr_label = fr_label
+        if value_type is not None:
+            row.value_type = value_type
     db.commit()
     db.refresh(row)
     return row
@@ -262,6 +357,15 @@ def seed_answer_vault_from_policy(
                 confidence=float(entry.get("confidence", 1.0)),
                 sensitive=bool(entry.get("sensitive", False)),
                 note=str(entry.get("note", "seeded from answers vault")),
+                # --- v7 fields from seed entry ---
+                version=entry.get("version"),
+                verification_date=entry.get("verification_date"),
+                expires_at=entry.get("expires_at"),
+                sensitivity_level=entry.get("sensitivity_level"),
+                source_fact_ids=entry.get("source_fact_ids"),
+                en_label=entry.get("en_label"),
+                fr_label=entry.get("fr_label"),
+                value_type=entry.get("value_type"),
             )
             seeded_json += 1
 

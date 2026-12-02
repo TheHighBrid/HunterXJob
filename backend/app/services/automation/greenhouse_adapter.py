@@ -5,12 +5,15 @@ than a page that contains the application form itself. This adapter resolves
 those wrappers, inspects embedded frames, and only fills a scope that contains
 both an email field and a resume upload. It never launches or closes Chromium;
 pages come from :class:`BrowserRuntime`.
+
+Updated with Phase 2: realistic confirmation detection, retry logic, failure tracking.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -18,19 +21,16 @@ from urllib.parse import urljoin
 from app.config import get_settings
 from app.services.automation.base import ApplicationAdapter, AutomationResult
 from app.services.browser_runtime import BrowserRuntime, get_browser_runtime
+from app.services.submission_tracker import (
+    SubmissionTracker,
+    ConfirmationType,
+    ErrorType,
+    RetryDecision,
+)
 
 logger = logging.getLogger("hunterxjob.automation.greenhouse")
 
-_CONFIRMATION_KEYWORDS = [
-    "thank you for applying",
-    "thanks for applying",
-    "application has been submitted",
-    "successfully submitted",
-    "we have received your application",
-    "your application was submitted",
-]
-_BLOCK_KEYWORDS = ["captcha", "unusual traffic", "verify you are human"]
-
+# Greenhouse-specific selectors (kept for backward compatibility and caching)
 _FIRST_NAME_SELECTORS = [
     "#first_name",
     "input[name='job_application[first_name]']",
@@ -92,6 +92,7 @@ _APPLY_BUTTON_SELECTORS = [
     "button:has-text('Apply')",
 ]
 _SAFE_GREENHOUSE_COMPONENT = re.compile(r"^[A-Za-z0-9_-]+$")
+
 
 _FIELD_GROUPS: dict[str, list[str]] = {
     "first_name": _FIRST_NAME_SELECTORS,
@@ -366,11 +367,15 @@ class GreenhouseAdapter(ApplicationAdapter):
         timeout_ms: int = 30_000,
         dry_run: bool = False,
         browser_runtime: BrowserRuntime | None = None,
+        db_session: Any = None,
     ):
         settings = get_settings()
         self.browser_runtime = browser_runtime or get_browser_runtime(settings)
         self.timeout_ms = timeout_ms
         self.dry_run = bool(dry_run or not settings.ALLOW_LIVE_SUBMISSION)
+        self.db = db_session
+        self.tracker = SubmissionTracker(db_session) if db_session else None
+        self.platform = "greenhouse"
 
     def submit(
         self,
@@ -384,51 +389,108 @@ class GreenhouseAdapter(ApplicationAdapter):
         if not apply_url:
             return AutomationResult("failed", "job posting has no application URL")
 
+        # Check for duplicate submission
+        if self.tracker:
+            requisition_id = getattr(job_posting, "external_id", None)
+            if self.tracker.is_duplicate(job_posting.company, requisition_id, apply_url):
+                logger.info(f"Duplicate application detected for {job_posting.company} / {requisition_id}")
+                return AutomationResult("blocked", "duplicate application already submitted")
+
         application_key = str(getattr(application, "id", "greenhouse-application"))
         diagnostics: dict[str, Any] = {
             "initial_url": apply_url,
             "candidate_urls_tried": [],
             "resolution_steps": [],
             "filled_fields": {},
+            "retries": [],
         }
-        try:
-            with self.browser_runtime.application_page(application_key) as page:
-                page.set_default_timeout(self.timeout_ms)
-                page.goto(apply_url, wait_until="domcontentloaded")
-                diagnostics["initial_landed_url"] = str(getattr(page, "url", "") or "")
 
-                resolved = _resolve_form_scope(page, job_posting, diagnostics)
-                diagnostics["final_url"] = str(getattr(page, "url", "") or "")
-                try:
-                    diagnostics["page_title"] = page.title()
-                except Exception:  # noqa: BLE001
-                    diagnostics["page_title"] = ""
-                diagnostics["frame_urls"] = _page_urls(page)
-                diagnostics["field_inventory"] = _field_inventory(page)
+        max_attempts = 3 if not self.dry_run else 1
+        for attempt in range(1, max_attempts + 1):
+            try:
+                with self.browser_runtime.application_page(application_key) as page:
+                    page.set_default_timeout(self.timeout_ms)
+                    page.goto(apply_url, wait_until="domcontentloaded")
+                    diagnostics["initial_landed_url"] = str(getattr(page, "url", "") or "")
 
-                if resolved is None:
-                    if any(keyword in _page_text(page) for keyword in _BLOCK_KEYWORDS):
-                        result = AutomationResult("blocked", "CAPTCHA/anti-bot wall detected")
+                    resolved = _resolve_form_scope(page, job_posting, diagnostics)
+                    diagnostics["final_url"] = str(getattr(page, "url", "") or "")
+                    try:
+                        diagnostics["page_title"] = page.title()
+                    except Exception:  # noqa: BLE001
+                        diagnostics["page_title"] = ""
+                    diagnostics["frame_urls"] = _page_urls(page)
+                    diagnostics["field_inventory"] = _field_inventory(page)
+
+                    if resolved is None:
+                        page_text = _page_text(page)
+                        if any(keyword in page_text for keyword in ["captcha", "unusual traffic", "verify you are human"]):
+                            result = AutomationResult("blocked", "CAPTCHA/anti-bot wall detected")
+                        elif any(keyword in page_text for keyword in ["closed", "expired", "no longer accepting"]):
+                            result = AutomationResult("blocked", "job posting closed/expired")
+                        else:
+                            result = AutomationResult(
+                                "needs_review",
+                                "could not resolve a Greenhouse form with email and resume fields",
+                            )
                     else:
-                        result = AutomationResult(
-                            "needs_review",
-                            "could not resolve a Greenhouse form with email and resume fields",
+                        scope_name, form_scope = resolved
+                        diagnostics["selected_scope"] = scope_name
+                        result = self._complete_form(
+                            page,
+                            form_scope,
+                            application,
+                            resume_pdf_path,
+                            cover_letter,
+                            contact_email,
+                            diagnostics,
                         )
-                else:
-                    scope_name, form_scope = resolved
-                    diagnostics["selected_scope"] = scope_name
-                    result = self._complete_form(
-                        page,
-                        form_scope,
-                        application,
-                        resume_pdf_path,
-                        cover_letter,
-                        contact_email,
-                        diagnostics,
+
+                        # If submission succeeded, check for confirmation
+                        if result.status == "submitted" and self.tracker:
+                            confirmation_result = self.tracker.check_confirmation(page, application.id)
+                            if confirmation_result.confirmed:
+                                self.tracker.record_confirmation(application, job_posting, confirmation_result)
+                                # Mark any related failures as resolved
+                                self._mark_related_failures_resolved(job_posting.company)
+                            else:
+                                # Submission clicked but no confirmation - treat as needs_review
+                                result = AutomationResult(
+                                    "needs_review",
+                                    f"form submitted but no confirmation detected (attempt {attempt})",
+                                )
+
+                    # Cache successful selectors
+                    if self.tracker and result.status in ("submitted", "needs_review"):
+                        self._cache_successful_selectors(diagnostics.get("filled_fields", {}))
+
+            except Exception as exc:  # noqa: BLE001
+                diagnostics["exception"] = str(exc)
+                result = AutomationResult("failed", f"Greenhouse submission error: {exc}")
+
+                # Record failure and decide on retry
+                if self.tracker and attempt < max_attempts:
+                    failure, decision = self.tracker.record_failure(
+                        platform=self.platform,
+                        error=exc,
+                        page=None,
                     )
-        except Exception as exc:  # noqa: BLE001
-            diagnostics["exception"] = str(exc)
-            result = AutomationResult("failed", f"Greenhouse submission error: {exc}")
+                    diagnostics["retries"].append({
+                        "attempt": attempt,
+                        "error": str(exc),
+                        "decision": decision.reason,
+                        "delay": decision.delay_seconds,
+                    })
+                    if decision.should_retry:
+                        logger.info(f"Retrying Greenhouse submission: {decision.reason}")
+                        time.sleep(decision.delay_seconds)
+                        continue
+                    else:
+                        logger.warning(f"Greenhouse submission failed permanently: {decision.reason}")
+                        break
+
+            # Success or non-retryable failure
+            break
 
         result.evidence.update(self.browser_runtime.artifacts_for(application_key))
         _write_diagnostics(result.evidence.get("metadata"), diagnostics)
@@ -455,33 +517,79 @@ class GreenhouseAdapter(ApplicationAdapter):
         if not email:
             return AutomationResult("needs_review", "profile email is missing")
 
-        email_selector = _try_fill(form_scope, _EMAIL_SELECTORS, email)
-        if not email_selector:
+        # Try cached selectors first, then fall back to built-in
+        if self.tracker:
+            cached_email = self.tracker.get_cached_selector(self.platform, "email")
+            if cached_email:
+                try:
+                    form_scope.locator(cached_email).first.fill(email)
+                    diagnostics["filled_fields"]["email"] = cached_email
+                except Exception:
+                    pass
+            else:
+                email_selector = _try_fill(form_scope, _EMAIL_SELECTORS, email)
+                if email_selector:
+                    diagnostics["filled_fields"]["email"] = email_selector
+                    self.tracker.cache_selector(self.platform, "email", email_selector, success=True)
+        else:
+            email_selector = _try_fill(form_scope, _EMAIL_SELECTORS, email)
+            if email_selector:
+                diagnostics["filled_fields"]["email"] = email_selector
+
+        if not diagnostics["filled_fields"].get("email"):
             return AutomationResult(
                 "needs_review", "could not fill email field on resolved Greenhouse form"
             )
-        diagnostics["filled_fields"]["email"] = email_selector
 
-        if first_name:
-            selector = _try_fill(form_scope, _FIRST_NAME_SELECTORS, first_name)
-            if selector:
-                diagnostics["filled_fields"]["first_name"] = selector
-        if last_name:
-            selector = _try_fill(form_scope, _LAST_NAME_SELECTORS, last_name)
-            if selector:
-                diagnostics["filled_fields"]["last_name"] = selector
-        if phone:
-            selector = _try_fill(form_scope, _PHONE_SELECTORS, phone)
-            if selector:
-                diagnostics["filled_fields"]["phone"] = selector
+        # Fill other fields with similar pattern
+        field_mapping = {
+            "first_name": (first_name, _FIRST_NAME_SELECTORS),
+            "last_name": (last_name, _LAST_NAME_SELECTORS),
+            "phone": (phone, _PHONE_SELECTORS),
+        }
 
-        resume_selector = _try_set_input_files(form_scope, resume_pdf_path)
-        if not resume_selector:
+        for field_key, (value, selectors) in field_mapping.items():
+            if value:
+                if self.tracker:
+                    cached = self.tracker.get_cached_selector(self.platform, field_key)
+                    if cached:
+                        try:
+                            form_scope.locator(cached).first.fill(value)
+                            diagnostics["filled_fields"][field_key] = cached
+                            continue
+                        except Exception:
+                            pass
+                selector = _try_fill(form_scope, selectors, value)
+                if selector:
+                    diagnostics["filled_fields"][field_key] = selector
+                    if self.tracker:
+                        self.tracker.cache_selector(self.platform, field_key, selector, success=True)
+
+        # Resume upload
+        if self.tracker:
+            cached_resume = self.tracker.get_cached_selector(self.platform, "resume")
+            if cached_resume:
+                try:
+                    form_scope.locator(cached_resume).first.set_input_files(resume_pdf_path)
+                    diagnostics["filled_fields"]["resume"] = cached_resume
+                except Exception:
+                    pass
+            else:
+                resume_selector = _try_set_input_files(form_scope, resume_pdf_path)
+                if resume_selector:
+                    diagnostics["filled_fields"]["resume"] = resume_selector
+                    self.tracker.cache_selector(self.platform, "resume", resume_selector, success=True)
+        else:
+            resume_selector = _try_set_input_files(form_scope, resume_pdf_path)
+            if resume_selector:
+                diagnostics["filled_fields"]["resume"] = resume_selector
+
+        if not diagnostics["filled_fields"].get("resume"):
             return AutomationResult(
                 "needs_review", "could not fill resume upload on resolved Greenhouse form"
             )
-        diagnostics["filled_fields"]["resume"] = resume_selector
 
+        # Cover letter
         if cover_letter:
             selector = _try_fill(form_scope, _COVER_LETTER_TEXTAREA_SELECTORS, cover_letter)
             if selector:
@@ -490,27 +598,55 @@ class GreenhouseAdapter(ApplicationAdapter):
         if self.dry_run:
             return AutomationResult("needs_review", "dry-run mode: form filled but not submitted")
 
-        submit_selector = _try_click(form_scope, _SUBMIT_SELECTORS)
-        if not submit_selector:
+        # Submit
+        if self.tracker:
+            cached_submit = self.tracker.get_cached_selector(self.platform, "submit")
+            if cached_submit:
+                try:
+                    form_scope.locator(cached_submit).first.click()
+                    diagnostics["filled_fields"]["submit"] = cached_submit
+                except Exception:
+                    pass
+            else:
+                submit_selector = _try_click(form_scope, _SUBMIT_SELECTORS)
+                if submit_selector:
+                    diagnostics["filled_fields"]["submit"] = submit_selector
+                    self.tracker.cache_selector(self.platform, "submit", submit_selector, success=True)
+        else:
+            submit_selector = _try_click(form_scope, _SUBMIT_SELECTORS)
+            if submit_selector:
+                diagnostics["filled_fields"]["submit"] = submit_selector
+
+        if not diagnostics["filled_fields"].get("submit"):
             return AutomationResult(
                 "needs_review", "could not locate submit button on Greenhouse form"
             )
-        diagnostics["filled_fields"]["submit"] = submit_selector
 
         try:
             page.wait_for_timeout(2_000)
         except Exception:  # noqa: BLE001
             pass
-        page_text = _page_text(page)
-        page_urls = [url.lower() for url in _page_urls(page)]
-        confirmed = any(keyword in page_text for keyword in _CONFIRMATION_KEYWORDS) or any(
-            "confirmation" in url or "thanks" in url for url in page_urls
+
+        return AutomationResult("submitted", f"form submitted via {getattr(page, 'url', '')}")
+
+    def _cache_successful_selectors(self, filled_fields: dict[str, str]) -> None:
+        """Cache selectors that successfully filled fields."""
+        if not self.tracker:
+            return
+        for field_key, selector in filled_fields.items():
+            self.tracker.cache_selector(self.platform, field_key, selector, success=True)
+
+    def _mark_related_failures_resolved(self, employer: str) -> None:
+        """Mark failures for this employer as resolved after successful submission."""
+        if not self.tracker or not self.tracker.db:
+            return
+        from sqlalchemy import select
+        from app.models import FailureLog
+        stmt = select(FailureLog).where(
+            FailureLog.platform == self.platform,
+            FailureLog.error_message.ilike(f"%{employer}%"),
+            FailureLog.resolved_at.is_(None),
         )
-        if confirmed:
-            return AutomationResult("submitted", f"confirmed via {getattr(page, 'url', '')}")
-        if any(keyword in page_text for keyword in _BLOCK_KEYWORDS):
-            return AutomationResult("blocked", "CAPTCHA/anti-bot wall detected")
-        return AutomationResult(
-            "needs_review",
-            "form submitted but no confirmation signal detected - verify manually",
-        )
+        failures = self.tracker.db.execute(stmt).scalars().all()
+        for failure in failures:
+            self.tracker.mark_failure_resolved(failure)
