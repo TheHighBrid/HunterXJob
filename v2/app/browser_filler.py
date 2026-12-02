@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import re
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
     """Dynamically fetch the active champion agent harness config in real time without restarting the daemon.
-    
+
     Queries the database for the active champion of the specified project. If the database
     is unavailable or no champion exists, returns an empty configuration dict gracefully.
     """
@@ -231,9 +231,13 @@ async def _find_input_in_target(
                     for b_idx in range(await btns.count()):
                         btn_el = btns.nth(b_idx)
                         b_text = (await btn_el.inner_text()).strip().lower()
-                        if b_text == v_str or (v_str in ("yes", "true", "1") and b_text == "yes") or (v_str in ("no", "false", "0") and b_text == "no"):
-                            if await btn_el.is_visible():
-                                return btn_el, f'[data-field-path="{k}"] button:{b_text}'
+                        text_hit = (
+                            b_text == v_str
+                            or (v_str in ("yes", "true", "1") and b_text == "yes")
+                            or (v_str in ("no", "false", "0") and b_text == "no")
+                        )
+                        if text_hit and await btn_el.is_visible():
+                            return btn_el, f'[data-field-path="{k}"] button:{b_text}'
                     # Check radio or checkbox buttons inside container matching value_hint
                     c_options = container.locator('input[type="radio"], input[type="checkbox"]')
                     co_count = await c_options.count()
@@ -505,7 +509,7 @@ async def _fill_input_by_heuristics(
     harness: dict[str, Any] | None = None,
 ) -> FieldFillReport:
     """Locate and fill a single form input using active champion selector overrides and heuristics.
-    
+
     Dynamically loads the promoted champion harness config in real time without restarting
     the daemon, executes champion-promoted selector overrides first, and falls back to
     robust heuristics.
@@ -648,10 +652,10 @@ async def _fill_input_by_heuristics(
             max_l = dom_constraints.get("maxLen")
 
             if label:
-                min_m = re.search(r"min(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.I)
+                min_m = re.search(r"min(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.IGNORECASE)
                 if min_m:
                     min_l = max(min_l, int(min_m.group(1)))
-                max_m = re.search(r"max(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.I)
+                max_m = re.search(r"max(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.IGNORECASE)
                 if max_m:
                     max_l = int(max_m.group(1)) if not max_l else min(max_l, int(max_m.group(1)))
 
@@ -775,14 +779,18 @@ async def _fill_input_by_heuristics(
                                     norm_digits = re.sub(r"[^\d]", "", val_str)
                                     if norm_digits and len(norm_digits) >= 2:
                                         val_num = float(norm_digits)
-                                        val_k = int(round(val_num / 1000.0)) if val_num >= 1000 else int(round(val_num))
+                                        val_k = round(val_num / 1000.0) if val_num >= 1000 else round(val_num)
                                         nums = [int(n) for n in re.findall(r"\d+", text)]
                                         if nums:
                                             has_k = "k" in text
                                             ranges = nums if has_k else [n // 1000 if n >= 1000 else n for n in nums]
-                                            if len(ranges) == 1 and ((val_k >= ranges[0] and "+" in text) or val_k == ranges[0]):
-                                                score += 500.0
-                                            elif len(ranges) >= 2 and (ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]):
+                                            single_hit = len(ranges) == 1 and (
+                                                (val_k >= ranges[0] and "+" in text) or val_k == ranges[0]
+                                            )
+                                            span_hit = len(ranges) >= 2 and (
+                                                ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]
+                                            )
+                                            if single_hit or span_hit:
                                                 score += 500.0
 
                             if score > best_score:
@@ -846,9 +854,12 @@ async def _fill_input_by_heuristics(
             norm_val = normalize_text(val_str)
             norm_rb = normalize_text(read_back)
             # Location read-back matching: Ottawa, Ontario, Canada aliases
-            if "ottawa" in norm_rb or ("canada" in norm_rb and "ontario" in norm_rb):
-                matched = True
-            elif norm_val in norm_rb or norm_rb in norm_val:
+            if (
+                "ottawa" in norm_rb
+                or ("canada" in norm_rb and "ontario" in norm_rb)
+                or norm_val in norm_rb
+                or norm_rb in norm_val
+            ):
                 matched = True
             elif str(read_back).strip() and not any(us in norm_rb for us in ("california", "united states", "usa")):
                 # Any non-empty Canadian location read-back
@@ -967,8 +978,8 @@ async def fill_application_form(
     browser: Any | None = None,
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
-    from collections.abc import Collection
     from contextlib import AsyncExitStack
+
     from playwright.async_api import async_playwright
 
     labels = labels or {}
@@ -1063,10 +1074,10 @@ async def fill_application_form(
                 label_hint = labels.get(key, "")
                 report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness)
                 # If element wasn't found on the page and required_fields is specified
-                if not report.matched and not report.selector_used:
-                    if required_fields is not None and key not in required_fields:
-                        # Extra unasked profile answer; do not penalize
-                        continue
+                extra_unasked = required_fields is not None and key not in required_fields
+                if not report.matched and not report.selector_used and extra_unasked:
+                    # Extra unasked profile answer; do not penalize
+                    continue
                 field_reports[key] = report
                 if not report.matched:
                     unmatched.append(key)
@@ -1138,9 +1149,8 @@ async def fill_application_form(
             if required_fields is not None:
                 for rk in required_fields:
                     rep = field_reports.get(rk)
-                    if not rep or not rep.matched:
-                        if rk not in unmatched:
-                            unmatched.append(rk)
+                    if (not rep or not rep.matched) and rk not in unmatched:
+                        unmatched.append(rk)
 
             # 3. Capture screenshot of filled form if requested
             sc_sha256 = None
