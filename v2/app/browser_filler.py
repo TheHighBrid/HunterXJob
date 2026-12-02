@@ -33,6 +33,23 @@ from app.question_catalog import (
 logger = logging.getLogger(__name__)
 
 
+class _PlaywrightUnavailableError(Exception):
+    """Stand-in for ``playwright.async_api.Error`` when the optional extra is not installed."""
+
+
+def _traceback_is_safe(exc: BaseException) -> bool:
+    """Return whether the traceback of a swallowed exception may be logged.
+
+    Playwright error messages embed a call log that echoes typed text and any selector
+    built from an answer, so for those errors only the exception type is logged.
+    """
+    try:
+        from playwright.async_api import Error as playwright_error
+    except ImportError:
+        playwright_error = _PlaywrightUnavailableError
+    return not isinstance(exc, playwright_error)
+
+
 def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
     """Dynamically fetch the active champion agent harness config in real time without restarting the daemon.
 
@@ -177,6 +194,7 @@ async def _find_input_in_target(
                 if await loc.count() > 0 and await loc.first.is_visible():
                     return loc.first, f"champion:{sel}"
             except Exception:
+                logger.debug("Champion selector probe failed for key=%s", key, exc_info=True)
                 continue
 
     # Location specialized locator (Ashby _systemfield_location, Greenhouse, Workable)
@@ -192,7 +210,7 @@ async def _find_input_in_target(
             if await loc_candidates.count() > 0 and await loc_candidates.first.is_visible():
                 return loc_candidates.first, "specialized:location_input"
         except Exception:
-            pass
+            logger.debug("Location input probe failed for key=%s", key, exc_info=True)
 
     # Phone country specialized locator (Greenhouse #country React-Select / select)
     if key.lower() in ("phone_country", "country_code"):
@@ -204,7 +222,7 @@ async def _find_input_in_target(
             if await country_candidates.count() > 0 and await country_candidates.first.is_visible():
                 return country_candidates.first, "specialized:phone_country"
         except Exception:
-            pass
+            logger.debug("Phone country probe failed for key=%s", key, exc_info=True)
 
     # 0a. Check for button option toggles (e.g. Ashby yes/no buttons)
     if value_hint is not None:
@@ -213,8 +231,8 @@ async def _find_input_in_target(
         try:
             if await btn_loc.count() > 0 and await btn_loc.first.is_visible():
                 return btn_loc.first, f'button[data-option="{v_str}"]'
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Button option probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 0b. Check for data-field-path container (Ashby standard container)
     for k in (key, key_camel):
@@ -259,8 +277,8 @@ async def _find_input_in_target(
                 any_input = container.locator('input, select, textarea')
                 if await any_input.count() > 0:
                     return any_input.first, f'[data-field-path="{k}"] backing-input'
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Field-path container probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 0c. Check for radio or checkbox group matching key (e.g. Lever cards[...][field0], Ashby compound {option_id}_{field_id}, or Greenhouse question_123[] checkboxes)
     for k in (key, key_camel):
@@ -290,8 +308,8 @@ async def _find_input_in_target(
                                 opt_type = (await r.get_attribute("type")) or "choice"
                                 return r, f'{opt_type}:{k}={value_hint}'
                     return elements.first, f'choice:{k}'
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Choice group probe failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
     # 1. Exact ID (snake_case and camelCase) using safe [id="..."] selector to support IDs starting with digits/UUIDs
     for k in (key, key_camel):
@@ -305,7 +323,7 @@ async def _find_input_in_target(
                         return child_input.first, f'[id="{k}"] {tag}->input'
                 return loc.first, f'[id="{k}"]'
         except Exception:
-            pass
+            logger.debug("Exact id probe failed for key=%s", key, exc_info=True)
 
     for part in key_parts:
         if len(part) >= 4:
@@ -319,7 +337,7 @@ async def _find_input_in_target(
                             return child_input.first, f'[id="{part}"] {tag}->input'
                     return loc.first, f'[id="{part}"]'
             except Exception:
-                pass
+                logger.debug("Compound id probe failed for key=%s", key, exc_info=True)
 
     # 2. Exact Name (snake_case and camelCase)
     for k in (key, key_camel):
@@ -328,7 +346,7 @@ async def _find_input_in_target(
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'[name="{k}"]'
         except Exception:
-            pass
+            logger.debug("Exact name probe failed for key=%s", key, exc_info=True)
 
     # 3. data-automation-id (Workday), data-qa, data-testid, data-ui (Workable)
     for k in (key, key_camel):
@@ -338,7 +356,7 @@ async def _find_input_in_target(
                 if await loc.count() > 0 and await loc.first.is_visible():
                     return loc.first, f'[{attr}*="{k}"]'
             except Exception:
-                pass
+                logger.debug("Attribute probe failed for key=%s", key, exc_info=True)
 
     # 4. Partial Name or ID (e.g. key in cards[...][field0] or Ashby compound UUIDs)
     for k in (key, key_camel):
@@ -347,7 +365,7 @@ async def _find_input_in_target(
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'name/id*="{k}"'
         except Exception:
-            pass
+            logger.debug("Partial name/id probe failed for key=%s", key, exc_info=True)
 
     # 5. Label text matching
     search_text = label_hint or key.replace("_", " ")
@@ -356,7 +374,7 @@ async def _find_input_in_target(
         if await by_label.count() > 0 and await by_label.first.is_visible():
             return by_label.first, f"label:{search_text}"
     except Exception:
-        pass
+        logger.debug("Label probe failed for key=%s", key, exc_info=True)
 
     # 6. Placeholder matching
     try:
@@ -364,7 +382,7 @@ async def _find_input_in_target(
         if await by_placeholder.count() > 0 and await by_placeholder.first.is_visible():
             return by_placeholder.first, f"placeholder:{search_text}"
     except Exception:
-        pass
+        logger.debug("Placeholder probe failed for key=%s", key, exc_info=True)
 
     # 7. Check if there's any element whose aria-label matches
     loc = page.locator(f'[aria-label*="{search_text}" i]')
@@ -422,7 +440,7 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
                 if await loc.count() > 0:
                     return loc.first, f"champion:{sel}"
             except Exception:
-                pass
+                logger.debug("Champion file selector probe failed for key=%s", key, exc_info=True)
 
     # Try direct id / name / data-qa / data-ui
     loc = page.locator(
@@ -432,7 +450,7 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
         if await loc.count() > 0:
             return loc.first, f'input[type="file"][name/id="{key}"]'
     except Exception:
-        pass
+        logger.debug("File input id/name probe failed for key=%s", key, exc_info=True)
 
     # Look for file inputs matching key or keywords
     keywords = ["resume", "cv"] if "resume" in key.lower() or "cv" in key.lower() else ["cover", "letter"]
@@ -594,7 +612,7 @@ async def _fill_input_by_heuristics(
             try:
                 await locator.scroll_into_view_if_needed()
             except Exception:
-                pass
+                logger.debug("Checkbox scroll_into_view failed for key=%s", key, exc_info=True)
             clicked_label = await locator.evaluate("""(el, targetChecked) => {
                 if (el.checked !== targetChecked) {
                     if (el.labels && el.labels[0]) {
@@ -624,7 +642,7 @@ async def _fill_input_by_heuristics(
             try:
                 await locator.scroll_into_view_if_needed()
             except Exception:
-                pass
+                logger.debug("Radio scroll_into_view failed for key=%s", key, exc_info=True)
             clicked_label = await locator.evaluate("""el => {
                 if (el.labels && el.labels[0]) {
                     el.labels[0].click();
@@ -669,7 +687,7 @@ async def _fill_input_by_heuristics(
                     "el => el.getAttribute('role') === 'combobox' || (el.className && (el.className.includes('autocomplete') || el.className.includes('select__input'))) || !!el.closest('[data-field-path*=\"location\"], .select-shell, .select__container, [class*=\"select__control\"]')"
                 )
             except Exception:
-                pass
+                logger.debug("Combobox detection failed for key=%s", key, exc_info=True)
 
             if is_combobox:
                 try:
@@ -693,7 +711,7 @@ async def _fill_input_by_heuristics(
                     try:
                         controls_id = await locator.get_attribute("aria-controls") or await locator.get_attribute("aria-owns")
                     except Exception:
-                        pass
+                        logger.debug("aria-controls lookup failed for key=%s", key, exc_info=True)
 
                     opt_loc = None
                     if controls_id:
@@ -732,8 +750,8 @@ async def _fill_input_by_heuristics(
                                     opt_count = await opt_loc.count()
                                     if opt_count > 0:
                                         break
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.debug("City-prefix retry failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
                     clicked_option = False
                     if opt_count > 0:
@@ -819,9 +837,9 @@ async def _fill_input_by_heuristics(
                         try:
                             await locator.press("Escape")
                         except Exception:
-                            pass
-                except Exception:
-                    pass
+                            logger.debug("Escape press failed for key=%s", key, exc_info=True)
+                except Exception as exc:
+                    logger.debug("Combobox option selection failed for key=%s: %s", key, type(exc).__name__, exc_info=_traceback_is_safe(exc))
 
         # Read back for verification
         read_back = await _read_back_value(locator, tag, control_type)
@@ -1036,7 +1054,7 @@ async def fill_application_form(
                 try:
                     await page.wait_for_load_state("networkidle", timeout=4000)
                 except Exception:
-                    pass
+                    logger.debug("networkidle wait did not settle", exc_info=True)
 
                 # If an external wrapper page embeds a Greenhouse application iframe, navigate directly
                 if not any(ats in page.url.lower() for ats in ("greenhouse.io", "ashbyhq.com", "jobs.lever.co")):
@@ -1060,7 +1078,7 @@ async def fill_application_form(
                                 else:
                                     logger.warning("Blocked embedded iframe redirect to %s: %s", iframe_src, origin_check.reason)
                     except Exception:
-                        pass
+                        logger.debug("Embedded Greenhouse iframe probe failed", exc_info=True)
             except Exception as e:
                 logger.warning("Navigation warning for %s: %s", url, e)
 
@@ -1108,7 +1126,7 @@ async def fill_application_form(
                     try:
                         await file_loc.dispatch_event("change", timeout=1000)
                     except Exception:
-                        pass
+                        logger.debug("change dispatch after upload failed for key=%s", file_key, exc_info=True)
                     record = _file_record(file_path, file_key)
                     files_attached.append(record)
                     file_report = FieldFillReport(
@@ -1207,7 +1225,7 @@ async def fill_application_form(
                 try:
                     await page.wait_for_timeout(headed_pause_ms)
                 except Exception:
-                    pass
+                    logger.debug("Headed pause failed", exc_info=True)
             trace_sha256 = None
             if trace_path:
                 try:
@@ -1215,16 +1233,16 @@ async def fill_application_form(
                     if trace_path.is_file():
                         trace_sha256 = hashlib.sha256(trace_path.read_bytes()).hexdigest()
                 except Exception:
-                    pass
+                    logger.debug("Trace stop or hash failed", exc_info=True)
             try:
                 await context.close()
             except Exception:
-                pass
+                logger.debug("Browser context close failed", exc_info=True)
             if owns_browser:
                 try:
                     await browser.close()
                 except Exception:
-                    pass
+                    logger.debug("Browser close failed", exc_info=True)
 
     filled_count = sum(1 for r in field_reports.values() if r.matched)
     total_attempted = len(field_reports)
