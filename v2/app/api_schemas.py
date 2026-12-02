@@ -715,19 +715,20 @@ class VaultCatalogOut(Out):
 
 class VaultSimulateOut(BaseModel):
     """``resolved_key``, ``source`` and ``options_provided`` are absent when no
-    question was given; the route serialises with ``exclude_unset`` so they stay absent."""
+    question was given; the route serialises with ``exclude_unset`` so they stay absent.
+    When present, ``resolved_key`` and ``options_provided`` are never null."""
 
     question: str
     canonical_key: str | None
-    status: Literal["resolved", "review", "missing"]
+    status: Literal["resolved", "missing", "review"]
     stored_value: str | None
     matched_option: str | None
     tier: str | None
     confidence: float
     explanation: str
-    resolved_key: str | None = None
+    resolved_key: str = Field(default=None)
     source: str | None = None
-    options_provided: int | None = None
+    options_provided: int = Field(default=None)
 
 
 class AutonomousJobRunOut(Out):
@@ -758,24 +759,54 @@ class ApplicationApprovedOut(Out):
     job_stage: str
 
 
+class ApplyFormSummaryOut(BaseModel):
+    """``form.summary`` from the fetched or supplied form. Only the keys every
+    source writes are typed; the rest (sections, metadata, browser evidence...)
+    pass through unchanged."""
+
+    model_config = ConfigDict(extra="allow")
+
+    source: str
+    url: str = Field(default=None)
+    fields_total: int = Field(default=None)
+    warnings: list[str] = Field(default=None)
+
+
+class ApplyMaterialEntryOut(Out):
+    material_id: str
+    kind: str
+    version: int
+    status: str
+    content_sha256: str
+    pdf_sha256: str | None
+    docx_sha256: str | None
+    profile_sha256: str | None
+
+
+class ApplyMaterialsManifestOut(Out):
+    attached: list[ApplyMaterialEntryOut]
+    problems: list[str]
+
+
 class ApplyResultOut(BaseModel):
     """One apply outcome. Which keys appear depends on ``status`` (deferred/closed,
     needs_review or dry_run_complete); the route serialises with ``exclude_unset``
-    so keys a branch does not return stay absent. ``submitted`` is always false."""
+    so keys a branch does not return stay absent. ``submitted`` is always false.
+    Optional keys are never null when present, except ``form_source``."""
 
     status: str
     application_id: str
     submitted: bool
-    reason: str | None = None
-    detail: str | None = None
+    reason: str = Field(default=None)
+    detail: str = Field(default=None)
     form_source: str | None = None
-    form: dict[str, Any] | None = None
-    blockers: list[str] | None = None
-    blocked_fields: list[str] | None = None
-    adapter: str | None = None
-    maturity: str | None = None
-    filled: list[str] | None = None
-    materials: dict[str, Any] | None = None
+    form: ApplyFormSummaryOut = Field(default=None)
+    adapter: str = Field(default=None)
+    maturity: str = Field(default=None)
+    filled: list[str] = Field(default=None)
+    materials: ApplyMaterialsManifestOut = Field(default=None)
+    blockers: list[str] = Field(default=None)
+    blocked_fields: list[str] = Field(default=None)
 
 
 class ArtifactOut(Out):

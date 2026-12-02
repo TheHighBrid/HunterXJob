@@ -145,12 +145,15 @@ APPLY_BRANCHES = [
     {"status": "needs_review", "reason": "form_unavailable", "detail": "posting gone",
      "application_id": "a1", "form_source": None, "submitted": False},
     {"status": "needs_review", "reason": "captcha", "application_id": "a1",
-     "form": {"source": "live_fetch", "controls": 4}, "submitted": False},
+     "form": {"source": "live_fetch", "url": "https://boards.greenhouse.io/acme/jobs/1", "fields_total": 4,
+              "warnings": [], "sections": {"Main": 4}, "handoff": "captcha", "metadata": {}}, "submitted": False},
     {"status": "needs_review", "reason": "ambiguous_question", "blockers": ["ambiguous_question"],
      "blocked_fields": ["q_1"], "application_id": "a1", "form": {"source": "live_fetch"}, "submitted": False},
     {"status": "dry_run_complete", "application_id": "a1", "adapter": "greenhouse", "maturity": "beta",
      "form_source": "live_fetch", "form": {"source": "live_fetch"}, "filled": ["first_name"],
-     "materials": {"resume": None}, "submitted": False},
+     "materials": {"attached": [{"material_id": "m1", "kind": "resume", "version": 2, "status": "approved",
+                                "content_sha256": "c" * 64, "pdf_sha256": "p" * 64, "docx_sha256": None,
+                                "profile_sha256": None}], "problems": []}, "submitted": False},
 ]
 
 

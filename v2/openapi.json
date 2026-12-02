@@ -216,10 +216,43 @@
         "title": "ApplicationsSummaryOut",
         "type": "object"
       },
-      "ApplyResultOut": {
-        "description": "One apply outcome. Which keys appear depends on ``status`` (deferred/closed,\nneeds_review or dry_run_complete); the route serialises with ``exclude_unset``\nso keys a branch does not return stay absent. ``submitted`` is always false.",
+      "ApplyFormSummaryOut": {
+        "additionalProperties": true,
+        "description": "``form.summary`` from the fetched or supplied form. Only the keys every\nsource writes are typed; the rest (sections, metadata, browser evidence...)\npass through unchanged.",
         "properties": {
-          "adapter": {
+          "fields_total": {
+            "title": "Fields Total",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "ApplyFormSummaryOut",
+        "type": "object"
+      },
+      "ApplyMaterialEntryOut": {
+        "properties": {
+          "content_sha256": {
+            "title": "Content Sha256",
+            "type": "string"
+          },
+          "docx_sha256": {
             "anyOf": [
               {
                 "type": "string"
@@ -228,76 +261,122 @@
                 "type": "null"
               }
             ],
-            "title": "Adapter"
+            "title": "Docx Sha256"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "material_id": {
+            "title": "Material Id",
+            "type": "string"
+          },
+          "pdf_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdf Sha256"
+          },
+          "profile_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Sha256"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content_sha256",
+          "docx_sha256",
+          "kind",
+          "material_id",
+          "pdf_sha256",
+          "profile_sha256",
+          "status",
+          "version"
+        ],
+        "title": "ApplyMaterialEntryOut",
+        "type": "object"
+      },
+      "ApplyMaterialsManifestOut": {
+        "properties": {
+          "attached": {
+            "items": {
+              "$ref": "#/components/schemas/ApplyMaterialEntryOut"
+            },
+            "title": "Attached",
+            "type": "array"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          }
+        },
+        "required": [
+          "attached",
+          "problems"
+        ],
+        "title": "ApplyMaterialsManifestOut",
+        "type": "object"
+      },
+      "ApplyResultOut": {
+        "description": "One apply outcome. Which keys appear depends on ``status`` (deferred/closed,\nneeds_review or dry_run_complete); the route serialises with ``exclude_unset``\nso keys a branch does not return stay absent. ``submitted`` is always false.\nOptional keys are never null when present, except ``form_source``.",
+        "properties": {
+          "adapter": {
+            "title": "Adapter",
+            "type": "string"
           },
           "application_id": {
             "title": "Application Id",
             "type": "string"
           },
           "blocked_fields": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Blocked Fields"
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Fields",
+            "type": "array"
           },
           "blockers": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Blockers"
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
           },
           "detail": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Detail"
+            "title": "Detail",
+            "type": "string"
           },
           "filled": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Filled"
+            "items": {
+              "type": "string"
+            },
+            "title": "Filled",
+            "type": "array"
           },
           "form": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Form"
+            "$ref": "#/components/schemas/ApplyFormSummaryOut"
           },
           "form_source": {
             "anyOf": [
@@ -311,38 +390,15 @@
             "title": "Form Source"
           },
           "materials": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Materials"
+            "$ref": "#/components/schemas/ApplyMaterialsManifestOut"
           },
           "maturity": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Maturity"
+            "title": "Maturity",
+            "type": "string"
           },
           "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
+            "title": "Reason",
+            "type": "string"
           },
           "status": {
             "title": "Status",
@@ -5003,7 +5059,7 @@
         "type": "object"
       },
       "VaultSimulateOut": {
-        "description": "``resolved_key``, ``source`` and ``options_provided`` are absent when no\nquestion was given; the route serialises with ``exclude_unset`` so they stay absent.",
+        "description": "``resolved_key``, ``source`` and ``options_provided`` are absent when no\nquestion was given; the route serialises with ``exclude_unset`` so they stay absent.\nWhen present, ``resolved_key`` and ``options_provided`` are never null.",
         "properties": {
           "canonical_key": {
             "anyOf": [
@@ -5036,30 +5092,16 @@
             "title": "Matched Option"
           },
           "options_provided": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Options Provided"
+            "title": "Options Provided",
+            "type": "integer"
           },
           "question": {
             "title": "Question",
             "type": "string"
           },
           "resolved_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolved Key"
+            "title": "Resolved Key",
+            "type": "string"
           },
           "source": {
             "anyOf": [
@@ -5075,8 +5117,8 @@
           "status": {
             "enum": [
               "resolved",
-              "review",
-              "missing"
+              "missing",
+              "review"
             ],
             "title": "Status",
             "type": "string"

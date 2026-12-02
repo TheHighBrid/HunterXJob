@@ -1440,38 +1440,77 @@ export interface components {
             total: number;
         };
         /**
+         * ApplyFormSummaryOut
+         * @description ``form.summary`` from the fetched or supplied form. Only the keys every
+         *     source writes are typed; the rest (sections, metadata, browser evidence...)
+         *     pass through unchanged.
+         */
+        ApplyFormSummaryOut: {
+            /** Fields Total */
+            fields_total?: number;
+            /** Source */
+            source: string;
+            /** Url */
+            url?: string;
+            /** Warnings */
+            warnings?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ApplyMaterialEntryOut */
+        ApplyMaterialEntryOut: {
+            /** Content Sha256 */
+            content_sha256: string;
+            /** Docx Sha256 */
+            docx_sha256: string | null;
+            /** Kind */
+            kind: string;
+            /** Material Id */
+            material_id: string;
+            /** Pdf Sha256 */
+            pdf_sha256: string | null;
+            /** Profile Sha256 */
+            profile_sha256: string | null;
+            /** Status */
+            status: string;
+            /** Version */
+            version: number;
+        };
+        /** ApplyMaterialsManifestOut */
+        ApplyMaterialsManifestOut: {
+            /** Attached */
+            attached: components["schemas"]["ApplyMaterialEntryOut"][];
+            /** Problems */
+            problems: string[];
+        };
+        /**
          * ApplyResultOut
          * @description One apply outcome. Which keys appear depends on ``status`` (deferred/closed,
          *     needs_review or dry_run_complete); the route serialises with ``exclude_unset``
          *     so keys a branch does not return stay absent. ``submitted`` is always false.
+         *     Optional keys are never null when present, except ``form_source``.
          */
         ApplyResultOut: {
             /** Adapter */
-            adapter?: string | null;
+            adapter?: string;
             /** Application Id */
             application_id: string;
             /** Blocked Fields */
-            blocked_fields?: string[] | null;
+            blocked_fields?: string[];
             /** Blockers */
-            blockers?: string[] | null;
+            blockers?: string[];
             /** Detail */
-            detail?: string | null;
+            detail?: string;
             /** Filled */
-            filled?: string[] | null;
-            /** Form */
-            form?: {
-                [key: string]: unknown;
-            } | null;
+            filled?: string[];
+            form?: components["schemas"]["ApplyFormSummaryOut"];
             /** Form Source */
             form_source?: string | null;
-            /** Materials */
-            materials?: {
-                [key: string]: unknown;
-            } | null;
+            materials?: components["schemas"]["ApplyMaterialsManifestOut"];
             /** Maturity */
-            maturity?: string | null;
+            maturity?: string;
             /** Reason */
-            reason?: string | null;
+            reason?: string;
             /** Status */
             status: string;
             /** Submitted */
@@ -3002,6 +3041,7 @@ export interface components {
          * VaultSimulateOut
          * @description ``resolved_key``, ``source`` and ``options_provided`` are absent when no
          *     question was given; the route serialises with ``exclude_unset`` so they stay absent.
+         *     When present, ``resolved_key`` and ``options_provided`` are never null.
          */
         VaultSimulateOut: {
             /** Canonical Key */
@@ -3013,18 +3053,18 @@ export interface components {
             /** Matched Option */
             matched_option: string | null;
             /** Options Provided */
-            options_provided?: number | null;
+            options_provided?: number;
             /** Question */
             question: string;
             /** Resolved Key */
-            resolved_key?: string | null;
+            resolved_key?: string;
             /** Source */
             source?: string | null;
             /**
              * Status
              * @enum {string}
              */
-            status: "resolved" | "review" | "missing";
+            status: "resolved" | "missing" | "review";
             /** Stored Value */
             stored_value: string | null;
             /** Tier */
