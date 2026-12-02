@@ -1,6 +1,6 @@
 # HunterXJob architecture (v2)
 
-Updated 2026-10-28. What is ready and what isn't: [ROADMAP_STATUS.md](ROADMAP_STATUS.md).
+Updated 2026-12-02 for the mobile version line (see below). The rest of this document is the 2026-10-28 architecture description. What is ready and what isn't: [ROADMAP_STATUS.md](ROADMAP_STATUS.md).
 
 ## 1. What this is
 
@@ -13,7 +13,7 @@ It has two parts:
 | Part | Where | Role |
 |---|---|---|
 | **v2 server** | `v2/` (Python 3.12, FastAPI, SQLAlchemy, SQLite, Playwright) | Autonomous core engine. Ingests postings, scores fit, pre-filters commute boundaries and mandatory qualifications, tailors truthful materials, audits answers via Truth Guard, resolves screening & custom scenario questions via Knowledge Book + Answer Vault + local Ollama LLM, controls Playwright browser automation, bridges CAPTCHAs, executes submissions, and tracks follow-up cadences. |
-| **Mobile app** | `mobile/` (Expo / React Native, TypeScript, Android APK v1.0.0) | Remote control and standalone client for the v2 server: status, kill switch, scheduler, jobs, review queue, settings, reports, and Free/Pro tier gating. Reaches the server over Tailscale (or a TLS tunnel) with the API key. |
+| **Mobile app** | `mobile/` (Expo / React Native, TypeScript; current Android app 1.2.2, versionCode 6) | Remote control and standalone client for the v2 server: status, kill switch, scheduler, jobs, review queue, settings, reports, and Free/Pro tier gating. Reaches the server over Tailscale (or a TLS tunnel) with the API key. App version is `1.2.2` (versionCode 6) in `mobile/app.json` and `mobile/package.json`. The original v1.0.0 Android APK release (versionCode 1, tag `v1.0.0-android`) is historical. APK binaries are not committed (`releases/*.apk` is gitignored); see [#88](https://github.com/TheHighBrid/HunterXJob/pull/88) (`a169f04`). |
 
 `backend/` is the **legacy v1 engine**. It is kept as a donor for ideas and reference code, but nothing depends on it.
 

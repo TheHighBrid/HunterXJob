@@ -1,12 +1,8 @@
 # HunterXJob Roadmap & Autonomous Milestones
 
 Tracking issue: [#9](https://github.com/TheHighBrid/HunterXJob/issues/9)  
-Updated: 2026-10-28  
-Current Test Suite: **597 / 597 passing tests** (`v2/tests/`)  
-Certification Status: **CERTIFIED** (Gate 1: 100%, Gate 2: 100%, Gate 3: 100%)  
-Evidence Ledger Digest: `b6daa8fc7c51db644f06528f3f7026c3633664391dcff7bb433ee539c8f4e102`  
-Verified Live Production Submissions: **17** across **5 distinct employers**
-Verified Autonomous Dry-Runs on New Units: **10 / 10 passed (100%)** across Commercial ATS & Canadian Government Portals 🇨🇦
+Updated: 2026-12-02 (main `4dfee76`, through [#94](https://github.com/TheHighBrid/HunterXJob/pull/94)). [#64](https://github.com/TheHighBrid/HunterXJob/pull/64) is `2667a8e`; [#68](https://github.com/TheHighBrid/HunterXJob/pull/68) is `53ad924`; [#92](https://github.com/TheHighBrid/HunterXJob/pull/92) is `ff14cd7`; [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) is `689c67d`.  
+The October 2026 certification snapshot below is **historical** (as of 2026-10-28) and has not been re-run as a certification on this tip: **597 / 597 passing tests** (`v2/tests/`); **CERTIFIED** (Gate 1: 100%, Gate 2: 100%, Gate 3: 100%); evidence ledger digest `b6daa8fc7c51db644f06528f3f7026c3633664391dcff7bb433ee539c8f4e102`; **17** verified live production submissions across **5** employers; **10 / 10** verified autonomous dry-runs on new units (commercial ATS and Canadian government portals).
 
 
 ## Owner architecture decision
@@ -38,7 +34,7 @@ All 14 major engineering phases and verification gates have landed with **585 / 
 | **Phase 9: Country-Aware Location Selection & Autocomplete Matching** | **Passed** (`v2/app/browser_filler.py`, `v2/app/knowledge_book.py`) | Country-aware dropdown scoring prioritizing candidate's country (e.g. Canada over US for Ottawa, Ontario; rejects Ontario, California). Resolves Ashby `_systemfield_location` dropdowns and verifies selected container badge text on read-back. |
 | **Phase 10: Commute Boundaries & Pre-Launch Filtering** | **Passed** (`v2/app/decisioning.py`) | Commute boundary enforcement: allows hybrid/in-person work exclusively in Ottawa–Gatineau National Capital Region, enforcing remote-only elsewhere. Pre-filters roles with mandatory qualifications absent from verified candidate profile before browser launch. |
 | **Phase 11: Master Answer Policy v3.0 & Answer Vault Compiler** | **Passed** (`v2/app/answer_policy_compiler.py`, `v2/app/vault_store.py`) | Compiled HunterXJob Master Answer Policy v3.0: compiles 143 question families, multilingual English/French regexes, decision contracts, and targeting rules. Seeds 63 verified production answer policies in SQLite with full `./hunterx vault` CLI management (`seed`, `list`, `get`, `set`). |
-| **Phase 12: Mobile Release & Packaging** | **Passed** (`mobile/`, `releases/HunterXJob-v1.0.0.apk`) | Production Android APK release (`com.hunterxjob.app` v1.0.0, SHA-256 verified) with tiered access (Free Hunter: 2 applications/day manual fill vs. HunterX Pro: unlimited autonomous loop). |
+| **Phase 12: Mobile Release & Packaging** | **Passed** (historical v1.0.0; current app 1.2.2) | Current Android app is `com.hunterxjob.app` 1.2.2 (versionCode 6) in `mobile/app.json` and `mobile/package.json`. Published GitHub release tag `v1.2.2-android`, documented in README after [#88](https://github.com/TheHighBrid/HunterXJob/pull/88) (`a169f04`). APK binaries are not committed (`releases/*.apk` is gitignored). The original v1.0.0 Android release (versionCode 1, tag `v1.0.0-android`) is historical. Free Hunter vs HunterX Pro tier copy is unchanged. |
 | **Phase 13: Multi-Platform ATS Expansion across Difficulty Tiers** | **Passed** (`v2/app/workable_form.py`, `v2/app/breezy_form.py`, `v2/app/recruitee_form.py`) | Native form extractors, discovery engines, and submission selector mappings across **Low-Difficulty** (Lever, Greenhouse, Workable, Breezy HR, Recruitee), **Medium-Difficulty** (SmartRecruiters, BambooHR, Teamtailor, Rippling, Pinpoint, JazzHR), and **High-Difficulty** (Workday, iCIMS, Oracle Recruiting Cloud) platforms. |
 | **Phase 14: Canadian Public Sector & Government Portals 🇨🇦** | **Passed** (`v2/app/canadian_gov_portals.py`) | Dedicated adapters for **GC Jobs** (Federal), **City of Ottawa Careers** (Municipal), **Ontario Public Service (OPS)** (Provincial), **Ville de Gatineau** (Municipal Outaouais), and **Québec Emploi** (Provincial) with account session storage, PSEA citizenship preference, bilingual English/French SLE profiling, and fail-closed security clearance validation. |
 | **Phase 15: Automated Browser Dry-Run Suite on New Units** | **Passed** (`v2/scripts/run_dryrun_units.py`, `./hunterx dryrun-new-units`, `v2/tests/test_dryrun_new_units.py`) | 100% verified interactive browser dry-runs across all 10 newly added commercial (Workable, Breezy HR, Recruitee, Lever, Greenhouse) and Canadian public sector (GC Jobs, Ottawa Careers, OPS, Gatineau, Québec Emploi) portals. Full DOM input typing, dropdown/radio matching, PDF attachment, read-back verification, and SHA-256 evidence generation with guaranteed safe zero-submit. |
@@ -70,7 +66,7 @@ All 14 major engineering phases and verification gates have landed with **585 / 
 | **SmartRecruiters Adapter** | `human_reviewed_submit` | JobRef parsing, real form schema, in-page form fill, document upload, live submit ready. |
 | **Workday Adapter** | `human_reviewed_submit` | JobRef parsing, `data-automation-id` field mapping, in-page form fill, document upload, live submit ready. |
 | **Autonomous CLI Runner** | **Ready** | `./hunterx autonomous-run` (supports `--live`, `--headed`, `--pause`, `--limit`, `--min-score`, `--max-errors`, `--profile`). |
-| **Mobile App (Android APK v1.0.0)** | **Released** | Signed standalone Android APK (`releases/HunterXJob-v1.0.0.apk`) with Free Hunter vs. HunterX Pro licensing tiers. |
+| **Mobile App (Android 1.2.2, versionCode 6)** | **Released** | Current app version 1.2.2 (versionCode 6) per `mobile/app.json`. Documented as published on the `v1.2.2-android` GitHub release after [#88](https://github.com/TheHighBrid/HunterXJob/pull/88) (`a169f04`). APK files are not in this repository (`releases/*.apk` is gitignored). The original v1.0.0 APK (versionCode 1, tag `v1.0.0-android`) is historical. Free Hunter vs HunterX Pro licensing tiers are unchanged. |
 
 ---
 
@@ -124,6 +120,88 @@ HunterXJob has autonomously tailored, filled, and submitted **17 real-world appl
 
 ---
 
+## 6. Status refresh (2026-11-29 to 2026-12-02)
+
+This section is the verified first-parent history of `main` through `4dfee76` ([#94](https://github.com/TheHighBrid/HunterXJob/pull/94)). Immediately before that: [#64](https://github.com/TheHighBrid/HunterXJob/pull/64) (`2667a8e`), [#68](https://github.com/TheHighBrid/HunterXJob/pull/68) (`53ad924`), [#92](https://github.com/TheHighBrid/HunterXJob/pull/92) (`ff14cd7`), and [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) (`689c67d`). Every merge cites its first-parent merge commit and pull-request number. The owner Phase 0–5 work is cited by commit SHA (it was pushed to `main`, not merged via a pull request). These Phase 0–5 numbers are **not** the same as the October Phase 1–17 table in section 1.
+
+Nothing here claims that live submit is on by default. After [#71](https://github.com/TheHighBrid/HunterXJob/pull/71) (`905eb30`), `POST /api/autonomous/run` treats a missing `live` flag as a dry run.
+
+### Owner Phase 0–5 commits on `main` (`4f09b4d`..`98dd231`)
+
+| Commit | Subject |
+|---|---|
+| `4f09b4d` | fix(v2): repair and harden Phase 1–4 roadmap integration, safety flags, and tests |
+| `2d1b2c0` | feat(v2): add Phase 4 redirect origin validator, session isolation, and secret redaction |
+| `dc2bd71` | feat(v2): wire Phase 2 operating continuity and tests |
+| `7507d18` | feat(v2): complete Phase 3 bilingual targeting, fit scoring wiring, and 50-posting holdout |
+| `b1f4bc1` | Phase 0: Purge JobTomatik references and relax fail-closed gates for Tier 1 boilerplate |
+| `1fbf0ce` | Phase 1: Submission-First Answer Engine & Tiered Form Resolution |
+| `2b801d9` | Phase 2: Practical Submission Confirmation & Self-Recovery |
+| `9aa91ab` | Phase 3: Configurable Precision Targeting & Truthful Tailoring |
+| `258a092` | Phase 4: Practical Multi-Platform Expansion |
+| `98dd231` | Phase 5: Secure Credential Management & Continuous Daemon |
+
+### First-parent merges on `main`
+
+| Merge | PR | What landed |
+|---|---|---|
+| `27d12a0` | [#48](https://github.com/TheHighBrid/HunterXJob/pull/48) | Dry-run batch salary fixtures replaced with obviously fake values (later reverted by #57). |
+| `1e49ac2` | [#57](https://github.com/TheHighBrid/HunterXJob/pull/57) | Reverts #48. |
+| `6e72ab7` | [#55](https://github.com/TheHighBrid/HunterXJob/pull/55) | Main CI repair (`v2-tests.yml`, profile vault, batch checks, autofill tests). |
+| `b93c110` | [#59](https://github.com/TheHighBrid/HunterXJob/pull/59) | Reconcile OpenAPI and dossier CI without fabricating evidence. |
+| `4a8f491` | [#77](https://github.com/TheHighBrid/HunterXJob/pull/77) | Restore shared backend test fixtures removed in Phase 5 (fixes the main backend check). |
+| `32b866d` | [#78](https://github.com/TheHighBrid/HunterXJob/pull/78) | Greenhouse fixture allowlist in `test_dryrun_new_units.py`. |
+| `32a993d` | [#61](https://github.com/TheHighBrid/HunterXJob/pull/61) | Keep dossier tests off tracked evidence. |
+| `db48384` | [#53](https://github.com/TheHighBrid/HunterXJob/pull/53) | Offline ledger import v1. |
+| `bddc363` | [#63](https://github.com/TheHighBrid/HunterXJob/pull/63) | Offline apply resolver (Wave 2). |
+| `ac63dfa` | [#73](https://github.com/TheHighBrid/HunterXJob/pull/73) | Greenhouse and Lever ATS dry-run batch. |
+| `9bb451b` | [#62](https://github.com/TheHighBrid/HunterXJob/pull/62) | API rate-limit and remote-API hardening. |
+| `2ca6eb7` | [#51](https://github.com/TheHighBrid/HunterXJob/pull/51) | Real-form defect fixes (form engine, Greenhouse, option derivation, SmartRecruiters). |
+| `f66072f` | [#66](https://github.com/TheHighBrid/HunterXJob/pull/66) | Wave 2 DOM widgets (Greenhouse, Ashby). |
+| `fe2d9dd` | [#75](https://github.com/TheHighBrid/HunterXJob/pull/75) | Eligible-without-sponsorship mapping (Greenhouse). |
+| `5c7380e` | [#52](https://github.com/TheHighBrid/HunterXJob/pull/52) | Derived-answer checks in the dry-run batch. |
+| `b7f87a3` | [#69](https://github.com/TheHighBrid/HunterXJob/pull/69) | Fail-closed follow-up dispatch. |
+| `905eb30` | [#71](https://github.com/TheHighBrid/HunterXJob/pull/71) | `/api/autonomous/run` treats a missing `live` flag as a dry run. |
+| `182043f` | [#65](https://github.com/TheHighBrid/HunterXJob/pull/65) | Mobile UI string updates (jobs and review screens). |
+| `0cea3eb` | [#70](https://github.com/TheHighBrid/HunterXJob/pull/70) | Mobile fail-closed live-confirm handling, including 429. |
+| `dc53163` | [#79](https://github.com/TheHighBrid/HunterXJob/pull/79) | Marketing-consent fallback in the form engine, with fixture coverage snapshots. |
+| `b92848b` | [#74](https://github.com/TheHighBrid/HunterXJob/pull/74) | Dry-run false-clean and Gate 2 checks. |
+| `1a9ba36` | [#72](https://github.com/TheHighBrid/HunterXJob/pull/72) | Uncertain-submission recovery in the submission engine and autonomous loop. |
+| `801f2eb` | [#81](https://github.com/TheHighBrid/HunterXJob/pull/81) | Browser-filler lint-only cleanup. |
+| `96de9d0` | [#67](https://github.com/TheHighBrid/HunterXJob/pull/67) | Supervised follow-up, recruiter CRM, and inbound intent classifier. |
+| `4b7bc2f` | [#80](https://github.com/TheHighBrid/HunterXJob/pull/80) | Browser-filler loopback upload origin allowlist. |
+| `f68f651` | [#56](https://github.com/TheHighBrid/HunterXJob/pull/56) | Independent live-pathway wording and related certification/vault/dashboard copy. |
+| `1dc36c9` | [#82](https://github.com/TheHighBrid/HunterXJob/pull/82) | Title synonyms expand when only one target keyword is set. |
+| `d20c104` | [#83](https://github.com/TheHighBrid/HunterXJob/pull/83) | Remove JobTomatik references reintroduced by #53/#63 (no behaviour change). |
+| `8c35f48` | [#84](https://github.com/TheHighBrid/HunterXJob/pull/84) | Diagnostics export writes into a scratch temp dir, not tracked evidence. |
+| `d3f3aaf` | [#58](https://github.com/TheHighBrid/HunterXJob/pull/58) | Browser isolation guards (Gate B). |
+| `f9b6d4b` | [#85](https://github.com/TheHighBrid/HunterXJob/pull/85) | Align README and release notes with mobile app 1.2.2 (versionCode 6). |
+| `a169f04` | [#88](https://github.com/TheHighBrid/HunterXJob/pull/88) | Name the verified APK version and source; APK binaries are not in the repo. |
+| `ece31bb` | [#87](https://github.com/TheHighBrid/HunterXJob/pull/87) | `GET /api/certification/dossier` rebuilds into a scratch dir. |
+| `4a28157` | [#86](https://github.com/TheHighBrid/HunterXJob/pull/86) | New Orleans is not treated as Ottawa–Gatineau. |
+| `7674424` | [#89](https://github.com/TheHighBrid/HunterXJob/pull/89) | Typed mobile API client responses. |
+| `7f8edb1` | [#90](https://github.com/TheHighBrid/HunterXJob/pull/90) | A negated "fully remote" phrase does not count as remote. |
+| `6ed1437` | [#91](https://github.com/TheHighBrid/HunterXJob/pull/91) | Mobile vault screen reads real simulate fields. |
+| `689c67d` | [#93](https://github.com/TheHighBrid/HunterXJob/pull/93) | Role keywords match at word boundaries. |
+| `ff14cd7` | [#92](https://github.com/TheHighBrid/HunterXJob/pull/92) | Typed `response_model` on 10 phone routes (`api_schemas.py`, OpenAPI, mobile schema). |
+| `53ad924` | [#68](https://github.com/TheHighBrid/HunterXJob/pull/68) | CSS-escaped id selectors and strict phone dial-code and location read-back in the browser filler. |
+| `2667a8e` | [#64](https://github.com/TheHighBrid/HunterXJob/pull/64) | Wave 2 answer-policy pre-flight readiness linter (`preflight_answer_policy` / `build_answer_policy_readiness`). The helper is in `truth_guard.py` and is covered by tests; it is not yet called from `browser_filler.py`, `pipeline.py`, `autonomous_loop.py`, `submission_engine.py`, or `main.py`, so it does not run on browser launch. |
+| `4dfee76` | [#94](https://github.com/TheHighBrid/HunterXJob/pull/94) | Mobile review screens read real revalidate result fields. |
+
+### Closed without merge
+
+[#54](https://github.com/TheHighBrid/HunterXJob/pull/54) (targeting presets) was closed unmerged on 2026-12-02. Later targeting work on `main` is [#82](https://github.com/TheHighBrid/HunterXJob/pull/82), [#86](https://github.com/TheHighBrid/HunterXJob/pull/86), [#90](https://github.com/TheHighBrid/HunterXJob/pull/90), and [#93](https://github.com/TheHighBrid/HunterXJob/pull/93).
+
+### Open as of this refresh (no outcome claimed)
+
+| PR | State | Title (as on GitHub) |
+|---|---|---|
+| [#60](https://github.com/TheHighBrid/HunterXJob/pull/60) | Open draft, on hold for the owner | Opt-in Context.dev fallback for incomplete public job postings |
+| [#76](https://github.com/TheHighBrid/HunterXJob/pull/76) | Open | Truth Guard marketing-consent handling |
+
+
+---
+
 ## 5. Next Milestones & Future Expansion
 
 HunterXJob's roadmap prioritizes expanding supported ATS platforms, rolling out cross-platform native clients, and scaling autonomous efficiency:
@@ -138,7 +216,7 @@ flowchart TD
     end
 
     subgraph Client_Distribution [Cross-Platform Client Rollout]
-        F[Android APK v1.0.0 Released] --> G[Google Play Store Production Track]
+        F[Android app 1.2.2 versionCode 6; v1.0.0 historical] --> G[Google Play Store Production Track]
         G --> H[iOS Native Client via Expo / TestFlight]
         H --> I[macOS Desktop Native MenuBar App]
         I --> J[Windows Desktop Operations Client]
@@ -158,7 +236,7 @@ flowchart TD
    - Implement Workday multi-step wizard state persistence (`data-automation-id`) across multi-page applicant flows.
 
 2. **Cross-Platform Native Client Ecosystem**:
-   - **Google Play Store**: Complete Google Play Developer Console registration, store listing assets, and rollout of `com.hunterxjob.app` v1.0.0.
+   - **Google Play Store**: Complete Google Play Developer Console registration, store listing assets, and rollout of `com.hunterxjob.app` 1.2.2 (versionCode 6). The original v1.0.0 Android release is historical. Play Store publication is documented as still in progress in README after [#88](https://github.com/TheHighBrid/HunterXJob/pull/88) (`a169f04`).
    - **iOS TestFlight / App Store**: Package the mobile app for iOS using Expo Application Services (EAS Build), supporting remote push notifications and kill switch toggles.
    - **macOS Native Desktop**: Deliver an Apple Silicon native menubar application providing real-time autonomous run logs, visual headed browser toggles, and instant kill switch control.
    - **Windows Client**: Package a lightweight desktop client for background operation on Windows 11.
