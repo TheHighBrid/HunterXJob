@@ -1,6 +1,29 @@
 {
   "components": {
     "schemas": {
+      "AnswerDeletedOut": {
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "id",
+          "key"
+        ],
+        "title": "AnswerDeletedOut",
+        "type": "object"
+      },
       "AnswerIn": {
         "properties": {
           "confidence": {
@@ -44,6 +67,129 @@
         "title": "AnswerIn",
         "type": "object"
       },
+      "AnswerOut": {
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "sensitive": {
+            "title": "Sensitive",
+            "type": "boolean"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confidence",
+          "created_at",
+          "id",
+          "key",
+          "note",
+          "scope",
+          "sensitive",
+          "source",
+          "updated_at",
+          "value"
+        ],
+        "title": "AnswerOut",
+        "type": "object"
+      },
+      "AnswerSavedOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "scope",
+          "source"
+        ],
+        "title": "AnswerSavedOut",
+        "type": "object"
+      },
+      "ApplicationApprovedOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "job_stage": {
+            "title": "Job Stage",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "job_stage",
+          "stage"
+        ],
+        "title": "ApplicationApprovedOut",
+        "type": "object"
+      },
       "ApplicationsSummaryOut": {
         "properties": {
           "by_stage": {
@@ -70,6 +216,174 @@
         "title": "ApplicationsSummaryOut",
         "type": "object"
       },
+      "ApplyResultOut": {
+        "description": "One apply outcome. Which keys appear depends on ``status`` (deferred/closed,\nneeds_review or dry_run_complete); the route serialises with ``exclude_unset``\nso keys a branch does not return stay absent. ``submitted`` is always false.",
+        "properties": {
+          "adapter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adapter"
+          },
+          "application_id": {
+            "title": "Application Id",
+            "type": "string"
+          },
+          "blocked_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Fields"
+          },
+          "blockers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blockers"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "filled": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filled"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form"
+          },
+          "form_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form Source"
+          },
+          "materials": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Materials"
+          },
+          "maturity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maturity"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "submitted": {
+            "title": "Submitted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "application_id",
+          "submitted"
+        ],
+        "title": "ApplyResultOut",
+        "type": "object"
+      },
+      "ArtifactOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "size_bytes",
+          "url"
+        ],
+        "title": "ArtifactOut",
+        "type": "object"
+      },
       "AuthCheckOut": {
         "properties": {
           "auth": {
@@ -91,6 +405,123 @@
           "version"
         ],
         "title": "AuthCheckOut",
+        "type": "object"
+      },
+      "AutonomousJobRunOut": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "evidence_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Sha256"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "submitted": {
+            "title": "Submitted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "error",
+          "evidence_sha256",
+          "job_id",
+          "platform",
+          "stage",
+          "status",
+          "submitted"
+        ],
+        "title": "AutonomousJobRunOut",
+        "type": "object"
+      },
+      "AutonomousRunOut": {
+        "properties": {
+          "aborted_by_kill_switch": {
+            "title": "Aborted By Kill Switch",
+            "type": "boolean"
+          },
+          "candidates_considered": {
+            "title": "Candidates Considered",
+            "type": "integer"
+          },
+          "errors": {
+            "title": "Errors",
+            "type": "integer"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "shortlisted": {
+            "title": "Shortlisted",
+            "type": "integer"
+          },
+          "skipped_duplicates": {
+            "title": "Skipped Duplicates",
+            "type": "integer"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "submitted_live": {
+            "title": "Submitted Live",
+            "type": "integer"
+          },
+          "verified_dry_runs": {
+            "title": "Verified Dry Runs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "aborted_by_kill_switch",
+          "candidates_considered",
+          "errors",
+          "finished_at",
+          "shortlisted",
+          "skipped_duplicates",
+          "started_at",
+          "submitted_live",
+          "verified_dry_runs"
+        ],
+        "title": "AutonomousRunOut",
         "type": "object"
       },
       "BackupOut": {
@@ -1502,6 +1933,27 @@
           "updated_at"
         ],
         "title": "JobApplicationOut",
+        "type": "object"
+      },
+      "JobArtifactsOut": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactOut"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifacts",
+          "job_id"
+        ],
+        "title": "JobArtifactsOut",
         "type": "object"
       },
       "JobDetailOut": {
@@ -4408,6 +4860,119 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "VaultCandidateOut": {
+        "properties": {
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Languages",
+            "type": "array"
+          },
+          "location": {
+            "title": "Location",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "work_authorization": {
+            "title": "Work Authorization",
+            "type": "string"
+          }
+        },
+        "required": [
+          "languages",
+          "location",
+          "name",
+          "work_authorization"
+        ],
+        "title": "VaultCandidateOut",
+        "type": "object"
+      },
+      "VaultCatalogItemOut": {
+        "properties": {
+          "canonical_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Key"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "resolved_answer": {
+            "title": "Resolved Answer",
+            "type": "string"
+          },
+          "setup_group": {
+            "title": "Setup Group",
+            "type": "string"
+          }
+        },
+        "required": [
+          "canonical_key",
+          "category",
+          "description",
+          "id",
+          "label",
+          "resolved_answer",
+          "setup_group"
+        ],
+        "title": "VaultCatalogItemOut",
+        "type": "object"
+      },
+      "VaultCatalogOut": {
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/VaultCandidateOut"
+          },
+          "catalog_size": {
+            "title": "Catalog Size",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VaultCatalogItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate",
+          "catalog_size",
+          "items"
+        ],
+        "title": "VaultCatalogOut",
+        "type": "object"
+      },
       "VaultSimulateIn": {
         "properties": {
           "control_type": {
@@ -4435,6 +5000,121 @@
           }
         },
         "title": "VaultSimulateIn",
+        "type": "object"
+      },
+      "VaultSimulateOut": {
+        "description": "``resolved_key``, ``source`` and ``options_provided`` are absent when no\nquestion was given; the route serialises with ``exclude_unset`` so they stay absent.",
+        "properties": {
+          "canonical_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Key"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "explanation": {
+            "title": "Explanation",
+            "type": "string"
+          },
+          "matched_option": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Option"
+          },
+          "options_provided": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options Provided"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "resolved_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Key"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "enum": [
+              "resolved",
+              "review",
+              "missing"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "stored_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Value"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          }
+        },
+        "required": [
+          "question",
+          "canonical_key",
+          "status",
+          "stored_value",
+          "matched_option",
+          "tier",
+          "confidence",
+          "explanation"
+        ],
+        "title": "VaultSimulateOut",
         "type": "object"
       }
     }
@@ -4572,8 +5252,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/AnswerOut"
                   },
                   "title": "Response List Answers Api Answers Get",
                   "type": "array"
@@ -4612,9 +5291,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Save Answer Api Answers Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AnswerSavedOut"
                 }
               }
             },
@@ -4653,9 +5330,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Delete Answer Api Answers  Answer Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AnswerDeletedOut"
                 }
               }
             },
@@ -4717,9 +5392,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Apply Api Applications  Application Id  Apply Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ApplyResultOut"
                 }
               }
             },
@@ -4758,9 +5431,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Approve Api Applications  Application Id  Approve Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ApplicationApprovedOut"
                 }
               }
             },
@@ -4990,9 +5661,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Trigger Autonomous Run Api Autonomous Run Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AutonomousRunOut"
                 }
               }
             },
@@ -5614,9 +6283,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response List Job Artifacts Api Jobs  Job Id  Artifacts Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/JobArtifactsOut"
                 }
               }
             },
@@ -6001,9 +6668,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Run Job Autonomous Api Jobs  Job Id  Run Autonomous Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AutonomousJobRunOut"
                 }
               }
             },
@@ -7432,9 +8097,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Vault Catalog Api Vault Catalog Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/VaultCatalogOut"
                 }
               }
             },
@@ -7462,9 +8125,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Simulate Vault Matching Api Vault Simulate Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/VaultSimulateOut"
                 }
               }
             },

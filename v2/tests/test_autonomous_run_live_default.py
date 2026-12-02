@@ -36,7 +36,7 @@ class _SpyRunner:
         return SimpleNamespace(
             started_at="t0", finished_at="t1", aborted_by_kill_switch=False,
             candidates_considered=0, shortlisted=0, submitted_live=0,
-            verified_dry_runs=0, skipped_duplicates=0, errors=[],
+            verified_dry_runs=0, skipped_duplicates=0, errors=0,
         )
 
 

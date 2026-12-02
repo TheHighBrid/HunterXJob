@@ -34,7 +34,7 @@ class _RecordingRunner:
     def run(self):
         return SimpleNamespace(
             started_at="t0", finished_at="t1", aborted_by_kill_switch=False, candidates_considered=0,
-            shortlisted=0, submitted_live=0, verified_dry_runs=0, skipped_duplicates=0, errors=[],
+            shortlisted=0, submitted_live=0, verified_dry_runs=0, skipped_duplicates=0, errors=0,
         )
 
     def run_job(self, job):  # pragma: no cover - must never be reached from this endpoint
