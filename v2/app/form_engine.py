@@ -511,10 +511,9 @@ def phone_values_equivalent(actual: Any, expected: Any) -> bool:
     # European national trunk prefix 0 (e.g. 020... in UK, 01... in France)
     actual_trim = actual_digits.lstrip("0")
     expected_trim = expected_digits.lstrip("0")
-    if min(len(actual_trim), len(expected_trim)) >= 7:
-        if actual_digits.endswith(expected_trim) or expected_digits.endswith(actual_trim):
-            return True
-    return False
+    return min(len(actual_trim), len(expected_trim)) >= 7 and (
+        actual_digits.endswith(expected_trim) or expected_digits.endswith(actual_trim)
+    )
 
 
 def verify_filled(control: FormControl, expected: Any, actual: Any) -> bool:
