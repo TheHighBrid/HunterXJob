@@ -6,9 +6,19 @@ a single checkbox option "1". No personal data is included.
 """
 from __future__ import annotations
 
+import pytest
+
 from app.answer_policy_compiler import load_master_policy
-from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault, FieldRequest, ResolutionStatus
+from app.answer_vault import (
+    AnswerRecord,
+    AnswerSource,
+    AnswerVault,
+    FieldRequest,
+    ResolutionStatus,
+    _implicit_marketing_default,
+)
 from app.form_engine import ControlType, FormControl, plan_fill
+from app.truth_guard import classify_consent_field
 
 # Magnet Forensics (Lever) marketing checkbox, as recorded in plan_trace.
 MAGNET_MARKETING = FormControl(
@@ -138,3 +148,169 @@ def test_terms_and_privacy_still_resolve_from_terms_consent() -> None:
     terms, _ = policy.find_match("Do you agree to our terms and conditions?")
     assert privacy is not None and privacy.key == "terms_consent"
     assert terms is not None and terms.key == "terms_consent"
+
+
+MARKETING_DEFAULT_REASON = "marketing opt-in defaults to no without an explicit answer"
+
+# Aliases that _canonical_key maps to marketing_consent, excluding the bare catalog key.
+MARKETING_OPT_IN_ALIASES = (
+    "consent[marketing]",
+    "consent_marketing",
+    "marketing_opt_in",
+    "marketing_opt-in",
+    "marketingconsent",
+)
+
+SENSITIVE_FIELD_CASES = (
+    # EEO / self-identification
+    ("gender", "Gender"),
+    ("gender_identity", "Gender identity"),
+    ("race_ethnicity", "Race / ethnicity"),
+    ("race", "Race"),
+    ("veteran_status", "Veteran status"),
+    ("veteran", "Are you a veteran?"),
+    ("disability", "Disability status"),
+    ("disability_status", "Disability"),
+    # Compensation
+    ("salary_expectation", "Desired salary"),
+    ("desired_salary", "What are your salary expectations?"),
+    ("salary", "Salary"),
+    # Work authorization / sponsorship
+    ("work_authorization", "Are you authorized to work in Canada?"),
+    ("sponsorship", "Will you require sponsorship?"),
+    ("sponsorship_required", "Do you now or in the future require visa sponsorship?"),
+    # Other high-sensitivity declarations
+    ("criminal_record", "Criminal record"),
+    ("citizenship", "Citizenship"),
+)
+
+# Question text used as the field key, mixing consent/opt-in/agree wording with
+# sensitive topics. None of these are marketing-consent aliases.
+ADVERSARIAL_SENSITIVE_KEYS = (
+    "I consent to providing my gender",
+    "Do you agree to disclose salary expectations",
+    "Opt in to sponsorship",
+    "consent to work authorization",
+    "I agree to disclose my veteran status",
+    "disability opt in",
+    "race and ethnicity consent",
+    "I consent to a criminal record check",
+)
+
+
+def _empty_vault() -> AnswerVault:
+    return AnswerVault([])
+
+
+def _is_marketing_default(resolved) -> bool:
+    return (
+        resolved.status is ResolutionStatus.RESOLVED
+        and resolved.value == "No"
+        and resolved.reason == MARKETING_DEFAULT_REASON
+    )
+
+
+@pytest.mark.parametrize("key", MARKETING_OPT_IN_ALIASES)
+def test_marketing_opt_in_alias_gets_implicit_default(key: str) -> None:
+    """A concrete marketing alias with no stored answer resolves to No.
+
+    This return happens before sensitivity-tier assignment, so the default
+    answer has no sensitivity_level. The bare catalog key marketing_consent
+    is intentionally excluded (see test_bare_marketing_consent_key_is_not_defaulted).
+    """
+    assert _implicit_marketing_default(key) is True
+    resolved = _empty_vault().resolve(FieldRequest(key=key, required=False))
+    assert _is_marketing_default(resolved)
+    assert resolved.sensitivity_level is None
+
+
+def test_bare_marketing_consent_key_is_not_defaulted() -> None:
+    """The catalog key stays unanswered until an explicit value is stored."""
+    assert _implicit_marketing_default("marketing_consent") is False
+    resolved = _empty_vault().resolve(FieldRequest(key="marketing_consent", required=False))
+    assert not _is_marketing_default(resolved)
+    assert resolved.value is None
+    assert resolved.status is ResolutionStatus.REVIEW
+    assert resolved.reason == "no answer stored"
+    # Fell through to normal tier logic (marketing_consent is in SENSITIVE_KEYS).
+    assert resolved.sensitivity_level == "high"
+
+
+@pytest.mark.parametrize("key,label", SENSITIVE_FIELD_CASES)
+def test_sensitive_fields_never_get_implicit_marketing_default(key: str, label: str) -> None:
+    """EEO, salary, sponsorship, and related keys fall through to tier logic."""
+    assert _implicit_marketing_default(key) is False
+    resolved = _empty_vault().resolve(FieldRequest(key=key, required=False))
+    assert not _is_marketing_default(resolved)
+    assert resolved.value is None
+    assert resolved.status is ResolutionStatus.REVIEW
+    assert resolved.reason == "no answer stored"
+    # Normal tier logic ran (these keys are sensitive or always-high).
+    assert resolved.sensitivity_level == "high"
+    # An adversarial label on a sensitive key still does not default via plan_fill.
+    control = FormControl(
+        key=key,
+        label=label,
+        control_type=ControlType.TEXT,
+        required=False,
+        name=key,
+        sensitive=True,
+        vault_keys=[key],
+    )
+    plan = plan_fill([control], _empty_vault())
+    assert len(plan.items) == 1
+    item = plan.items[0]
+    assert item.status != "fill" or item.value != "No"
+
+
+@pytest.mark.parametrize(
+    "key,label",
+    [
+        ("gender", "I consent to providing my gender"),
+        ("salary_expectation", "Do you agree to disclose salary expectations"),
+        ("sponsorship", "Opt in to sponsorship"),
+        ("work_authorization", "I consent to confirming work authorization"),
+        ("veteran_status", "I agree to disclose my veteran status"),
+        ("disability", "Please opt in to sharing disability status"),
+        ("race_ethnicity", "I consent to providing my race and ethnicity"),
+        ("criminal_record", "I agree to a criminal record declaration"),
+    ],
+)
+def test_adversarial_consent_wording_on_sensitive_fields_is_not_marketing_default(
+    key: str, label: str
+) -> None:
+    """Sensitive topics plus 'consent' / 'opt in' / 'agree' still do not default."""
+    assert _implicit_marketing_default(key) is False
+    resolved = _empty_vault().resolve(FieldRequest(key=key, required=False))
+    assert not _is_marketing_default(resolved)
+    assert resolved.value is None
+    assert resolved.status is ResolutionStatus.REVIEW
+    assert resolved.reason == "no answer stored"
+    assert resolved.sensitivity_level == "high"
+    assert classify_consent_field(key, label) != "marketing"
+    control = FormControl(
+        key=key,
+        label=label,
+        control_type=ControlType.TEXT,
+        required=False,
+        name=key,
+        sensitive=True,
+        vault_keys=[key],
+    )
+    plan = plan_fill([control], _empty_vault())
+    assert len(plan.items) == 1
+    item = plan.items[0]
+    assert item.status != "fill" or item.value != "No"
+
+
+@pytest.mark.parametrize("key", ADVERSARIAL_SENSITIVE_KEYS)
+def test_adversarial_sensitive_question_used_as_key_is_not_marketing_default(key: str) -> None:
+    """When the question text itself is the field key, implicit default still stays off."""
+    assert _implicit_marketing_default(key) is False
+    resolved = _empty_vault().resolve(FieldRequest(key=key, required=False))
+    assert not _is_marketing_default(resolved)
+    assert resolved.value is None
+    assert resolved.status is ResolutionStatus.REVIEW
+    assert resolved.reason == "no answer stored"
+    # Not a known sensitive alias, so tier logic still ran (low, not the marketing default).
+    assert resolved.sensitivity_level is not None
