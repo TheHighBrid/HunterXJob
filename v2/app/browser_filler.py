@@ -29,6 +29,18 @@ from app.greenhouse_browser import (
     _ReadOnlyRouter,
     _submit_attempts,
 )
+from app.greenhouse_form import (
+    choose_location_option,
+    id_attribute_selector,
+    resolve_element_by_id,
+    split_idrefs,
+)
+from app.greenhouse_form import (
+    css_escape as css_escape,
+)
+from app.greenhouse_form import (
+    css_id_selector as css_id_selector,
+)
 from app.knowledge_book import enforce_length_constraints
 from app.question_catalog import (
     OptionRecord,
@@ -36,15 +48,6 @@ from app.question_catalog import (
     match_answers_to_options,
     normalize_text,
     score_option,
-)
-
-from app.greenhouse_form import (
-    choose_location_option as choose_location_option,
-    css_escape as css_escape,
-    css_id_selector as css_id_selector,
-    id_attribute_selector as id_attribute_selector,
-    resolve_element_by_id as resolve_element_by_id,
-    split_idrefs as split_idrefs,
 )
 
 logger = logging.getLogger(__name__)
