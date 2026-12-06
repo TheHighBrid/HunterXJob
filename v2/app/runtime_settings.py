@@ -46,11 +46,13 @@ SOURCE_LIST_FIELDS = (
     "recruitee_companies",
     "smartrecruiters_companies",
 )
-LIST_FIELDS = TARGETING_LIST_FIELDS + SOURCE_LIST_FIELDS
+WORKDAY_LIST_FIELDS = ("workday_sites",)
+LIST_FIELDS = TARGETING_LIST_FIELDS + SOURCE_LIST_FIELDS + WORKDAY_LIST_FIELDS
 MAX_LIST_ITEMS = 100
 MAX_SOURCE_ITEMS = 60
 MAX_ITEM_LENGTH = 120
 SOURCE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+WORKDAY_SITE_SPEC_RE = re.compile(r"^[A-Za-z0-9_-]+:wd\d+:[A-Za-z0-9_.-]+$")
 
 LIVE_SUBMISSION_LOCK_REASON = (
     "No adapter is certified for autonomous submission. The pipeline only runs dry-runs "
@@ -86,6 +88,7 @@ class SettingsPatch(BaseModel):
     breezy_companies: list[str] | None = None
     recruitee_companies: list[str] | None = None
     smartrecruiters_companies: list[str] | None = None
+    workday_sites: list[str] | None = None
 
     @field_validator(*TARGETING_LIST_FIELDS)
     @classmethod
@@ -121,6 +124,24 @@ class SettingsPatch(BaseModel):
                 continue
             if not SOURCE_SLUG_RE.match(item):
                 raise ValueError("board slugs may only contain letters, digits, '.', '_' and '-' (e.g. 'cohere')")
+            if item.lower() not in {existing.lower() for existing in cleaned}:
+                cleaned.append(item)
+        return cleaned
+
+    @field_validator("workday_sites")
+    @classmethod
+    def _clean_workday_sites(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if len(value) > MAX_SOURCE_ITEMS:
+            raise ValueError(f"at most {MAX_SOURCE_ITEMS} Workday sites")
+        cleaned: list[str] = []
+        for item in value:
+            item = item.strip()
+            if not item:
+                continue
+            if len(item) > MAX_ITEM_LENGTH or not WORKDAY_SITE_SPEC_RE.match(item):
+                raise ValueError("Workday site specs must match '<tenant>:wd<n>:<site>' (e.g. 'rbc:wd3:RBCGLOBAL1')")
             if item.lower() not in {existing.lower() for existing in cleaned}:
                 cleaned.append(item)
         return cleaned
@@ -219,6 +240,7 @@ def settings_view(settings: Settings, overridden: list[str] | None = None) -> di
         "breezy_companies": settings.breezy_company_list,
         "recruitee_companies": settings.recruitee_company_list,
         "smartrecruiters_companies": settings.smartrecruiters_company_list,
+        "workday_sites": settings.workday_site_list,
         "sources": settings.source_counts(),
         "llm_provider": settings.llm_provider,
         "llm_fast_model": settings.ollama_fast_model,

@@ -90,6 +90,26 @@ def _safe_httpx_get(
     raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
 
 
+def _safe_httpx_post(
+    url: str,
+    *,
+    json: Any = None,
+    timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
+    allow_loopback_http: bool = False,
+) -> httpx.Response:
+    """Issue a POST via ``httpx.post`` after SSRF validation without following redirects."""
+    current = (url or "").strip()
+    validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
+    kwargs: dict[str, Any] = {"json": json, "timeout": timeout, "follow_redirects": False}
+    if headers is not None:
+        kwargs["headers"] = headers
+    response = httpx.post(current, **kwargs)
+    if 300 <= response.status_code < 400:
+        raise RedirectOriginError(f"POST redirect refused ({response.status_code}) from {current}")
+    return response
+
+
 def clean_html(value: str) -> str:
     value = html.unescape(value or "")
     value = re.sub(r"<br\s*/?>", "\n", value, flags=re.IGNORECASE)
@@ -407,11 +427,10 @@ def workday_jobs(
     for idx, term in enumerate(query_list):
         if idx > 0 and query_delay > 0:
             time.sleep(query_delay)
-        resp = httpx.post(
+        resp = _safe_httpx_post(
             endpoint,
             json={"appliedFacets": {}, "limit": limit_per_query, "offset": 0, "searchText": term},
             timeout=timeout,
-            follow_redirects=False,
             headers={"Accept": "application/json", "Content-Type": "application/json"},
         )
         if resp.status_code == 429 and records:
@@ -426,6 +445,14 @@ def workday_jobs(
             bullets = [str(b) for b in (item.get("bulletFields") or []) if b]
             ext_id = bullets[0] if bullets else ext_path
             if not ext_id or ext_id in seen_ids:
+                continue
+            if ext_path.startswith("/") and not ext_path.startswith("//"):
+                job_url = f"{base_url}{ext_path}"
+            else:
+                job_url = base_url
+            try:
+                validate_public_https_url(job_url)
+            except RedirectOriginError:
                 continue
             seen_ids.add(ext_id)
             title = str(item.get("title") or "").strip()
@@ -442,7 +469,7 @@ def workday_jobs(
                     company=tenant,
                     location=location,
                     remote=is_remote,
-                    url=f"{base_url}{ext_path}" if ext_path.startswith("/") else base_url,
+                    url=job_url,
                     description=" | ".join(x for x in [title, location, *bullets] if x),
                     board=f"{tenant}:{site}".lower(),
                 )
@@ -457,14 +484,20 @@ def adzuna_jobs(
     queries: Iterable[str] | None = None,
     timeout: float = 30.0,
     results_per_page: int = 25,
+    query_delay: float = 0.25,
 ) -> list[JobRecord]:
     """Fetch public job postings from the Adzuna search API using EN/FR seed queries."""
     cc = _slug(country).lower()
+    if not re.fullmatch(r"[a-z]{2}", cc):
+        raise ValueError(f"invalid adzuna country code {country!r}")
     if not app_id or not app_key:
         return []
     seen_ids: set[str] = set()
     records: list[JobRecord] = []
-    for term in (list(queries) if queries else list(all_seed_queries())):
+    query_list = list(queries) if queries else list(all_seed_queries())
+    for idx, term in enumerate(query_list):
+        if idx > 0 and query_delay > 0:
+            time.sleep(query_delay)
         resp = _safe_httpx_get(
             f"https://api.adzuna.com/v1/api/jobs/{cc}/search/1",
             params={
@@ -477,13 +510,21 @@ def adzuna_jobs(
             timeout=timeout,
             headers={"Accept": "application/json"},
         )
+        if resp.status_code == 429 and records:
+            logger.warning("Adzuna %s rate-limited (429) on query %r; keeping %d records", cc, term, len(records))
+            break
         resp.raise_for_status()
         payload = resp.json()
         for item in (payload.get("results", []) if isinstance(payload, dict) else []):
             if not isinstance(item, dict):
                 continue
             ext_id = str(item.get("id") or "").strip()
-            if not ext_id or ext_id in seen_ids:
+            job_url = str(item.get("redirect_url") or "").strip()
+            if not ext_id or not job_url or ext_id in seen_ids:
+                continue
+            try:
+                validate_public_https_url(job_url)
+            except RedirectOriginError:
                 continue
             seen_ids.add(ext_id)
             title = clean_html(str(item.get("title") or ""))
@@ -502,7 +543,7 @@ def adzuna_jobs(
                     company=company or f"adzuna-{cc}",
                     location=location,
                     remote=is_remote,
-                    url=str(item.get("redirect_url") or ""),
+                    url=job_url,
                     description=desc,
                     board=cc,
                 )

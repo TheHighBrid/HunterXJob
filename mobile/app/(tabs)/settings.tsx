@@ -60,7 +60,8 @@ type ListKey =
   | "workable_companies"
   | "breezy_companies"
   | "recruitee_companies"
-  | "smartrecruiters_companies";
+  | "smartrecruiters_companies"
+  | "workday_sites";
 
 interface ListField {
   key: ListKey;
@@ -84,6 +85,7 @@ const SOURCE_FIELDS: ListField[] = [
   { key: "breezy_companies", label: "Breezy HR companies", hint: "subdomain from <slug>.breezy.hr" },
   { key: "recruitee_companies", label: "Recruitee companies", hint: "subdomain from <slug>.recruitee.com" },
   { key: "smartrecruiters_companies", label: "SmartRecruiters companies", hint: "slug from jobs.smartrecruiters.com/<slug>" },
+  { key: "workday_sites", label: "Workday sites", hint: "spec as <tenant>:wd<n>:<site> (e.g. rbc:wd3:RBCGLOBAL1)" },
 ];
 
 type FormProps = { form: SettingsForm; set: ReturnType<typeof useSettingsEditor>["set"] };

@@ -10,6 +10,7 @@ from app.adapters import AdapterRegistry, FieldSpec, PlatformAdapter, Submission
 from app.answer_vault import AnswerVault
 from app.form_engine import FillPlan, detect_handoff, parse_controls, plan_fill
 from app.models import AdapterMaturity
+from app.redirect_validator import host_matches_domain
 
 
 @dataclass(slots=True)
@@ -22,57 +23,64 @@ class AdapterInfo:
 
 
 def detect_platform(url: str) -> str:
-    parsed = urlparse(url)
-    host = parsed.netloc.lower()
+    raw_url = (url or "").strip()
+    if raw_url.lower().startswith("mailto:"):
+        return "email"
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").lower().rstrip(".")
     path = parsed.path.lower()
     query = parsed.query.lower()
     hay = f"{host}{path}?{query}"
-    if "greenhouse.io" in host or "greenhouse" in hay or "gh_jid=" in urlparse(url).query.lower():
+    if host_matches_domain(host, "greenhouse.io") or "gh_jid=" in query:
         return "greenhouse"
-    if "lever.co" in host:
+    if host_matches_domain(host, "lever.co"):
         return "lever"
-    if host == "ashbyhq.com" or host.endswith(".ashbyhq.com"):
+    if host_matches_domain(host, "ashbyhq.com"):
         return "ashby"
-    if "workable.com" in host:
+    if host_matches_domain(host, "workable.com"):
         return "workable"
-    if "breezy.hr" in host:
+    if host_matches_domain(host, "breezy.hr"):
         return "breezy"
-    if "recruitee.com" in host:
+    if host_matches_domain(host, "recruitee.com"):
         return "recruitee"
-    if "smartrecruiters.com" in host:
+    if host_matches_domain(host, "smartrecruiters.com"):
         return "smartrecruiters"
-    if "bamboohr.com" in host:
+    if host_matches_domain(host, "bamboohr.com"):
         return "bamboohr"
-    if "teamtailor.com" in host:
+    if host_matches_domain(host, "teamtailor.com"):
         return "teamtailor"
-    if "rippling.com" in host:
+    if host_matches_domain(host, "rippling.com"):
         return "rippling"
-    if "pinpointhq.com" in host:
+    if host_matches_domain(host, "pinpointhq.com"):
         return "pinpoint"
-    if "applytojob.com" in host or "jazz.co" in host or "jazzhr.com" in host:
+    if any(host_matches_domain(host, d) for d in ("applytojob.com", "jazz.co", "jazzhr.com")):
         return "jazzhr"
-    if "myworkdayjobs.com" in host or "workday" in host:
+    if host_matches_domain(host, "myworkdayjobs.com") or host_matches_domain(host, "myworkday.com"):
         return "workday"
-    if "icims.com" in host:
+    if host_matches_domain(host, "icims.com"):
         return "icims"
-    if "oraclecloud.com" in host or "taleo.net" in host or "oracle" in host:
+    if host_matches_domain(host, "oraclecloud.com") or host_matches_domain(host, "taleo.net"):
         return "oracle"
-    # Canadian Federal, Provincial & Municipal Portals (Ottawa–Gatineau NCR)
-    if any(h in host for h in ("jobs.gc.ca", "emplois.gc.ca", "cfp-psc.gc.ca")):
+    # Canadian Federal, Provincial & Municipal Portals (Ottawa-Gatineau NCR)
+    if any(host_matches_domain(host, h) for h in ("jobs.gc.ca", "emplois.gc.ca", "cfp-psc.gc.ca")):
         return "gc_jobs"
-    if "cityofottawa.hua.hrsmart.com" in host or ("ottawa.ca" in host and any(t in hay for t in ("job", "career", "hrsmart", "dayforce"))):
+    if host_matches_domain(host, "cityofottawa.hua.hrsmart.com") or (
+        host_matches_domain(host, "ottawa.ca") and any(t in hay for t in ("job", "career", "hrsmart", "dayforce"))
+    ):
         return "ottawa_careers"
-    if "gojobs.gov.on.ca" in host or ("ontario.ca" in host and "careers" in hay):
+    if host_matches_domain(host, "gojobs.gov.on.ca") or (
+        host_matches_domain(host, "ontario.ca") and "careers" in hay
+    ):
         return "ops_careers"
-    if "gatineau.cvmanager.com" in host or ("gatineau.ca" in host and any(t in hay for t in ("emploi", "carriere"))):
+    if host_matches_domain(host, "gatineau.cvmanager.com") or (
+        host_matches_domain(host, "gatineau.ca") and any(t in hay for t in ("emploi", "carriere"))
+    ):
         return "gatineau_careers"
-    if "quebecemploi.gouv.qc.ca" in host or "emploiquebec.gouv.qc.ca" in host:
+    if host_matches_domain(host, "quebecemploi.gouv.qc.ca") or host_matches_domain(host, "emploiquebec.gouv.qc.ca"):
         return "quebec_emploi"
-    if "mailto:" in url or url.startswith("mailto:"):
-        return "email"
     from app.portal_mappings import match_portal_for_url
 
-    mapping = match_portal_for_url(url)
+    mapping = match_portal_for_url(raw_url)
     if mapping is not None:
         return mapping.ats_platform
     return "generic"

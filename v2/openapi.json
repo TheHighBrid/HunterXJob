@@ -4207,6 +4207,13 @@
             },
             "title": "Workable Companies",
             "type": "array"
+          },
+          "workday_sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Workday Sites",
+            "type": "array"
           }
         },
         "required": [
@@ -4248,7 +4255,8 @@
           "target_keywords",
           "target_locations",
           "timezone",
-          "workable_companies"
+          "workable_companies",
+          "workday_sites"
         ],
         "title": "SettingsOut",
         "type": "object"
@@ -4563,6 +4571,20 @@
               }
             ],
             "title": "Workable Companies"
+          },
+          "workday_sites": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workday Sites"
           }
         },
         "title": "SettingsPatch",
@@ -4570,6 +4592,11 @@
       },
       "SourcesOut": {
         "properties": {
+          "adzuna_countries": {
+            "default": 0,
+            "title": "Adzuna Countries",
+            "type": "integer"
+          },
           "ashby_orgs": {
             "title": "Ashby Orgs",
             "type": "integer"
@@ -4605,9 +4632,15 @@
             "default": 0,
             "title": "Workable Companies",
             "type": "integer"
+          },
+          "workday_sites": {
+            "default": 0,
+            "title": "Workday Sites",
+            "type": "integer"
           }
         },
         "required": [
+          "adzuna_countries",
           "ashby_orgs",
           "breezy_companies",
           "generic_feeds",
@@ -4615,7 +4648,8 @@
           "lever_companies",
           "recruitee_companies",
           "smartrecruiters_companies",
-          "workable_companies"
+          "workable_companies",
+          "workday_sites"
         ],
         "title": "SourcesOut",
         "type": "object"

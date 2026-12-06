@@ -52,6 +52,8 @@ class WorkdayJobRef:
     def __post_init__(self) -> None:
         if not _SLUG_RE.match(self.tenant or ""):
             raise ValueError(f"invalid Workday tenant: {self.tenant!r}")
+        if not _SLUG_RE.match(self.company or ""):
+            raise ValueError(f"invalid Workday company/site: {self.company!r}")
         if not _ID_RE.match(self.posting_id or ""):
             raise ValueError(f"invalid Workday posting id: {self.posting_id!r}")
         if self.host:
@@ -142,10 +144,15 @@ def workday_ref_for_job(job: Any) -> WorkdayJobRef | None:
             pass
     source = (getattr(job, "source", "") or "").lower()
     if source == "workday":
-        tenant = getattr(job, "board", None) or getattr(job, "company", None) or "company"
+        raw_board = str(getattr(job, "board", None) or "").strip()
+        if ":" in raw_board:
+            tenant, site = raw_board.split(":", 1)
+        else:
+            tenant = raw_board or str(getattr(job, "company", None) or "").strip() or "company"
+            site = tenant
         pid = getattr(job, "external_id", None) or "job"
         try:
-            return WorkdayJobRef(tenant=tenant, company=tenant, posting_id=pid, url=safe_url)
+            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=safe_url)
         except ValueError:
             return None
     return None

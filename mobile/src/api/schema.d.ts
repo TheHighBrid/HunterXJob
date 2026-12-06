@@ -2837,6 +2837,8 @@ export interface components {
             timezone: string;
             /** Workable Companies */
             workable_companies: string[];
+            /** Workday Sites */
+            workday_sites: string[];
         };
         /**
          * SettingsPatch
@@ -2889,9 +2891,16 @@ export interface components {
             target_locations?: string[] | null;
             /** Workable Companies */
             workable_companies?: string[] | null;
+            /** Workday Sites */
+            workday_sites?: string[] | null;
         };
         /** SourcesOut */
         SourcesOut: {
+            /**
+             * Adzuna Countries
+             * @default 0
+             */
+            adzuna_countries: number;
             /** Ashby Orgs */
             ashby_orgs: number;
             /**
@@ -2920,6 +2929,11 @@ export interface components {
              * @default 0
              */
             workable_companies: number;
+            /**
+             * Workday Sites
+             * @default 0
+             */
+            workday_sites: number;
         };
         /** SubmissionSummaryOut */
         SubmissionSummaryOut: {

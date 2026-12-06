@@ -393,6 +393,7 @@ def test_scan_fingerprints_legacy_rows_and_links_oldest_first():
 
 def test_workday_and_adzuna_discovery_fetchers(monkeypatch):
     import httpx
+
     from app.discovery import adzuna_jobs, configured_sources, workday_jobs
 
     class _FakeResp:
@@ -458,3 +459,97 @@ def test_workday_and_adzuna_discovery_fetchers(monkeypatch):
     sources = configured_sources(settings)
     assert ("workday", "bmo:wd3:External") in sources
     assert ("adzuna", "ca") in sources
+
+
+def test_workday_and_adzuna_ssrf_url_validation_and_rate_limit_resilience(monkeypatch):
+    import httpx
+
+    from app.discovery import adzuna_jobs, workday_jobs
+    from app.redirect_validator import RedirectOriginError
+
+    class _FakeResp:
+        def __init__(self, payload, status_code=200, headers=None):
+            self._payload = payload
+            self.status_code = status_code
+            self.headers = headers or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("GET", "https://example.com")
+                raise httpx.HTTPStatusError(f"HTTP {self.status_code}", request=req, response=httpx.Response(self.status_code, request=req))
+
+        def json(self):
+            return self._payload
+
+    # 1. Workday POST refuses 3xx redirects
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: _FakeResp({}, status_code=302, headers={"Location": "http://127.0.0.1:8000/internal"}),
+    )
+    with pytest.raises(RedirectOriginError):
+        workday_jobs("bmo:wd3:External", queries=["fraud"], query_delay=0.0)
+
+    # 2. Workday rejects protocol-relative //evil.com externalPath by falling back to base_url
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: _FakeResp({
+            "jobPostings": [
+                {
+                    "title": "Fraud Analyst",
+                    "externalPath": "//evil.example/steal",
+                    "locationsText": "Ottawa, ON",
+                    "bulletFields": ["R999"],
+                }
+            ]
+        }),
+    )
+    wd_safe = workday_jobs("bmo:wd3:External", queries=["fraud"], query_delay=0.0)
+    assert len(wd_safe) == 1
+    assert wd_safe[0].url == "https://bmo.wd3.myworkdayjobs.com/External"
+
+    # 3. Adzuna rejects invalid country codes
+    with pytest.raises(ValueError, match="invalid adzuna country code"):
+        adzuna_jobs("canada", "app-id", "app-key", queries=["fraud"], query_delay=0.0)
+
+    # 4. Adzuna filters unsafe redirect_urls and preserves earlier records on 429
+    calls = {"n": 0}
+
+    def fake_adzuna_get(url, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeResp({
+                "results": [
+                    {
+                        "id": "safe-1",
+                        "title": "Fraud Analyst",
+                        "company": {"display_name": "Maple Bank"},
+                        "location": {"display_name": "Ottawa, ON"},
+                        "description": "Fraud investigations",
+                        "redirect_url": "https://www.adzuna.ca/details/safe-1",
+                    },
+                    {
+                        "id": "unsafe-loopback",
+                        "title": "Internal Probe",
+                        "company": {"display_name": "Evil"},
+                        "location": {"display_name": "Ottawa, ON"},
+                        "description": "SSRF",
+                        "redirect_url": "http://127.0.0.1:8000/api/health",
+                    },
+                    {
+                        "id": "unsafe-scheme",
+                        "title": "XSS Probe",
+                        "company": {"display_name": "Evil"},
+                        "location": {"display_name": "Ottawa, ON"},
+                        "description": "XSS",
+                        "redirect_url": "javascript:alert(1)",
+                    },
+                ]
+            })
+        return _FakeResp({}, status_code=429)
+
+    monkeypatch.setattr(httpx, "get", fake_adzuna_get)
+    adz_rows = adzuna_jobs("ca", "app-id", "app-key", queries=["fraud", "disputes"], query_delay=0.0)
+    assert [r.external_id for r in adz_rows] == ["safe-1"]
+    assert adz_rows[0].url == "https://www.adzuna.ca/details/safe-1"

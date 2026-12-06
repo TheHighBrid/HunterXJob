@@ -106,7 +106,7 @@ _CANADA_GEO_RE = re.compile(
     r"ottawa|gatineau|toronto|montreal|montréal|vancouver|calgary|edmonton|winnipeg|"
     r"waterloo|kitchener|mississauga|brampton|halifax|victoria)\b"
     r"|(?:^|[,\s(])(?:ON|QC|BC|AB|MB|SK|NS|NB|NL|PE)(?:$|[,\s)])",
-    re.I,
+    re.IGNORECASE,
 )
 _FOREIGN_GEO_RE = re.compile(
     r"\b(?:united\s+states|u\.s\.a?\.?|usa|san\s+francisco|new\s+york|nyc|california|texas|"
@@ -114,7 +114,7 @@ _FOREIGN_GEO_RE = re.compile(
     r"great\s+britain|england|london,\s*uk|ireland|dublin|germany|berlin|france|paris|"
     r"singapore|india|bangalore|bengaluru|australia|sydney|melbourne|mexico|brazil)\b"
     r"|(?:^|[,\s(-])U\.?S\.?(?:$|[,\s)-])",
-    re.I,
+    re.IGNORECASE,
 )
 
 # Role families clearly outside Mohamed's financial operations, fraud/AML, collections,
@@ -125,16 +125,16 @@ _NON_TARGET_ROLE_PATTERNS = (
         r"devops|sre|platform|infrastructure|systems?|network|embedded|firmware|cybersecurity|"
         r"application|qa|quality\s+assurance|test|sdet|machine\s+learning|ml|ai|llm)\s+"
         r"(?:engineer(?:ing)?|developer|architect|programmer|scientist)\b",
-        re.I,
+        re.IGNORECASE,
     ),
-    re.compile(r"\bfull[- ]?stack\s+development\b|\bsite\s+reliability\b", re.I),
+    re.compile(r"\bfull[- ]?stack\s+development\b|\bsite\s+reliability\b", re.IGNORECASE),
     re.compile(
         r"\b(?:staff|principal|distinguished|fellow)\s+(?:software\s+)?(?:engineer|developer|architect|designer)\b",
-        re.I,
+        re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:product|technical\s+product|product\s+growth)\s+(?:manager|management|owner|lead|director|specialist)\b",
-        re.I,
+        re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:chef|gestionnaire|directeur|responsable)\s+de\s+produit\b|\bstratégie\s+produit\b",
@@ -146,34 +146,34 @@ _NON_TARGET_ROLE_PATTERNS = (
     ),
     re.compile(
         r"\b(?:product|ux|ui|graphic|visual|brand|motion|web)\s+(?:designer|design|researcher)\b",
-        re.I,
+        re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:marketing|public\s+relations|copywriter|content\s+writer|seo|demand\s+gen|"
         r"brand|growth\s+marketing|product\s+marketing|lifecycle\s+marketing)\b",
-        re.I,
+        re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:account\s+executive|business\s+development|sales\s+development|sales\s+engineer|"
         r"sales\s+representative|shopping\s+centre|solutions\s+architect|solutions\s+engineer|"
         r"revenue\s+enablement|sales\s+enablement|operations\s+enablement|bdr|sdr)\b",
-        re.I,
+        re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:recruiter|talent\s+acquisition|people\s+partner|people\s+operations|hris|human\s+resources|"
         r"general\s+counsel|legal\s+counsel|paralegal|attorney)\b",
-        re.I,
+        re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:strategic\s+finance|fp&a|financial\s+planning|corporate\s+accounting|accounting\s+manager|"
         r"gl\s+operations|intercompany|tax\s+(?:manager|analyst|accountant)|payroll\s+(?:manager|specialist|administrator)|"
         r"it\s+operations|security\s+risk|financial\s+model\s+risk|"
         r"product\s+support\s+manager|manager,?\s+product\s+support)\b",
-        re.I,
+        re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:chief\s+\w+\s+officer|ceo|cto|cfo|coo|cpo|cro|cmo|ciso|svp|evp|vice\s+president)\b",
-        re.I,
+        re.IGNORECASE,
     ),
 )
 
@@ -351,7 +351,7 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
         if _normalize(target) not in ("canada", "remote canada", "remote", "anywhere")
     )
 
-    # Candidate rule: In-person or hybrid work is allowed ONLY in Ottawa–Gatineau (or explicitly targeted city).
+    # Candidate rule: In-person or hybrid work is allowed ONLY in Ottawa-Gatineau (or explicitly targeted city).
     # All other Canadian locations must be remote.
     if (not is_remote or is_explicit_hybrid_or_onsite) and not is_ottawa_ncr and not explicit_city_target and location:
         return DecisionReport(
@@ -740,23 +740,19 @@ def compute_fit_score(
 
     # 4. Seniority (10 points): matches verified level (EN/FR).
     seniority_score = 0.0
-    if evidence.seniority_level == "senior" and any(
+    if (evidence.seniority_level == "senior" and any(
         t in combined for t in ("senior", "principal", "lead", "manager", "director", "chef", "gestionnaire", "directeur")
-    ):
-        seniority_score = 10.0
-    elif evidence.seniority_level == "mid_senior" and any(
+    )) or (evidence.seniority_level == "mid_senior" and any(
         t in combined for t in (
             "senior", "lead", "manager", "supervisor", "analyst", "specialist", "investigator", "associate", "officer",
             "principal", "chef", "gestionnaire", "superviseur", "analyste", "spécialiste", "enquêteur", "agent", "conseiller",
         )
-    ):
-        seniority_score = 10.0
-    elif evidence.seniority_level == "mid" and any(
+    )) or (evidence.seniority_level == "mid" and any(
         t in combined for t in (
             "analyst", "specialist", "associate", "coordinator", "investigator", "officer",
             "analyste", "spécialiste", "agent", "conseiller", "enquêteur",
         )
-    ):
+    )):
         seniority_score = 10.0
     elif evidence.seniority_level == "junior":
         seniority_score = 8.0
@@ -811,13 +807,13 @@ def compute_fit_score(
 
 __all__ = [
     "Decision",
-    "JobFacts",
     "DecisionContext",
-    "DimensionScore",
     "DecisionReport",
+    "DimensionScore",
     "FitScore",
+    "JobFacts",
+    "compute_fit_score",
     "detect_required_credentials",
     "evaluate_job",
-    "compute_fit_score",
 ]
 

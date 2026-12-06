@@ -68,6 +68,8 @@ class SourcesOut(Out):
     workable_companies: int = 0
     breezy_companies: int = 0
     recruitee_companies: int = 0
+    workday_sites: int = 0
+    adzuna_countries: int = 0
     smartrecruiters_companies: int = 0
     generic_feeds: int
 
@@ -101,6 +103,7 @@ class SettingsOut(Out):
     breezy_companies: list[str] = Field(default_factory=list)
     recruitee_companies: list[str] = Field(default_factory=list)
     smartrecruiters_companies: list[str] = Field(default_factory=list)
+    workday_sites: list[str] = Field(default_factory=list)
     sources: SourcesOut
     llm_provider: str
     llm_fast_model: str

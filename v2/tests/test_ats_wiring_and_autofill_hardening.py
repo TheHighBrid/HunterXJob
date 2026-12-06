@@ -511,3 +511,39 @@ def test_ats_ref_parsers_reject_host_spoofing_and_insecure_schemes():
     assert parse_ops_ref("https://ontario.ca.evil.example/Preview.aspx?JobID=12345") is None
     assert parse_gatineau_ref("https://gatineau.ca.evil.example/display.asp?id=12345") is None
     assert parse_quebec_emploi_ref("https://quebecemploi.gouv.qc.ca.evil.example/offre-emploi/12345") is None
+
+
+def test_workday_board_ref_platform_spoofing_and_settings_wiring(api_env):
+    from app.adapter_runtime import detect_platform
+    from app.workday_form import WorkdayJobRef, workday_ref_for_job
+
+    # Workday discovery stores board="tenant:site"; fallback ref parsing must split on ":"
+    discovered_wd = types.SimpleNamespace(source="workday", board="rbc:rbcglobal1", external_id="R-555", url="")
+    ref = workday_ref_for_job(discovered_wd)
+    assert ref == WorkdayJobRef(tenant="rbc", company="rbcglobal1", posting_id="R-555")
+
+    with pytest.raises(ValueError, match="invalid Workday company/site"):
+        WorkdayJobRef(tenant="rbc", company="../evil", posting_id="R-555")
+
+    # detect_platform must reject host-substring spoofing & query-embedded mailto
+    assert detect_platform("https://evil-lever.co.attacker.com/acme/123") == "generic"
+    assert detect_platform("https://myworkdayjobs.com.attacker.com/en-US/Acme/job/R1") == "generic"
+    assert detect_platform("https://evilgreenhouse.io/acme/jobs/1") == "generic"
+    assert detect_platform("https://jobs.gc.ca.attacker.com/jobs/preview/1") == "generic"
+    assert detect_platform("https://evil.com/apply?next=mailto:jobs@acme.com") == "generic"
+    assert detect_platform("mailto:jobs@acme.com") == "email"
+
+    # Settings PATCH/GET exposes workday_sites and Workday/Adzuna source counts
+    client, _Session, _s = api_env
+    res = client.patch(
+        "/api/settings",
+        headers=HEADERS,
+        json={"workday_sites": ["rbc:wd3:RBCGLOBAL1"]},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["workday_sites"] == ["rbc:wd3:RBCGLOBAL1"]
+    assert body["sources"]["workday_sites"] == 1
+    assert body["sources"]["adzuna_countries"] == 0
+    assert client.patch("/api/settings", headers=HEADERS, json={"workday_sites": ["https://bad"]}).status_code == 422
+    assert client.patch("/api/settings", headers=HEADERS, json={"workday_sites": ["rbc:wd3"]}).status_code == 422

@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     # Directory for Playwright trace zips of browser verification sessions
     # (hashed into the dry-run evidence). Empty = no trace is written.
     browser_trace_dir: str = ""
-    artifact_dir: str = "/tmp/hunterx_autonomous"
+    artifact_dir: str = "./data/autonomous_artifacts"
 
     # Optional outbound SMTP configuration for owner-approved follow-up emails.
     smtp_host: str = ""

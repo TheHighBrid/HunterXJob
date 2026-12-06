@@ -9,7 +9,8 @@ type SourceListKey =
   | "workable_companies"
   | "breezy_companies"
   | "recruitee_companies"
-  | "smartrecruiters_companies";
+  | "smartrecruiters_companies"
+  | "workday_sites";
 
 /** Editable copy of the server settings, as typed into text inputs. */
 export type SettingsForm = Record<SourceListKey, string> & {
@@ -56,6 +57,7 @@ export function settingsToForm(settings: ServerSettings): SettingsForm {
     breezy_companies: (settings.breezy_companies ?? []).join(", "),
     recruitee_companies: (settings.recruitee_companies ?? []).join(", "),
     smartrecruiters_companies: (settings.smartrecruiters_companies ?? []).join(", "),
+    workday_sites: (settings.workday_sites ?? []).join(", "),
   };
 }
 
@@ -110,6 +112,7 @@ export function buildSettingsPatch(settings: ServerSettings, form: SettingsForm)
     breezy_companies: changedList(form.breezy_companies, settings.breezy_companies ?? []),
     recruitee_companies: changedList(form.recruitee_companies, settings.recruitee_companies ?? []),
     smartrecruiters_companies: changedList(form.smartrecruiters_companies, settings.smartrecruiters_companies ?? []),
+    workday_sites: changedList(form.workday_sites, settings.workday_sites ?? []),
   };
   const editable = new Set(settings.editable);
   // Drop unchanged fields and anything outside the server's editable subset.
