@@ -26,8 +26,13 @@ from app.form_engine import (
     classify_legal_screening_key,
     is_sensitive_legal_topic,
 )
-from app.greenhouse_form import FormFetchError, RealForm
-from app.redirect_validator import extract_public_https_host, host_matches_domain
+from app.greenhouse_form import FormFetchError, RealForm, is_sensitive_field
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+)
 
 BREEZY_HOST_SUFFIX = "breezy.hr"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -104,6 +109,8 @@ def breezy_ref_for_job(job: Any) -> BreezyJobRef | None:
 
 def parse_breezy_payload(payload: dict[str, Any], ref: BreezyJobRef) -> RealForm:
     """Transform Breezy HR position payload into a RealForm."""
+    if not isinstance(payload, dict):
+        raise FormFetchError("form_fetch_failed", "Breezy returned an unexpected payload")
     title = str(payload.get("name") or payload.get("title") or "Position")
     controls: list[FormControl] = [
         FormControl(
@@ -175,11 +182,11 @@ def parse_breezy_payload(payload: dict[str, Any], ref: BreezyJobRef) -> RealForm
             c_type = ControlType.CHECKBOX
 
         lower_title = q_title.lower()
-        is_sensitive = is_sensitive_legal_topic(q_title)
-        is_legal = any(pat in lower_title for pat in LEGAL_PATTERNS) or any(pat in lower_title for pat in AUTH_PATTERNS)
         screening_key = classify_legal_screening_key(q_title)
         clean_key = screening_key or re.sub(r"[^a-z0-9_]+", "_", lower_title.strip()).strip("_")[:50]
         field_key = f"q_{clean_key}" if clean_key else f"q_{q_id}"
+        is_sensitive = is_sensitive_legal_topic(q_title) or is_sensitive_field(q_title, clean_key or None, False)
+        is_legal = any(pat in lower_title for pat in LEGAL_PATTERNS) or any(pat in lower_title for pat in AUTH_PATTERNS)
 
         controls.append(
             FormControl(
@@ -192,7 +199,11 @@ def parse_breezy_payload(payload: dict[str, Any], ref: BreezyJobRef) -> RealForm
                 sensitive=is_sensitive,
                 legal=is_legal,
                 section="questions",
-                vault_keys=[field_key, clean_key],
+                vault_keys=[field_key, clean_key] if clean_key else [field_key],
+                option_values={opt: opt for opt in options},
+                accessible_label=q_title,
+                option_ids={opt: opt for opt in options},
+                constraints={"required": q_required},
             )
         )
 
@@ -213,23 +224,27 @@ def fetch_breezy_form(
     client: httpx.Client | None = None,
     timeout: float = 30.0,
 ) -> RealForm:
-    """Fetch Breezy HR application schema via JSON API or page fallback."""
+    """Fetch Breezy HR application schema via JSON API."""
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     try:
-        resp = http.get(ref.json_url, headers=headers)
+        resp = safe_https_get(http, ref.json_url, headers=headers)
         if resp.status_code == 200:
-            return parse_breezy_payload(resp.json(), ref)
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise FormFetchError("form_fetch_failed", "Breezy returned a non-JSON response") from exc
+            return parse_breezy_payload(data, ref)
 
         if resp.status_code in (404, 410):
             raise FormFetchError("job_closed", f"Breezy posting {ref.position_id} returned HTTP {resp.status_code}")
         if resp.status_code == 403:
             raise FormFetchError("blocked_by_bot_check", f"Breezy request blocked: HTTP {resp.status_code}")
-
-        # If JSON is not directly exposed on /json, return standard form with contact & resume
-        return parse_breezy_payload({"title": f"Breezy Job {ref.position_id}"}, ref)
+        raise FormFetchError("form_fetch_failed", f"Breezy returned HTTP {resp.status_code}")
+    except RedirectOriginError as exc:
+        raise FormFetchError("form_fetch_failed", f"Breezy unsafe redirect blocked: {exc}") from exc
     except httpx.HTTPError as exc:
         raise FormFetchError("form_unavailable", f"network error fetching Breezy HR posting: {exc}") from exc
     finally:

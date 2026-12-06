@@ -245,6 +245,10 @@ def delete_enrolled_credential(portal: str, account: str) -> dict[str, Any]:
     """Delete a portal credential from macOS Keychain and clear its browser session."""
     norm_portal = portal.strip().lower()
     norm_account = account.strip()
+    if not norm_portal or not norm_account:
+        raise HTTPException(400, "portal and account are required")
+    if _has_unsafe_identifier_chars(norm_portal) or _has_unsafe_identifier_chars(norm_account):
+        raise HTTPException(400, "invalid portal or account identifier")
     store = get_default_store()
     try:
         keychain_deleted = store.delete_credential(norm_portal, norm_account)

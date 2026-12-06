@@ -10,6 +10,7 @@ Validates:
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from app.adapter_runtime import (
     ADAPTER_CATALOG,
@@ -18,19 +19,26 @@ from app.adapter_runtime import (
     platform_for_job,
 )
 from app.breezy_form import (
+    BreezyJobRef,
+    fetch_breezy_form,
     parse_breezy_payload,
     parse_breezy_ref,
 )
 from app.config import Settings
 from app.discovery import configured_sources
 from app.form_engine import ControlType
+from app.greenhouse_form import FormFetchError
 from app.real_forms import SUPPORTED_PLATFORMS, LiveFormProvider
 from app.recruitee_form import (
+    RecruiteeJobRef,
+    fetch_recruitee_form,
     parse_recruitee_payload,
     parse_recruitee_ref,
 )
 from app.submission_engine import SUBMIT_BUTTON_SELECTORS
 from app.workable_form import (
+    WorkableJobRef,
+    fetch_workable_form,
     parse_workable_payload,
     parse_workable_ref,
 )
@@ -284,3 +292,84 @@ def test_discovery_configured_sources():
     assert ("workable", "uber") in sources
     assert ("breezy", "wealthcare") in sources
     assert ("recruitee", "fintech") in sources
+
+
+def test_workable_breezy_recruitee_block_ssrf_redirects_and_fail_closed():
+    """Workable, Breezy, and Recruitee block unsafe redirects and fail closed on bad HTTP/JSON."""
+    w_ref = WorkableJobRef("faire", "B8987F86D1")
+    b_ref = BreezyJobRef("acme", "pos1")
+    r_ref = RecruiteeJobRef("acme", "offer1")
+
+    redirect_transport = httpx.MockTransport(
+        lambda request: httpx.Response(302, headers={"Location": "http://127.0.0.1:8000/api/health"})
+    )
+    with httpx.Client(transport=redirect_transport) as client:
+        for fn, ref in (
+            (fetch_workable_form, w_ref),
+            (fetch_breezy_form, b_ref),
+            (fetch_recruitee_form, r_ref),
+        ):
+            with pytest.raises(FormFetchError) as exc:
+                fn(ref, client=client)
+            assert exc.value.reason_code == "form_fetch_failed"
+            assert "unsafe redirect" in exc.value.detail
+
+    # HTTP 500 and invalid JSON fail closed across all three adapters
+    err_500 = httpx.MockTransport(lambda request: httpx.Response(500, text="server error"))
+    with httpx.Client(transport=err_500) as client:
+        for fn, ref in (
+            (fetch_workable_form, w_ref),
+            (fetch_breezy_form, b_ref),
+            (fetch_recruitee_form, r_ref),
+        ):
+            with pytest.raises(FormFetchError) as exc:
+                fn(ref, client=client)
+            assert exc.value.reason_code == "form_fetch_failed"
+
+    bad_json = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>challenge</html>"))
+    with httpx.Client(transport=bad_json) as client:
+        for fn, ref in (
+            (fetch_workable_form, w_ref),
+            (fetch_breezy_form, b_ref),
+            (fetch_recruitee_form, r_ref),
+        ):
+            with pytest.raises(FormFetchError) as exc:
+                fn(ref, client=client)
+            assert exc.value.reason_code == "form_fetch_failed"
+            assert "non-JSON" in exc.value.detail
+
+    list_json = httpx.MockTransport(lambda request: httpx.Response(200, json=["unexpected"]))
+    with httpx.Client(transport=list_json) as client:
+        for fn, ref in (
+            (fetch_workable_form, w_ref),
+            (fetch_breezy_form, b_ref),
+            (fetch_recruitee_form, r_ref),
+        ):
+            with pytest.raises(FormFetchError) as exc:
+                fn(ref, client=client)
+            assert exc.value.reason_code == "form_fetch_failed"
+
+    # Workable returns blocked_by_bot_check if either endpoint returns 403
+    bot_403 = httpx.MockTransport(lambda request: httpx.Response(403, text="forbidden"))
+    with httpx.Client(transport=bot_403) as client:
+        with pytest.raises(FormFetchError) as w_403:
+            fetch_workable_form(w_ref, client=client)
+        assert w_403.value.reason_code == "blocked_by_bot_check"
+
+    # Non-dict payloads raise FormFetchError directly
+    with pytest.raises(FormFetchError):
+        parse_workable_payload(["bad"], w_ref)  # type: ignore[arg-type]
+    with pytest.raises(FormFetchError):
+        parse_breezy_payload(["bad"], b_ref)  # type: ignore[arg-type]
+    with pytest.raises(FormFetchError):
+        parse_recruitee_payload(["bad"], r_ref)  # type: ignore[arg-type]
+
+    # Normalization fields populated on custom questions
+    form = parse_workable_payload(
+        {"title": "Analyst", "questions": [{"id": "g1", "title": "What is your gender?", "type": "choice", "choices": ["Prefer not to say"], "required": False}]},
+        w_ref,
+    )
+    gender_q = next(c for c in form.controls if c.key.startswith("q_"))
+    assert gender_q.sensitive is True
+    assert gender_q.accessible_label == "What is your gender?"
+    assert gender_q.constraints == {"required": False}

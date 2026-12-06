@@ -9,8 +9,18 @@ Covers:
 """
 from __future__ import annotations
 
+import httpx
+import pytest
+
 from app.adapter_runtime import ADAPTER_CATALOG, REGISTRY, detect_platform
 from app.canadian_gov_portals import (
+    GatineauCareersJobRef,
+    GCJobsJobRef,
+    OPSCareersJobRef,
+    OttawaCareersJobRef,
+    QuebecEmploiJobRef,
+    canadian_gov_ref_for_job,
+    fetch_canadian_gov_form,
     get_portal_credentials,
     get_portal_storage_state,
     make_canadian_gov_controls,
@@ -22,6 +32,7 @@ from app.canadian_gov_portals import (
 )
 from app.config import Settings
 from app.evidence import CONFIRMATION_MARKERS
+from app.greenhouse_form import FormFetchError
 from app.real_forms import SUPPORTED_PLATFORMS, LiveFormProvider
 from app.submission_engine import SUBMIT_BUTTON_SELECTORS
 
@@ -189,3 +200,69 @@ def test_canadian_gov_clearance_and_citizenship_do_not_fallback_to_terms_consent
     assert by_plan_key["canadian_citizenship"].status == "review"
     assert by_plan_key["security_clearance"].status == "review"
     assert "sensitive_answer_missing" in plan.blockers
+
+
+def test_canadian_gov_ref_validation_traversal_and_fail_closed(tmp_path):
+    """Canadian gov refs reject query/path injection, traversal, SSRF redirects, and missing IDs."""
+    # Unsanitized query param in parse_ottawa_ref must be rejected
+    assert parse_ottawa_ref("https://cityofottawa.hua.hrsmart.com/hr/ats/Posting/view?jobId=../../admin") is None
+    assert parse_ottawa_ref("https://cityofottawa.hua.hrsmart.com/hr/ats/Posting/view?jobId=foo%2Fbar") is None
+
+    # All 5 JobRef dataclasses validate IDs in __post_init__
+    for ref_cls in (GCJobsJobRef, OttawaCareersJobRef, OPSCareersJobRef, GatineauCareersJobRef, QuebecEmploiJobRef):
+        with pytest.raises(ValueError):
+            ref_cls("../escape")
+        with pytest.raises(ValueError):
+            ref_cls("")
+
+    with pytest.raises(ValueError):
+        GCJobsJobRef("12345", process_number="../bad")
+
+    # canadian_gov_ref_for_job & LiveFormProvider fail closed when posting ID cannot be resolved
+    provider = LiveFormProvider(Settings())
+    bad_job = MockJob(source="gc_jobs", external_id="", title="Role", url="https://evil.example/jobs")
+    assert canadian_gov_ref_for_job("gc_jobs", bad_job) is None
+    with pytest.raises(FormFetchError) as exc:
+        provider.fetch(bad_job)
+    assert exc.value.reason_code == "form_unavailable"
+
+    traversal_job = MockJob(source="ottawa_careers", external_id="../../admin", title="Role", url="")
+    assert canadian_gov_ref_for_job("ottawa_careers", traversal_job) is None
+    with pytest.raises(FormFetchError):
+        provider.fetch(traversal_job)
+
+    # Storage state & credential env helpers reject traversal/invalid portal names
+    with pytest.raises(ValueError):
+        get_portal_storage_state("../escape", session_dir=tmp_path)
+    with pytest.raises(ValueError):
+        get_portal_credentials("../escape")
+
+    # fetch_canadian_gov_form blocks SSRF redirects and detects HTTP error/handoff when client is passed
+    gc_ref = GCJobsJobRef("98765")
+    redirect_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(302, headers={"Location": "https://169.254.169.254/latest/meta-data/"})
+        )
+    )
+    with redirect_client, pytest.raises(FormFetchError) as ssrf_exc:
+        fetch_canadian_gov_form("gc_jobs", gc_ref, client=redirect_client)
+    assert "unsafe redirect" in ssrf_exc.value.detail
+
+    closed_client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    with closed_client, pytest.raises(FormFetchError) as closed_exc:
+        fetch_canadian_gov_form("gc_jobs", gc_ref, client=closed_client)
+    assert closed_exc.value.reason_code == "job_closed"
+
+    bot_client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(403)))
+    with bot_client, pytest.raises(FormFetchError) as bot_exc:
+        fetch_canadian_gov_form("gc_jobs", gc_ref, client=bot_client)
+    assert bot_exc.value.reason_code == "blocked_by_bot_check"
+
+    captcha_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(200, text="<html><body><div class='g-recaptcha'></div></body></html>")
+        )
+    )
+    with captcha_client:
+        form = fetch_canadian_gov_form("gc_jobs", gc_ref, client=captcha_client)
+    assert form.handoff == "captcha_detected"

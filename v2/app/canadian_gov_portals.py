@@ -28,11 +28,20 @@ import httpx
 from app.form_engine import (
     ControlType,
     FormControl,
+    detect_handoff,
 )
-from app.greenhouse_form import RealForm
-from app.redirect_validator import extract_public_https_host, host_matches_domain
+from app.greenhouse_form import FormFetchError, RealForm
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+)
 
 USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; Canadian Public Sector read-only)"
+_SAFE_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,80}$")
+_SAFE_PROCESS_RE = re.compile(r"^[0-9A-Za-z_.-]{1,80}$")
+_SAFE_PORTAL_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 
 
 # ============================================================================
@@ -52,6 +61,12 @@ GC_JOBS_HOSTS = (
 class GCJobsJobRef:
     poster_id: str
     process_number: str = ""
+
+    def __post_init__(self) -> None:
+        if not _SAFE_ID_RE.match(self.poster_id or ""):
+            raise ValueError(f"invalid GC Jobs poster_id: {self.poster_id!r}")
+        if self.process_number and not _SAFE_PROCESS_RE.match(self.process_number):
+            raise ValueError(f"invalid GC Jobs process_number: {self.process_number!r}")
 
     @property
     def apply_url(self) -> str:
@@ -106,6 +121,10 @@ OTTAWA_HOSTS = (
 class OttawaCareersJobRef:
     job_id: str
 
+    def __post_init__(self) -> None:
+        if not _SAFE_ID_RE.match(self.job_id or ""):
+            raise ValueError(f"invalid Ottawa Careers job_id: {self.job_id!r}")
+
     @property
     def apply_url(self) -> str:
         return f"https://cityofottawa.hua.hrsmart.com/hr/ats/Posting/view/{self.job_id}"
@@ -124,7 +143,7 @@ def parse_ottawa_ref(url: str) -> OttawaCareersJobRef | None:
     # Query check
     query = parse_qs(parsed.query)
     jid = (query.get("jobId") or query.get("id") or query.get("PostingID") or [None])[0]
-    if jid:
+    if jid and _SAFE_ID_RE.match(jid):
         return OttawaCareersJobRef(job_id=jid)
 
     parts = [p for p in parsed.path.split("/") if p]
@@ -154,6 +173,10 @@ OPS_HOSTS = (
 @dataclass(frozen=True, slots=True)
 class OPSCareersJobRef:
     job_id: str
+
+    def __post_init__(self) -> None:
+        if not _SAFE_ID_RE.match(self.job_id or ""):
+            raise ValueError(f"invalid OPS Careers job_id: {self.job_id!r}")
 
     @property
     def apply_url(self) -> str:
@@ -196,6 +219,10 @@ GATINEAU_HOSTS = (
 class GatineauCareersJobRef:
     position_id: str
 
+    def __post_init__(self) -> None:
+        if not _SAFE_ID_RE.match(self.position_id or ""):
+            raise ValueError(f"invalid Gatineau Careers position_id: {self.position_id!r}")
+
     @property
     def apply_url(self) -> str:
         return f"https://gatineau.cvmanager.com/cvm5/display.asp?id={self.position_id}"
@@ -236,6 +263,10 @@ QUEBEC_EMPLOI_HOSTS = (
 @dataclass(frozen=True, slots=True)
 class QuebecEmploiJobRef:
     offer_id: str
+
+    def __post_init__(self) -> None:
+        if not _SAFE_ID_RE.match(self.offer_id or ""):
+            raise ValueError(f"invalid Quebec Emploi offer_id: {self.offer_id!r}")
 
     @property
     def apply_url(self) -> str:
@@ -408,6 +439,45 @@ def make_canadian_gov_controls(portal_name: str) -> list[FormControl]:
     return controls
 
 
+CanadianGovJobRef = (
+    GCJobsJobRef
+    | OttawaCareersJobRef
+    | OPSCareersJobRef
+    | GatineauCareersJobRef
+    | QuebecEmploiJobRef
+)
+
+_GOV_REF_PARSERS: dict[str, tuple[Any, type[Any]]] = {
+    "gc_jobs": (parse_gc_jobs_ref, GCJobsJobRef),
+    "ottawa_careers": (parse_ottawa_ref, OttawaCareersJobRef),
+    "ops_careers": (parse_ops_ref, OPSCareersJobRef),
+    "gatineau_careers": (parse_gatineau_ref, GatineauCareersJobRef),
+    "quebec_emploi": (parse_quebec_emploi_ref, QuebecEmploiJobRef),
+}
+
+
+def canadian_gov_ref_for_job(platform: str, job: Any) -> CanadianGovJobRef | None:
+    """Resolve and validate a Canadian public-sector JobRef from a job record."""
+    entry = _GOV_REF_PARSERS.get(platform)
+    if entry is None:
+        return None
+    parser, ref_cls = entry
+    url = (getattr(job, "url", "") or "").strip()
+    ref = parser(url)
+    if ref is not None:
+        return ref
+    source = (getattr(job, "source", "") or "").strip().lower()
+    if source != platform:
+        return None
+    external_id = str(getattr(job, "external_id", "") or "").strip()
+    if not external_id:
+        return None
+    try:
+        return ref_cls(external_id)
+    except ValueError:
+        return None
+
+
 def fetch_canadian_gov_form(
     platform: str,
     job_ref: Any,
@@ -420,6 +490,28 @@ def fetch_canadian_gov_form(
     controls = make_canadian_gov_controls(platform)
     scopes = getattr(job_ref, "vault_scopes", [f"{platform}:generic"])
     apply_url = getattr(job_ref, "apply_url", "https://canada.ca")
+    handoff: str | None = None
+
+    if client is not None:
+        if not str(apply_url).startswith("https://"):
+            raise FormFetchError("form_unavailable", f"{platform} URL must be https://")
+        try:
+            resp = safe_https_get(
+                client,
+                apply_url,
+                headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
+            )
+            if resp.status_code in (404, 410):
+                raise FormFetchError("job_closed", f"{platform} posting returned HTTP {resp.status_code}")
+            if resp.status_code == 403:
+                raise FormFetchError("blocked_by_bot_check", f"{platform} request blocked: HTTP 403")
+            if resp.status_code >= 400:
+                raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from {platform}")
+            handoff = detect_handoff(resp.text, apply_url)
+        except RedirectOriginError as exc:
+            raise FormFetchError("form_fetch_failed", f"{platform} unsafe redirect blocked: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise FormFetchError("form_unavailable", f"network error fetching {platform} posting: {exc}") from exc
 
     return RealForm(
         platform=platform,
@@ -428,6 +520,7 @@ def fetch_canadian_gov_form(
         title=job_title,
         controls=controls,
         vault_scopes=scopes,
+        handoff=handoff,
         metadata={"platform_type": "canadian_public_sector", "ncr_relevant": True},
     )
 
@@ -441,8 +534,13 @@ DEFAULT_SESSION_DIR = Path.home() / ".hunterx" / "sessions"
 
 def get_portal_storage_state(portal: str, session_dir: Path | None = None) -> Path | None:
     """Return the saved Playwright storage_state.json for an account-based portal if it exists."""
-    s_dir = session_dir or DEFAULT_SESSION_DIR
-    state_file = s_dir / f"{portal}_storage_state.json"
+    norm_portal = (portal or "").strip().lower()
+    if not _SAFE_PORTAL_RE.match(norm_portal):
+        raise ValueError(f"invalid portal identifier: {portal!r}")
+    s_dir = (session_dir or DEFAULT_SESSION_DIR).resolve()
+    state_file = (s_dir / f"{norm_portal}_storage_state.json").resolve()
+    if not state_file.is_relative_to(s_dir):
+        raise ValueError("portal storage state path escaped session directory")
     if state_file.is_file():
         return state_file
     return None
@@ -450,7 +548,10 @@ def get_portal_storage_state(portal: str, session_dir: Path | None = None) -> Pa
 
 def get_portal_credentials(portal: str) -> tuple[str | None, str | None]:
     """Retrieve stored portal account username/password from environment variables."""
-    p_upper = portal.upper()
+    norm_portal = (portal or "").strip().lower()
+    if not _SAFE_PORTAL_RE.match(norm_portal):
+        raise ValueError(f"invalid portal identifier: {portal!r}")
+    p_upper = norm_portal.upper()
     username = os.environ.get(f"{p_upper}_USERNAME") or os.environ.get(f"{p_upper}_EMAIL")
     password = os.environ.get(f"{p_upper}_PASSWORD")
     return username, password

@@ -686,4 +686,7 @@ def test_credentials_api_enforces_auth_and_never_exposes_passwords(env):
     assert deleted.json()["deleted"] is True
     assert client.get("/api/credentials", headers=AUTH).json() == []
 
+    bad_del = client.delete("/api/credentials/rbc/..escape", headers=AUTH)
+    assert bad_del.status_code == 400
+
 

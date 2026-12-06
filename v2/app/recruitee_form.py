@@ -26,8 +26,13 @@ from app.form_engine import (
     classify_legal_screening_key,
     is_sensitive_legal_topic,
 )
-from app.greenhouse_form import FormFetchError, RealForm
-from app.redirect_validator import extract_public_https_host, host_matches_domain
+from app.greenhouse_form import FormFetchError, RealForm, is_sensitive_field
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+)
 
 RECRUITEE_HOST_SUFFIX = "recruitee.com"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -102,7 +107,11 @@ def recruitee_ref_for_job(job: Any) -> RecruiteeJobRef | None:
 
 def parse_recruitee_payload(payload: dict[str, Any], ref: RecruiteeJobRef) -> RealForm:
     """Transform Recruitee API offer payload into a RealForm."""
+    if not isinstance(payload, dict):
+        raise FormFetchError("form_fetch_failed", "Recruitee returned an unexpected payload")
     offer = payload.get("offer") or payload
+    if not isinstance(offer, dict):
+        raise FormFetchError("form_fetch_failed", "Recruitee returned an unexpected offer payload")
     title = str(offer.get("title") or "Position")
     controls: list[FormControl] = [
         FormControl(
@@ -173,11 +182,11 @@ def parse_recruitee_payload(payload: dict[str, Any], ref: RecruiteeJobRef) -> Re
             c_type = ControlType.CHECKBOX
 
         lower_body = q_body.lower()
-        is_sensitive = is_sensitive_legal_topic(q_body)
-        is_legal = any(pat in lower_body for pat in LEGAL_PATTERNS) or any(pat in lower_body for pat in AUTH_PATTERNS)
         screening_key = classify_legal_screening_key(q_body)
         clean_key = screening_key or re.sub(r"[^a-z0-9_]+", "_", lower_body.strip()).strip("_")[:50]
         field_key = f"q_{clean_key}" if clean_key else f"q_{q_id}"
+        is_sensitive = is_sensitive_legal_topic(q_body) or is_sensitive_field(q_body, clean_key or None, False)
+        is_legal = any(pat in lower_body for pat in LEGAL_PATTERNS) or any(pat in lower_body for pat in AUTH_PATTERNS)
 
         controls.append(
             FormControl(
@@ -190,7 +199,11 @@ def parse_recruitee_payload(payload: dict[str, Any], ref: RecruiteeJobRef) -> Re
                 sensitive=is_sensitive,
                 legal=is_legal,
                 section="questions",
-                vault_keys=[field_key, clean_key],
+                vault_keys=[field_key, clean_key] if clean_key else [field_key],
+                option_values={opt: opt for opt in options},
+                accessible_label=q_body,
+                option_ids={opt: opt for opt in options},
+                constraints={"required": q_required},
             )
         )
 
@@ -217,16 +230,21 @@ def fetch_recruitee_form(
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     try:
-        resp = http.get(ref.api_url, headers=headers)
+        resp = safe_https_get(http, ref.api_url, headers=headers)
         if resp.status_code == 200:
-            return parse_recruitee_payload(resp.json(), ref)
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise FormFetchError("form_fetch_failed", "Recruitee returned a non-JSON response") from exc
+            return parse_recruitee_payload(data, ref)
 
         if resp.status_code in (404, 410):
             raise FormFetchError("job_closed", f"Recruitee offer {ref.slug} returned HTTP {resp.status_code}")
         if resp.status_code == 403:
             raise FormFetchError("blocked_by_bot_check", f"Recruitee request blocked: HTTP {resp.status_code}")
-
-        return parse_recruitee_payload({"title": f"Recruitee Job {ref.slug}"}, ref)
+        raise FormFetchError("form_fetch_failed", f"Recruitee returned HTTP {resp.status_code}")
+    except RedirectOriginError as exc:
+        raise FormFetchError("form_fetch_failed", f"Recruitee unsafe redirect blocked: {exc}") from exc
     except httpx.HTTPError as exc:
         raise FormFetchError("form_unavailable", f"network error fetching Recruitee posting: {exc}") from exc
     finally:

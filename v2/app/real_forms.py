@@ -20,12 +20,8 @@ from app.canadian_gov_portals import (
     OPSCareersJobRef,
     OttawaCareersJobRef,
     QuebecEmploiJobRef,
+    canadian_gov_ref_for_job,
     fetch_canadian_gov_form,
-    parse_gatineau_ref,
-    parse_gc_jobs_ref,
-    parse_ops_ref,
-    parse_ottawa_ref,
-    parse_quebec_emploi_ref,
 )
 from app.config import Settings
 from app.greenhouse_browser import (
@@ -259,19 +255,15 @@ class LiveFormProvider:
         return self._verify(form, ref)
 
     def _canadian_gov(self, job: Any, platform: str) -> RealForm:
-        url = getattr(job, "url", "") or ""
-        job_id = getattr(job, "external_id", "") or "default"
+        ref = canadian_gov_ref_for_job(platform, job)
+        if ref is None:
+            raise FormFetchError("form_unavailable", f"could not identify the {platform} posting id for this job")
         title = getattr(job, "title", "") or "Public Sector Role"
-        if platform == "gc_jobs":
-            ref = parse_gc_jobs_ref(url) or GCJobsJobRef(poster_id=job_id)
-        elif platform == "ottawa_careers":
-            ref = parse_ottawa_ref(url) or OttawaCareersJobRef(job_id=job_id)
-        elif platform == "ops_careers":
-            ref = parse_ops_ref(url) or OPSCareersJobRef(job_id=job_id)
-        elif platform == "gatineau_careers":
-            ref = parse_gatineau_ref(url) or GatineauCareersJobRef(position_id=job_id)
-        else:
-            ref = parse_quebec_emploi_ref(url) or QuebecEmploiJobRef(offer_id=job_id)
-
-        form = fetch_canadian_gov_form(platform, ref, job_title=title, client=self.client)
+        form = fetch_canadian_gov_form(
+            platform,
+            ref,
+            job_title=title,
+            client=self.client,
+            timeout=self.settings.greenhouse_form_timeout,
+        )
         return self._verify(form, ref)

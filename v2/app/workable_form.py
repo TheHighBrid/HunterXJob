@@ -28,8 +28,13 @@ from app.form_engine import (
     classify_legal_screening_key,
     is_sensitive_legal_topic,
 )
-from app.greenhouse_form import FormFetchError, RealForm
-from app.redirect_validator import extract_public_https_host, host_matches_domain
+from app.greenhouse_form import FormFetchError, RealForm, is_sensitive_field
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+)
 
 WORKABLE_HOST = "apply.workable.com"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -130,6 +135,8 @@ def _classify_question_type(q_type: str) -> ControlType:
 
 def parse_workable_payload(payload: dict[str, Any], ref: WorkableJobRef) -> RealForm:
     """Transform Workable API response into a RealForm."""
+    if not isinstance(payload, dict):
+        raise FormFetchError("form_fetch_failed", "Workable returned an unexpected payload")
     title = str(payload.get("title") or payload.get("name") or "Position")
     controls: list[FormControl] = [
         # Standard contact fields
@@ -212,12 +219,11 @@ def parse_workable_payload(payload: dict[str, Any], ref: WorkableJobRef) -> Real
 
         c_type = _classify_question_type(q_type_str)
         lower_title = q_title.lower()
-        is_sensitive = is_sensitive_legal_topic(q_title)
-        is_legal = any(pat in lower_title for pat in LEGAL_PATTERNS) or any(pat in lower_title for pat in AUTH_PATTERNS)
-
         screening_key = classify_legal_screening_key(q_title)
         clean_key = screening_key or re.sub(r"[^a-z0-9_]+", "_", lower_title.strip()).strip("_")[:50]
         field_key = f"q_{clean_key}" if clean_key else f"q_{q_id}"
+        is_sensitive = is_sensitive_legal_topic(q_title) or is_sensitive_field(q_title, clean_key or None, False)
+        is_legal = any(pat in lower_title for pat in LEGAL_PATTERNS) or any(pat in lower_title for pat in AUTH_PATTERNS)
 
         controls.append(
             FormControl(
@@ -230,7 +236,11 @@ def parse_workable_payload(payload: dict[str, Any], ref: WorkableJobRef) -> Real
                 sensitive=is_sensitive,
                 legal=is_legal,
                 section="questions",
-                vault_keys=[field_key, clean_key],
+                vault_keys=[field_key, clean_key] if clean_key else [field_key],
+                option_values={opt: opt for opt in options},
+                accessible_label=q_title,
+                option_ids={opt: opt for opt in options},
+                constraints={"required": q_required},
             )
         )
 
@@ -245,35 +255,49 @@ def parse_workable_payload(payload: dict[str, Any], ref: WorkableJobRef) -> Real
     )
 
 
+def _decode_json_dict(resp: httpx.Response, source_label: str) -> dict[str, Any]:
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise FormFetchError("form_fetch_failed", f"{source_label} returned a non-JSON response") from exc
+    if not isinstance(data, dict):
+        raise FormFetchError("form_fetch_failed", f"{source_label} returned an unexpected payload")
+    return data
+
+
 def fetch_workable_form(
     ref: WorkableJobRef,
     *,
     client: httpx.Client | None = None,
     timeout: float = 30.0,
 ) -> RealForm:
-    """Fetch Workable job application schema via public read-only API or page."""
+    """Fetch Workable job application schema via public read-only API or widget endpoint."""
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     try:
         # 1. Try public v3 API
-        resp = http.get(ref.api_url, headers=headers)
+        resp = safe_https_get(http, ref.api_url, headers=headers)
         if resp.status_code == 200:
-            return parse_workable_payload(resp.json(), ref)
+            return parse_workable_payload(_decode_json_dict(resp, "Workable"), ref)
 
         # 2. Fallback to v1 widget endpoint
         widget_url = f"https://{WORKABLE_HOST}/api/v1/widget/accounts/{ref.company}/jobs/{ref.shortcode}"
-        resp_widget = http.get(widget_url, headers=headers)
+        resp_widget = safe_https_get(http, widget_url, headers=headers)
         if resp_widget.status_code == 200:
-            return parse_workable_payload(resp_widget.json(), ref)
+            return parse_workable_payload(_decode_json_dict(resp_widget, "Workable"), ref)
 
-        if resp.status_code in (404, 410):
-            raise FormFetchError("job_closed", f"Workable posting {ref.shortcode} returned HTTP {resp.status_code}")
-        if resp.status_code == 403:
-            raise FormFetchError("blocked_by_bot_check", f"Workable request blocked: HTTP {resp.status_code}")
+        statuses = (resp.status_code, resp_widget.status_code)
+        if 403 in statuses:
+            raise FormFetchError("blocked_by_bot_check", "Workable request blocked: HTTP 403")
+        if 404 in statuses or 410 in statuses:
+            code = resp.status_code if resp.status_code in (404, 410) else resp_widget.status_code
+            raise FormFetchError("job_closed", f"Workable posting {ref.shortcode} returned HTTP {code}")
 
-        raise FormFetchError("form_unavailable", f"Workable returned HTTP {resp.status_code}")
+        raise FormFetchError("form_fetch_failed", f"Workable returned HTTP {resp.status_code}")
+    except RedirectOriginError as exc:
+        raise FormFetchError("form_fetch_failed", f"Workable unsafe redirect blocked: {exc}") from exc
     except httpx.HTTPError as exc:
         raise FormFetchError("form_unavailable", f"network error fetching Workable posting: {exc}") from exc
     finally:
