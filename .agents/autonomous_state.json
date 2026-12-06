@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden browser origin enforcement, portal auth fail-closed, and redirect SSRF guards",
+  "active_task": "Harden ATS ref host/scheme validation, discovery/ATS SSRF redirect guards, and sync mobile OpenAPI schema types",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/browser-origin-and-redirect-ssrf-guards",
-  "commit": "5a34ede0afc14d7e9f5a17147afe4866693d359e",
-  "description": "Enforce fail-closed navigation/wizard/submit origin validation and portal auth guards in v2/app/browser_filler.py; add SSRF-safe public HTTPS URL validation in v2/app/redirect_validator.py and apply bounded hop-validated redirects in v2/app/job_liveness.py and v2/app/medium_ats_forms.py.",
-  "started_at": "2026-12-01T18:19:46-05:00",
-  "last_updated": "2026-12-01T18:28:35-05:00",
+  "branch": "fix/ats-discovery-ssrf-and-mobile-schema",
+  "commit": "8fecd72e9e0f46fe2d11e1927b017f2944d4e0be",
+  "description": "Eliminate host substring spoofing and missing HTTPS scheme checks across ATS ref parsers (workday_form.py, smartrecruiters_form.py, medium_ats_forms.py, workable_form.py, greenhouse_form.py, lever_form.py, ashby_form.py, breezy_form.py, recruitee_form.py, canadian_gov_portals.py); enforce bounded SSRF-safe public HTTPS redirects in discovery.py, smartrecruiters_form.py, and workday_form.py; regenerate out-of-date mobile/src/api/schema.d.ts so mobile api:check passes.",
+  "started_at": "2026-12-01T18:36:33-05:00",
+  "last_updated": "2026-12-06T15:17:54-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T18:19:46-05:00",
-      "note": "Verified clean baseline on fix/legal-consent-and-screening-guards (v2 pytest -q -m 'not gate1': 870 passed, 1 skipped, 8 deselected; mobile typecheck & 99/99 Jest tests passing). Created branch fix/browser-origin-and-redirect-ssrf-guards. Audited browser_filler.py, redirect_validator.py, job_liveness.py, and medium_ats_forms.py for cross-origin PII fill, portal auth fail-open gaps, and redirect-based SSRF."
+      "timestamp": "2026-12-01T18:36:33-05:00",
+      "note": "Verified clean baseline on fix/browser-origin-and-redirect-ssrf-guards (v2 pytest -q -m 'not gate1': 873 passed, 1 skipped, 8 deselected; mobile typecheck & 99/99 Jest tests passing, but mobile api:check failing due to stale schema.d.ts). Created branch fix/ats-discovery-ssrf-and-mobile-schema. Audited ATS ref parsers and discovery/form HTTP clients for host spoofing, insecure scheme, and SSRF redirect gaps."
     },
     {
-      "timestamp": "2026-12-01T18:28:35-05:00",
-      "note": "Committed 5a34ede on fix/browser-origin-and-redirect-ssrf-guards: added is_private_or_reserved_host(), validate_public_https_url(), and safe_https_get() in v2/app/redirect_validator.py; replaced follow_redirects=True with bounded SSRF-validated redirects in v2/app/job_liveness.py (_page_probe) and v2/app/medium_ats_forms.py (fetch_medium_ats_form); enforced _verify_page_origin() on initial URL, post-goto, post-login, wizard step transitions, and pre-submit in v2/app/browser_filler.py alongside fail-closed missing-password and incomplete-signin portal auth guards; added regression tests across test_phase4_security.py, test_ats_wiring_and_autofill_hardening.py, and test_portal_credentials_and_targeting.py; verified compileall, ruff on modified clean files, bandit -lll (0 findings), and full v2 pytest -q -m 'not gate1' (873 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-06T15:17:54-05:00",
+      "note": "Committed 8fecd72 on fix/ats-discovery-ssrf-and-mobile-schema: added host_matches_domain() and extract_public_https_host() in v2/app/redirect_validator.py; hardened ATS ref parsers across workday_form.py, smartrecruiters_form.py, medium_ats_forms.py, workable_form.py, greenhouse_form.py, lever_form.py, ashby_form.py, breezy_form.py, recruitee_form.py, and canadian_gov_portals.py; enforced bounded SSRF-safe public HTTPS redirects in discovery.py (_safe_httpx_get + generic_feed_jobs item URL validation), smartrecruiters_form.py, and workday_form.py; regenerated mobile/src/api/schema.d.ts; added regression tests in test_ats_wiring_and_autofill_hardening.py and test_phase4_security.py. Verified compileall, ruff check on all modified .py files, bandit -lll (0 findings), mobile api:check + typecheck + 99/99 Jest tests, and full v2 pytest -q -m 'not gate1' (875 passed, 1 skipped, 8 deselected). Unrelated Dec 3-5 local WIP edits were preserved in git stash@{0} (preserve-dec3-dec5-wip)."
     }
   ]
 }
