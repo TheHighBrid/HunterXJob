@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden Workable, Breezy, Recruitee, Canadian Gov portal, and credential deletion safety guards",
+  "active_task": "Harden SmartRecruiters, Workday, Medium ATS, and discovery SSRF/fail-closed safety guards",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/ats-and-gov-form-safety",
-  "commit": "6ad93dce0685f80119e5d986ea0e04c1083a9ac3",
-  "description": "Enforce SSRF redirect guards (safe_https_get), fail-closed HTTP/JSON error handling, and consistent sensitive-field/control normalization in workable_form.py, breezy_form.py, and recruitee_form.py; add strict __post_init__ ID validation, query-param validation, path-traversal-safe session lookup, and fail-closed ref resolution in canadian_gov_portals.py and real_forms.py; and validate portal/account identifiers on delete_enrolled_credential in credentials_api.py.",
-  "started_at": "2026-12-06T17:36:30-05:00",
-  "last_updated": "2026-12-06T17:42:05-05:00",
+  "branch": "fix/smartrecruiters-workday-medium-discovery-safety",
+  "commit": "d67ccbb156d9688c777f3b936428b6cdf5dd326e",
+  "description": "Enforce fail-closed JSON/HTTP error handling, consistent sensitive-field/control normalization, prior-employer tagging, and handoff detection in smartrecruiters_form.py and workday_form.py; fix JazzHR ref parsing, domain validation, and prior-employer tagging in medium_ats_forms.py; and route ashby_jobs/smartrecruiters_jobs through _safe_httpx_get with URL/JSON validation in discovery.py.",
+  "started_at": "2026-12-06T18:05:46-05:00",
+  "last_updated": "2026-12-06T18:12:31-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-06T17:36:40-05:00",
-      "note": "Verified clean baseline on fix/v2-full-lint-and-temp-safety (e978b77): v2 pytest -q passed (880 passed, 1 skipped, 8 deselected), gate1 passed (8 passed), mobile typecheck + api:check + 99 Jest tests passed, extension JS syntax OK. Created branch fix/ats-and-gov-form-safety and started hardening Workable/Breezy/Recruitee/Canadian Gov adapters and credential deletion validation."
+      "timestamp": "2026-12-06T18:05:46-05:00",
+      "note": "Verified clean baseline on fix/ats-and-gov-form-safety (2baa576): v2 pytest -q passed (882 passed, 1 skipped, 8 deselected). Created branch fix/smartrecruiters-workday-medium-discovery-safety and started hardening smartrecruiters_form.py, workday_form.py, medium_ats_forms.py, and discovery.py."
     },
     {
-      "timestamp": "2026-12-06T17:42:05-05:00",
-      "note": "Committed 6ad93dc on fix/ats-and-gov-form-safety across 9 files: enforced safe_https_get SSRF redirect protection, fail-closed HTTP/JSON parsing (no fabricated fallback forms), and sensitive-field/control normalization in workable_form.py, breezy_form.py, and recruitee_form.py; added __post_init__ ID validation to all 5 Canadian Gov JobRef classes, query-param validation in parse_ottawa_ref, canadian_gov_ref_for_job fail-closed resolution (removing 'default' fallback in real_forms.py), path-traversal guards in get_portal_storage_state/get_portal_credentials, and safe_https_get/handoff checks in fetch_canadian_gov_form; and added identifier validation on delete_enrolled_credential in credentials_api.py. Verified compileall, Ruff (0 errors), Bandit (-c ../bandit.yml and -lll), targeted tests (105 passed), full v2 pytest -q (882 passed, 1 skipped, 8 deselected), and pytest -m gate1 -q (8 passed)."
+      "timestamp": "2026-12-06T18:12:31-05:00",
+      "note": "Committed d67ccbb on fix/smartrecruiters-workday-medium-discovery-safety across 6 files: added fail-closed JSON/HTTP/size guards (_decode_json_dict, httpx.HTTPError, MAX_PAGE_BYTES), sensitive-field/control normalization, detect_handoff, tag_prior_employer, and CXS externalUrl validation in smartrecruiters_form.py and workday_form.py; added platform-domain URL validation (_is_platform_host), JazzHR /apply/ company extraction fix, safe job.url fallback, and tag_prior_employer in medium_ats_forms.py; and routed ashby_jobs/smartrecruiters_jobs through _safe_httpx_get with _safe_public_url sanitization and payload-type checks across discovery.py. Verified Ruff (0 errors), Bandit (-c ../bandit.yml and -lll), compileall, targeted tests (140 passed), full v2 pytest -q (884 passed, 1 skipped, 8 deselected), and .venv/bin/pytest -m gate1 -q (8 passed)."
     }
   ]
 }
