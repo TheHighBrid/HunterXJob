@@ -4,10 +4,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from app.human_intervention import (
-    InterventionResult,
     InterventionStatus,
     InterventionType,
     remove_intervention_guidance,

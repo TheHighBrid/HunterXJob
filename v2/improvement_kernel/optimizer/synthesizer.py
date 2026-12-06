@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from improvement_kernel.clustering.taxonomy import FailureCategory
-from improvement_kernel.optimizer.harness import AgentHarness, default_harness
+from improvement_kernel.optimizer.harness import AgentHarness
 from improvement_kernel.storage.db import get_current_champion
 from improvement_kernel.storage.models import (
     AgentVersion,

@@ -9,8 +9,9 @@ Computes operational and physical domain metrics for HunterXJob:
 """
 from __future__ import annotations
 
+import contextlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -35,10 +36,8 @@ def evaluate_tier2_metrics(run: Any, spans: list[Any]) -> Tier2MetricResult:
         for s in spans:
             attrs = {}
             if getattr(s, "attributes_json", None):
-                try:
+                with contextlib.suppress(json.JSONDecodeError, TypeError):
                     attrs = json.loads(s.attributes_json) if isinstance(s.attributes_json, str) else s.attributes_json
-                except Exception:
-                    pass
             if "bbox_overflow_pts" in attrs:
                 max_overflow_pts = max(max_overflow_pts, float(attrs["bbox_overflow_pts"]))
             elif "bounding_box_drift_pts" in attrs:
@@ -84,7 +83,7 @@ def evaluate_tier2_metrics(run: Any, spans: list[Any]) -> Tier2MetricResult:
         span_name = getattr(s, "name", "").lower()
         out = getattr(s, "output_json", None)
         if out:
-            try:
+            with contextlib.suppress(json.JSONDecodeError, TypeError, ValueError, AttributeError):
                 data = json.loads(out) if isinstance(out, str) else out
                 if "field_reports" in data or "fields_attempted" in data:
                     fa = int(data.get("fields_attempted", 0))
@@ -97,11 +96,8 @@ def evaluate_tier2_metrics(run: Any, spans: list[Any]) -> Tier2MetricResult:
                     unmatched_count = max(unmatched_count, len(uf))
                     files_attached = max(files_attached, len(att))
 
-                if "duplicate" in span_name:
-                    if data.get("is_duplicate") and not data.get("blocked"):
-                        duplicate_avoidance = 0.0
-            except Exception:
-                pass
+                if "duplicate" in span_name and data.get("is_duplicate") and not data.get("blocked"):
+                    duplicate_avoidance = 0.0
 
     # 1. Fill Accuracy Metric
     fill_ratio = (fields_filled / fields_attempted) if fields_attempted > 0 else 1.0

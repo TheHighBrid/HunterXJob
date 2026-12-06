@@ -79,6 +79,7 @@ def _cmd_cycle(_: argparse.Namespace) -> int:
 def _cmd_autonomous_run(args: argparse.Namespace) -> int:
     import logging
     import sys
+
     import yaml
 
     logging.basicConfig(
@@ -250,16 +251,23 @@ def _cmd_certify(args: argparse.Namespace) -> int:
 
 
 def _cmd_dryrun_new_units(args: argparse.Namespace) -> int:
-    import subprocess
+    import importlib.util
+
     script = Path(__file__).resolve().parents[1] / "scripts" / "run_dryrun_units.py"
-    cmd = [sys.executable, str(script)]
+    spec = importlib.util.spec_from_file_location("hunterx_run_dryrun_units", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load dry-run script at {script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    argv: list[str] = []
     if getattr(args, "headed", False):
-        cmd.append("--headed")
+        argv.append("--headed")
     if getattr(args, "pause", None):
-        cmd.extend(["--pause", str(args.pause)])
+        argv.extend(["--pause", str(args.pause)])
     if getattr(args, "out", None):
-        cmd.extend(["--out", str(args.out)])
-    return subprocess.run(cmd).returncode  # noqa: S603
+        argv.extend(["--out", str(args.out)])
+    return int(module.main(argv))
 
 
 COMMANDS = {

@@ -1,10 +1,7 @@
 """Unit tests for capability-specific ATS registry and manifest."""
 from __future__ import annotations
 
-import pytest
-
 from app.ats_catalog import (
-    ATS_REGISTRY,
     CapabilityStatus,
     DifficultyTier,
     get_full_ats_manifest,

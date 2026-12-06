@@ -1,9 +1,10 @@
 import pytest
-from app.answer_policy_compiler import load_master_policy, get_seed_records
-from app.question_catalog import classify_question
-from app.knowledge_book import KnowledgeBook
-from app.vault_store import load_vault, seed_answer_vault_from_policy
+
+from app.answer_policy_compiler import load_master_policy
 from app.db import SessionLocal, init_db
+from app.knowledge_book import KnowledgeBook
+from app.question_catalog import classify_question
+from app.vault_store import load_vault, seed_answer_vault_from_policy
 
 
 @pytest.fixture
@@ -36,11 +37,11 @@ def test_question_matching_multilingual_en_and_fr():
     policy = load_master_policy()
 
     # 1. Salary in English & French
-    item_en, s_en = policy.find_match("What are your salary expectations?")
+    item_en, _s_en = policy.find_match("What are your salary expectations?")
     assert item_en is not None and item_en.key == "salary_expectation"
     assert item_en.answer == "60000"
 
-    item_fr, s_fr = policy.find_match("Prétentions salariales?")
+    item_fr, _s_fr = policy.find_match("Prétentions salariales?")
     assert item_fr is not None and item_fr.key == "salary_expectation"
     assert item_fr.answer == "60000"
 
@@ -108,22 +109,22 @@ def test_knowledge_book_resolves_master_policy_answers():
     kb.preferences["desired_salary"] = "60000"
 
     # 1. Salary expectation
-    ans, rule = kb.resolve_screening_question("What are your salary expectations?", options=["60,000", "75,000", "90,000"])
+    ans, _rule = kb.resolve_screening_question("What are your salary expectations?", options=["60,000", "75,000", "90,000"])
     assert ans == "60,000"
 
     # 2. Employment status
-    ans, rule = kb.resolve_screening_question(
+    ans, _rule = kb.resolve_screening_question(
         "Are you currently employed?",
         options=["Employed", "Unemployed", "Self-employed"],
     )
     assert ans == "Self-employed"
 
     # 3. Relocation
-    ans, rule = kb.resolve_screening_question("Are you willing to relocate?", options=["Yes", "No"])
+    ans, _rule = kb.resolve_screening_question("Are you willing to relocate?", options=["Yes", "No"])
     assert ans == "No"
 
     # 4. Notice period / Immediate availability
-    ans, rule = kb.resolve_screening_question(
+    ans, _rule = kb.resolve_screening_question(
         "When can you start?",
         options=["Immediately", "In 2 weeks", "In 1 month"],
     )

@@ -11,28 +11,24 @@ from __future__ import annotations
 
 import json
 import logging
-import math
-import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import httpx
+from sqlalchemy.orm import Session
+
 try:
     import numpy as np
 except ImportError:
     np = None
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from improvement_kernel.runtime.runner import ImprovementRuntime, RunContext
 from improvement_kernel.storage.db import (
     enqueue_job,
     get_current_champion,
     record_evaluation,
-    record_run,
-    record_trace_spans,
 )
-from improvement_kernel.storage.models import KernelRun, RunStatus, TraceSpan
+from improvement_kernel.storage.models import KernelRun, RunStatus
 
 logger = logging.getLogger("improvement_kernel.adapters.fidelis")
 
@@ -69,10 +65,10 @@ class FidelisAdapter:
     def start_restoration_run(
         self,
         image_id: str,
-        input_resolution: Tuple[int, int],
+        input_resolution: tuple[int, int],
         target_scale: int = 4,
         content_type: str = "photograph",
-        extra_inputs: Optional[Dict[str, Any]] = None,
+        extra_inputs: dict[str, Any] | None = None,
     ) -> RunContext:
         """Start a traced restoration run with active champion version."""
         champion = get_current_champion(self.session, self.project)
@@ -95,7 +91,7 @@ class FidelisAdapter:
         self,
         ctx: RunContext,
         tile_index: int,
-        tile_coords: Tuple[int, int, int, int],
+        tile_coords: tuple[int, int, int, int],
         tile_strategy: str,
         execution_time_ms: float,
         vram_peak_mb: float = 0.0,
@@ -133,7 +129,7 @@ class FidelisAdapter:
             if ssim_score < 0.85:
                 span.record_error("STRUCTURAL_DEGRADATION", f"SSIM score {ssim_score} below acceptance threshold 0.85")
 
-    def evaluate_restoration_trace(self, trace_payload: Dict[str, Any]) -> Dict[str, Any]:
+    def evaluate_restoration_trace(self, trace_payload: dict[str, Any]) -> dict[str, Any]:
         """Evaluate a completed restoration trace emitted by Fidelis against the 3-Tier Evaluation Framework."""
         image_id = str(trace_payload.get("image_id", "img_unknown"))
         in_dims = trace_payload.get("input_dimensions", [256, 256])
@@ -141,7 +137,6 @@ class FidelisAdapter:
         scale = int(trace_payload.get("scale", 4))
         content_type = str(trace_payload.get("content_type", "photograph"))
         model_profile = str(trace_payload.get("model_profile", "Smart_Balanced"))
-        tile_size = int(trace_payload.get("tile_size", 512))
         has_exif = bool(trace_payload.get("has_exif", False))
         exif_preserved = bool(trace_payload.get("exif_preserved", True))
         zero_black_tiles = bool(trace_payload.get("zero_black_tiles", True))
@@ -346,20 +341,20 @@ class FidelisAdapter:
         image_id: str,
         content_type: str,
         model_profile: str,
-        artifacts: List[str],
+        artifacts: list[str],
         ssim: float,
         psnr: float,
         ollama_url: str = "http://127.0.0.1:11434/api/generate",
         model: str = "llama3.2:3b",
         timeout_sec: float = 3.0,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Judge hallucination and artifacts: plastic skin, oversharpened ringing, mutated text."""
         # Evidence description
         evidence = (
             f"Image: {image_id} (Type: {content_type})\n"
             f"Model Profile: {model_profile}\n"
             f"Metrics: PSNR={psnr:.1f}dB, SSIM={ssim:.3f}\n"
-            f"Detected Heuristic Artifacts: {artifacts if artifacts else 'None'}\n"
+            f"Detected Heuristic Artifacts: {artifacts or 'None'}\n"
         )
 
         # 1. Attempt LLM/Vision Judge via local Ollama
@@ -398,8 +393,8 @@ class FidelisAdapter:
                     "detected_artifacts": detected,
                     "failure_code": fc,
                 }
-        except Exception:
-            pass
+        except (httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            logger.debug("Fidelis Ollama judge skipped: %s", exc)
 
         # 2. Deterministic Visual Rubric Fallback
         skin_score = 1.0

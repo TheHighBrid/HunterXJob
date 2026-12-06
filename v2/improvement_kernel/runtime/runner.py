@@ -12,10 +12,10 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any, Generator
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -153,7 +153,7 @@ class RunContext:
         try:
             serialized = json.dumps(output, sort_keys=True)
             self.output_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        except Exception:
+        except (TypeError, ValueError):
             self.output_hash = hashlib.sha256(str(output).encode("utf-8")).hexdigest()
 
     def add_artifact(self, uri: str) -> None:

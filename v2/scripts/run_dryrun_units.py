@@ -31,10 +31,8 @@ import asyncio
 import http.server
 import json
 import logging
-import os
 import sys
 import threading
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,8 +41,7 @@ V2_DIR = Path(__file__).resolve().parents[1]
 if str(V2_DIR) not in sys.path:
     sys.path.insert(0, str(V2_DIR))
 
-from app.browser_filler import fill_application_form
-from app.truth_guard import audit_form_answers, enforce_answer_truthfulness
+DEFAULT_DRYRUN_DIR = Path("./data/dryruns")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("hunterx.dryrun_new_units")
@@ -217,6 +214,8 @@ async def _run_single_dryrun(
     headless: bool,
     pause_sec: int,
 ) -> dict:
+    from app.browser_filler import fill_application_form
+
     platform = unit["platform"]
     url = f"{base_url}{unit['fixture']}"
     answers = dict(unit["answers"])
@@ -256,7 +255,7 @@ async def run_all_dryruns(
     out_dir: Path | None = None,
 ) -> dict:
     server, base_url = _start_fixture_server()
-    out = out_dir or Path("/tmp/hunterx_dryruns")
+    out = out_dir or DEFAULT_DRYRUN_DIR
     out.mkdir(parents=True, exist_ok=True)
 
     # Prepare dummy resume
@@ -290,12 +289,12 @@ async def run_all_dryruns(
     return dossier
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="HunterXJob v2 Dry-Run Verification on Newly Added Units")
     parser.add_argument("--headed", action="store_true", help="run browser visibly to inspect form filling")
     parser.add_argument("--pause", type=int, default=2, help="pause duration in seconds between actions in headed mode")
-    parser.add_argument("--out", type=Path, default=Path("/tmp/hunterx_dryruns"), help="output directory for screenshots and report")
-    args = parser.parse_args()
+    parser.add_argument("--out", type=Path, default=DEFAULT_DRYRUN_DIR, help="output directory for screenshots and report")
+    args = parser.parse_args(argv)
 
     print("\n" + "=" * 76)
     print("      HUNTERXJOB v2 | AUTOMATED DRY-RUN VERIFICATION ON NEW UNITS")

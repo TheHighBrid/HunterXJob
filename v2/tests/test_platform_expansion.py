@@ -10,7 +10,6 @@ Validates:
 from __future__ import annotations
 
 import httpx
-import pytest
 
 from app.adapter_runtime import (
     ADAPTER_CATALOG,
@@ -19,28 +18,21 @@ from app.adapter_runtime import (
     platform_for_job,
 )
 from app.breezy_form import (
-    BreezyJobRef,
-    breezy_ref_for_job,
     parse_breezy_payload,
     parse_breezy_ref,
 )
 from app.config import Settings
-from app.discovery import configured_sources, workable_jobs, breezy_jobs, recruitee_jobs
+from app.discovery import configured_sources
 from app.form_engine import ControlType
-from app.models import AdapterMaturity
 from app.real_forms import SUPPORTED_PLATFORMS, LiveFormProvider
 from app.recruitee_form import (
-    RecruiteeJobRef,
     parse_recruitee_payload,
     parse_recruitee_ref,
-    recruitee_ref_for_job,
 )
 from app.submission_engine import SUBMIT_BUTTON_SELECTORS
 from app.workable_form import (
-    WorkableJobRef,
     parse_workable_payload,
     parse_workable_ref,
-    workable_ref_for_job,
 )
 
 

@@ -29,7 +29,6 @@ from improvement_kernel.storage.models import (
     DefectCluster,
     DefectStatus,
     KernelRun,
-    PromotionRecord,
     VersionStatus,
 )
 
@@ -76,7 +75,7 @@ class ContinuousImprovementLoop:
 
     def backfill_historical_applications(self, limit: int = 50) -> int:
         """Backfill existing Application records into KernelRun traces if unrecorded."""
-        from app.models import Application, Job
+        from app.models import Application
 
         apps = (
             self.session.query(Application)
@@ -89,7 +88,6 @@ class ContinuousImprovementLoop:
         for app in apps:
             if app.id in existing_run_ids:
                 continue
-            job = self.session.get(Job, app.job_id)
             status = "failed" if app.last_error else "succeeded"
             run = KernelRun(
                 id=app.id,

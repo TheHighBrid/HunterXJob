@@ -13,6 +13,7 @@ Factual explanation string MUST precede numeric score generation to eliminate qu
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from dataclasses import dataclass
@@ -99,7 +100,7 @@ def evaluate_tier3_judge(
             rationale = parsed.get("factual_rationale", "LLM Judge evaluation completed.")
             passed = parsed.get("passed", overall >= 0.75)
             return Tier3JudgeResult(score=overall, scores=scores, passed=passed, rationale=rationale)
-    except Exception as exc:
+    except (httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.debug("Ollama judge unavailable or timed out (%s), using calibrated heuristic judge", exc)
 
     # 2. Calibrated Heuristic Fallback
@@ -110,10 +111,8 @@ def evaluate_tier3_judge(
         for s in spans:
             attrs = {}
             if getattr(s, "attributes_json", None):
-                try:
+                with contextlib.suppress(json.JSONDecodeError, TypeError):
                     attrs = json.loads(s.attributes_json) if isinstance(s.attributes_json, str) else s.attributes_json
-                except Exception:
-                    pass
             if "dpi_300_unmasked_pixel_diff" in attrs:
                 max_pixel_diff_300dpi = max(max_pixel_diff_300dpi, float(attrs["dpi_300_unmasked_pixel_diff"]))
         visual_score = 1.0 if max_pixel_diff_300dpi == 0.0 else max(0.0, 1.0 - max_pixel_diff_300dpi * 100.0)

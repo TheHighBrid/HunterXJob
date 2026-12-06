@@ -8,13 +8,13 @@ Zero unsupported affirmative claims and zero duplicate submissions in the test c
 """
 
 import hashlib
-import json
 import threading
 from datetime import UTC, datetime, timedelta
-
-from sqlalchemy import select
+from pathlib import Path
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.answer_vault import (
     AnswerRecord,
@@ -32,8 +32,6 @@ from app.truth_guard import (
     is_prefer_not_to_answer,
     resolve_negated_boolean,
 )
-from app.vault_store import upsert_answer
-
 
 # ---------------------------------------------------------------------------
 # AnswerVault: booleans including false
@@ -101,7 +99,7 @@ def test_negated_sponsorship_resolves_inverted():
 
 def test_negated_sponsorship_affirmative_when_foreign():
     """Negated phrasing with foreign jurisdiction resolves to negative default."""
-    value, reason = resolve_negated_boolean(
+    value, _reason = resolve_negated_boolean(
         key="sponsorship_required",
         label_text="Will you require sponsorship?",
         affirmative_value=True,
@@ -306,7 +304,7 @@ def test_vault_concurrent_put_and_resolve():
                     source=AnswerSource.USER,
                 ))
                 _ = vault.resolve(FieldRequest(key=f"{prefix}_{i}"))
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:  # pragma: no cover  # noqa: BLE001
             errors.append(exc)
 
     threads = [threading.Thread(target=worker, args=(f"t{t}",)) for t in range(5)]
@@ -359,19 +357,17 @@ def test_truth_guard_allows_verified_cpa():
 
 def test_attempt_key_deterministic():
     """Same applicant+requisition always produces the same attempt key."""
-    import hashlib
-    key1 = hashlib.sha256("applicant1:req123".encode("utf-8")).hexdigest()
-    key2 = hashlib.sha256("applicant1:req123".encode("utf-8")).hexdigest()
+    key1 = hashlib.sha256(b"applicant1:req123").hexdigest()
+    key2 = hashlib.sha256(b"applicant1:req123").hexdigest()
     assert key1 == key2
     assert len(key1) == 64
 
 
 def test_attempt_key_unique_per_pair():
     """Different applicant+requisition pairs produce different keys."""
-    import hashlib
-    key1 = hashlib.sha256("applicant1:req123".encode("utf-8")).hexdigest()
-    key2 = hashlib.sha256("applicant2:req123".encode("utf-8")).hexdigest()
-    key3 = hashlib.sha256("applicant1:req456".encode("utf-8")).hexdigest()
+    key1 = hashlib.sha256(b"applicant1:req123").hexdigest()
+    key2 = hashlib.sha256(b"applicant2:req123").hexdigest()
+    key3 = hashlib.sha256(b"applicant1:req456").hexdigest()
     assert key1 != key2
     assert key1 != key3
 
@@ -426,7 +422,9 @@ def test_upsert_answer_v7_fields():
 def _make_db(path=None):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.db import Base
+
     url = f"sqlite:///{path}" if path else "sqlite:///:memory:"
     engine = create_engine(url)
     Base.metadata.create_all(engine)
@@ -435,7 +433,8 @@ def _make_db(path=None):
 
 
 def _make_job_app(db):
-    from app.models import Job, Application, PipelineStage
+    from app.models import Application, Job, PipelineStage
+
     job = Job(source="ashby", external_id="req-123", title="Fraud Analyst",
               company="Maplebank", url="https://jobs.ashbyhq.com/maplebank/req-123",
               stage=PipelineStage.ready_to_apply.value)
@@ -452,10 +451,10 @@ def _make_job_app(db):
 
 def test_confirmed_submission_cannot_be_claimed_again():
     """Once confirmed, the attempt key cannot be re-claimed for a new submission."""
-    from app.pipeline import _claim_attempt_key
+    from app.pipeline import _claim_attempt_key, _finalize_attempt
+
     db = _make_db()
     job, app = _make_job_app(db)
-    from app.pipeline import _finalize_attempt
 
     # First claim succeeds
     attempt = _claim_attempt_key(db, applicant_id=app.id, requisition_id=job.external_id,
@@ -466,12 +465,9 @@ def test_confirmed_submission_cannot_be_claimed_again():
     _finalize_attempt(db, attempt, state="confirmed")
 
     # Re-claim should fail because confirmed is terminal
-    try:
+    with pytest.raises(RuntimeError, match="cannot submit a duplicate application"):
         _claim_attempt_key(db, applicant_id=app.id, requisition_id=job.external_id,
                             job=job, application=app)
-        assert False, "Expected RuntimeError for re-claiming confirmed attempt"
-    except RuntimeError as exc:
-        assert "cannot submit a duplicate application" in str(exc)
 
 
 def test_unknown_submission_goes_to_reconciliation():
@@ -490,21 +486,18 @@ def test_unknown_submission_goes_to_reconciliation():
     assert attempt2.claim_state == "claimed"
 
 
-def test_concurrent_workers_cannot_both_submit():
+def test_concurrent_workers_cannot_both_submit(tmp_path: Path):
     """Only one worker can claim the attempt key; the second gets RuntimeError."""
+    from app.models import Application, Job, PipelineStage
     from app.pipeline import _claim_attempt_key
-    import threading
-    import tempfile
-    import os
 
-    tmp_path = tempfile.mktemp(suffix=".db")
+    db_path = tmp_path / "concurrent.db"
     job_id = None
     app_id = None
     external_id = None
 
     # Set up shared data using the main thread's session
-    main_db = _make_db(tmp_path)
-    from app.models import Job, Application, PipelineStage
+    main_db = _make_db(db_path)
     job = Job(source="ashby", external_id="req-123", title="Fraud Analyst",
               company="Maplebank", url="https://jobs.ashbyhq.com/maplebank/req-123",
               stage=PipelineStage.ready_to_apply.value)
@@ -525,18 +518,15 @@ def test_concurrent_workers_cannot_both_submit():
     barrier = threading.Barrier(5)
 
     def worker():
-        db = _make_db(tmp_path)
+        db = _make_db(db_path)
         try:
-            from app.models import Job as JobModel, Application as AppModel
-            j = db.get(JobModel, job_id)
-            a = db.get(AppModel, app_id)
+            j = db.get(Job, job_id)
+            a = db.get(Application, app_id)
             barrier.wait()  # synchronize all workers to start together
             attempt = _claim_attempt_key(db, applicant_id=str(app_id), requisition_id=external_id,
                                           job=j, application=a)
             results.append(("success", attempt.claim_state))
-        except RuntimeError as exc:
-            results.append(("blocked", str(exc)))
-        except Exception as exc:  # IntegrityError surfaced as other exceptions
+        except (RuntimeError, IntegrityError) as exc:
             results.append(("blocked", str(exc)))
         finally:
             db.close()
@@ -547,8 +537,6 @@ def test_concurrent_workers_cannot_both_submit():
     for t in threads:
         t.join()
 
-    os.unlink(tmp_path)
-
     successes = [r for r in results if r[0] == "success"]
     blocked = [r for r in results if r[0] == "blocked"]
     assert len(successes) == 1, f"Expected exactly 1 success, got {len(successes)}: {results}"
@@ -557,7 +545,7 @@ def test_concurrent_workers_cannot_both_submit():
 
 def test_dry_run_does_not_consume_live_claim():
     """A dry-run apply does not change the attempt claim state."""
-    from app.pipeline import _claim_attempt_key, _finalize_attempt
+    from app.pipeline import _claim_attempt_key
     db = _make_db()
     job, app = _make_job_app(db)
 
@@ -613,14 +601,11 @@ def test_exact_dropdown_selection_survives_readback():
 # Phase 1: Crash recovery - submission lost after server accepted
 # ---------------------------------------------------------------------------
 
-def test_crash_after_accept_before_receipt_reconciles_to_one_submission():
+def test_crash_after_accept_before_receipt_reconciles_to_one_submission(tmp_path: Path):
     """Simulate crash: portal accepted submission (HTTP 200) but receipt not saved.
     On restart, reconcile against candidate history and prove exactly one submission."""
-    import tempfile, os
-    from unittest.mock import patch
-
-    tmp_path = tempfile.mktemp(suffix=".db")
-    db = _make_db(tmp_path)
+    db_path = tmp_path / "crash_recovery.db"
+    db = _make_db(db_path)
     job, app = _make_job_app(db)
 
     # Track how many times the mock portal receives a submission
@@ -672,16 +657,13 @@ def test_crash_after_accept_before_receipt_reconciles_to_one_submission():
     assert submission_count == 1, f"Expected exactly 1 portal submission, got {submission_count}"
 
     db.close()
-    os.unlink(tmp_path)
 
 
-def test_retry_after_unknown_does_not_duplicate_submission():
+def test_retry_after_unknown_does_not_duplicate_submission(tmp_path: Path):
     """After an unknown submission, retry checks candidate history before submitting again.
     The mock portal must receive exactly one submission total."""
-    import tempfile, os
-
-    tmp_path = tempfile.mktemp(suffix=".db")
-    db = _make_db(tmp_path)
+    db_path = tmp_path / "retry_unknown.db"
+    db = _make_db(db_path)
     job, app = _make_job_app(db)
 
     submission_count = 0
@@ -714,4 +696,3 @@ def test_retry_after_unknown_does_not_duplicate_submission():
     assert submission_count == 1, f"Expected exactly 1 submission, got {submission_count}"
 
     db.close()
-    os.unlink(tmp_path)

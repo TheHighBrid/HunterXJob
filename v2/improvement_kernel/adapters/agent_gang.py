@@ -95,6 +95,7 @@ class AgentGangAdapter:
     def evaluate_swarm_trace(self, trace_payload: dict[str, Any]) -> dict[str, Any]:
         """Evaluate a multi-agent swarm task execution trace against 3-tier invariants."""
         import uuid
+
         from improvement_kernel.storage.db import record_evaluation, record_run
 
         task_id = str(trace_payload.get("task_id") or f"task_{uuid.uuid4().hex[:8]}")

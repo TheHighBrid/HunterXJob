@@ -2,22 +2,19 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db import Base, engine as default_engine
+from app.db import Base
+from app.db import engine as default_engine
 from improvement_kernel.storage.models import (
     AgentVersion,
-    DefectCluster,
     ImprovementJob,
     JobStatus,
     KernelEvaluation,
     KernelRun,
-    PromotionRecord,
-    RunStatus,
     TraceSpan,
     VersionStatus,
     utcnow,

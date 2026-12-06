@@ -249,6 +249,7 @@ class PeditAdapter:
     def evaluate_pdf_trace(self, trace_payload: dict[str, Any]) -> dict[str, Any]:
         """Evaluate a PDF transformation trace against Tier 1, 2, and 3 invariants."""
         import uuid
+
         from improvement_kernel.storage.db import record_evaluation, record_run
 
         doc_id = str(trace_payload.get("doc_id") or f"doc_{uuid.uuid4().hex[:8]}")

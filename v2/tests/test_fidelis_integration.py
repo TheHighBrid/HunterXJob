@@ -12,17 +12,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
 from app.db import Base
 from improvement_kernel.adapters.fidelis import FidelisAdapter
 from improvement_kernel.clustering.clusterer import cluster_run_failure
-from improvement_kernel.evaluations.engine import grade_run
 from improvement_kernel.optimizer.synthesizer import CandidateSynthesizer
-from improvement_kernel.storage.db import get_current_champion, record_run
-from improvement_kernel.storage.models import AgentVersion, DefectCluster, KernelRun, RunStatus, TraceSpan, VersionStatus
+from improvement_kernel.storage.models import AgentVersion, KernelRun, RunStatus, TraceSpan, VersionStatus
 
 
 @pytest.fixture
@@ -61,7 +60,7 @@ def test_fidelis_golden_dataset_has_20_plus_cases():
     assert golden_path.is_file(), f"Golden cases file missing at {golden_path}"
 
     cases = []
-    with open(golden_path, "r", encoding="utf-8") as f:
+    with open(golden_path, encoding="utf-8") as f:
         for line in f:
             if line.strip():
                 cases.append(json.loads(line))

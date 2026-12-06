@@ -118,7 +118,7 @@ def _compile_pattern_from_phrase(phrase: str) -> re.Pattern[str]:
     escaped = re.escape(phrase.strip("? .!"))
     # Allow whitespace and punctuation flexibility
     pattern_str = r"\b" + re.sub(r"\\\s+", r"\\s+", escaped) + r"\b"
-    return re.compile(pattern_str, re.I)
+    return re.compile(pattern_str, re.IGNORECASE)
 
 
 def load_master_policy(path: Path | str | None = None, *, force_reload: bool = False) -> MasterAnswerPolicy:
@@ -148,7 +148,7 @@ def load_master_policy(path: Path | str | None = None, *, force_reload: bool = F
         for q in raw_questions:
             try:
                 compiled.append(_compile_pattern_from_phrase(q))
-            except Exception as e:
+            except re.error as e:
                 logger.debug("Failed compiling pattern for %r: %s", q, e)
 
         item = PolicyQuestionItem(

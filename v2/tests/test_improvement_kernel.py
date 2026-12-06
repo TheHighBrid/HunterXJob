@@ -2,22 +2,19 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
 from app.db import Base
 from improvement_kernel import (
     AgentHarness,
-    AgentVersion,
     CandidateSynthesizer,
     ContinuousImprovementLoop,
     DefectClusterer,
     EvaluationEngine,
     FailureCategory,
-    HunterXJobAdapter,
     ImprovementRuntime,
     PromotionDecision,
     PromotionGate,
@@ -27,18 +24,10 @@ from improvement_kernel import (
     get_current_champion,
     init_kernel_db,
 )
-from improvement_kernel.clustering.analyzer import analyze_causal_root_cause
-from improvement_kernel.clustering.clusterer import cluster_run_failure
-from improvement_kernel.evaluations.tier1 import evaluate_tier1_invariants
-from improvement_kernel.evaluations.tier2 import evaluate_tier2_metrics
-from improvement_kernel.evaluations.tier3 import evaluate_tier3_judge
-from improvement_kernel.evaluations.promotion import compute_cohens_d, compute_wilcoxon_signed_rank
 from improvement_kernel.storage.models import (
     DefectCluster,
     DefectStatus,
     KernelRun,
-    RunStatus,
-    TraceSpan,
     VersionStatus,
 )
 
@@ -99,6 +88,7 @@ def test_harness_patching_and_diff():
     assert "selectors" in diff
     assert "input#_custom_ashby_location" in patched.selectors["ashby"]["location"]
     assert patched.config_hash != orig_config_hash
+    assert patched.prompt_hash == orig_prompt_hash
 
 
 def test_tier1_truth_guard_circuit_breaker(in_memory_db):

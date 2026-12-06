@@ -9,6 +9,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
+from app.models import AnswerPolicy
+from app.profile import verified_profile
+from app.profile_vault import profile_records
+
+logger = logging.getLogger(__name__)
+
 
 def _parse_dt(value: Any) -> datetime | None:
     if value is None or value == "":
@@ -43,12 +50,6 @@ def _parse_fact_ids(value: Any) -> list[str] | None:
         return items or None
     return None
 
-from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
-from app.models import AnswerPolicy
-from app.profile import verified_profile
-from app.profile_vault import profile_records
-
-logger = logging.getLogger(__name__)
 
 # Stored policy keys that also populate classifier vault keys when those keys
 # were not set more specifically.
@@ -208,9 +209,9 @@ def load_vault(db: Session, scope: str | Iterable[str] = "global", *, profile: b
             source = AnswerSource.USER
         elif source_str in {"policy", "master_policy"}:
             source = AnswerSource.POLICY
-        elif source_str in {"resume"}:
+        elif source_str == "resume":
             source = AnswerSource.RESUME
-        elif source_str in {"generated"}:
+        elif source_str == "generated":
             source = AnswerSource.GENERATED
         else:
             try:

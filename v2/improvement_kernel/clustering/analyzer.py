@@ -5,6 +5,7 @@ upstream root causes from downstream symptoms.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -50,12 +51,10 @@ def analyze_causal_root_cause(run: Any, spans: list[Any]) -> CausalDiagnosis:
         out = getattr(s, "output_json", None)
         is_guardrail_fail = False
         if out and "verify_guardrail" in getattr(s, "name", ""):
-            try:
+            with contextlib.suppress(json.JSONDecodeError, TypeError, AttributeError):
                 data = json.loads(out) if isinstance(out, str) else out
                 if not data.get("passed", True):
                     is_guardrail_fail = True
-            except Exception:
-                pass
 
         if err or is_guardrail_fail:
             earliest_failing_span = s
@@ -80,13 +79,11 @@ def analyze_causal_root_cause(run: Any, spans: list[Any]) -> CausalDiagnosis:
             for attr_f in ("input_json", "attributes_json"):
                 raw = getattr(s, attr_f, None)
                 if raw:
-                    try:
+                    with contextlib.suppress(json.JSONDecodeError, TypeError):
                         d = json.loads(raw) if isinstance(raw, str) else raw
                         if isinstance(d, dict) and "content_type" in d:
                             content_type = d["content_type"]
                             break
-                    except Exception:
-                        pass
         if "portrait" in err_msg.lower():
             content_type = "low_light_portrait"
         elif "text" in err_msg.lower() or "glyph" in err_msg.lower():

@@ -10,7 +10,7 @@ from app.question_catalog import (
 
 def test_normalize_text():
     assert normalize_text("  Montréal,  Québec! ") == "montreal quebec"
-    assert normalize_text("It’s a ‘great’ role…") == "it's a 'great' role"
+    assert normalize_text("It\u2019s a \u2018great\u2019 role\u2026") == "it's a 'great' role"
     assert normalize_text("C++ & C# / .NET") == "c++ c# / .net"
     assert normalize_text(None) == ""
 

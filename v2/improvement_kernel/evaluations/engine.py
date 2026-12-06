@@ -1,9 +1,9 @@
 """Evaluation Engine coordinating Tier 1, Tier 2, and Tier 3 grading."""
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass
-from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -49,11 +49,9 @@ def grade_run(session: Session, run_id: str) -> RunGradingResult:
         }
         for s in spans:
             if s.attributes_json:
-                try:
+                with contextlib.suppress(json.JSONDecodeError, TypeError):
                     attrs = json.loads(s.attributes_json)
                     payload.update(attrs)
-                except Exception:
-                    pass
         res = adapter.evaluate_restoration_trace(payload)
         return RunGradingResult(
             run_id=run_id,

@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from improvement_kernel.runtime.runner import ImprovementRuntime, RunContext
@@ -37,7 +38,7 @@ class HunterXJobAdapter:
         try:
             champion = get_current_champion(self.session, self.project)
             agent_ver = champion.version if champion else "v2.0.0-champion"
-        except Exception:
+        except (SQLAlchemyError, RuntimeError):
             agent_ver = "v2.0.0-champion"
 
         inputs = {

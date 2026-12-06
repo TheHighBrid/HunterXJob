@@ -65,7 +65,7 @@ def test_process_inbound_recruiter_invitation(test_profile):
 
 
 def test_process_inbound_assessment(test_profile):
-    contact, record = process_inbound_recruiter_interaction(
+    _contact, record = process_inbound_recruiter_interaction(
         test_profile,
         sender_email="talent@wealthsimple.com",
         sender_name="Talent Team",

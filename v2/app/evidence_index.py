@@ -11,12 +11,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
 
-from app.profile import Fact, VerifiedProfile
+from app.profile import VerifiedProfile
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
-_MONTH_RE = re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\b|\d{4}-\d{2}", re.I)
+_MONTH_RE = re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\b|\d{4}-\d{2}", re.IGNORECASE)
 
 
 @dataclass(slots=True)

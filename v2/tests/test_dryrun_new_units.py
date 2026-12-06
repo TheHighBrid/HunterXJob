@@ -31,16 +31,16 @@ import threading
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 from app.autonomous_loop import AutonomousConfig, AutonomousRunner
 from app.browser_filler import fill_application_form
 from app.db import Base
 from app.form_engine import ControlType, FormControl
 from app.greenhouse_form import RealForm
-from app.models import Application, Job, PipelineEvent, PipelineStage
+from app.models import Job, PipelineEvent, PipelineStage
 from app.truth_guard import audit_form_answers, enforce_answer_truthfulness
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 

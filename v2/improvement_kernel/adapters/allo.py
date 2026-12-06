@@ -9,11 +9,9 @@ Evaluates:
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import uuid
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -76,7 +74,6 @@ class AlloAdapter:
         turns = trace_payload.get("turns", [])
         session_duration_ms = trace_payload.get("session_duration_ms", 0)
         connection_drops = int(trace_payload.get("connection_drops_count", 0))
-        disconnect_reason = trace_payload.get("disconnect_reason", "normal")
         voice_name = trace_payload.get("voice_name", "Aoede")
         champion = get_current_champion(self.session, self.project)
 
@@ -220,7 +217,7 @@ class AlloAdapter:
 
         # Persist Run & Evaluation Record in DB
         eval_run_id = f"{call_id}_{uuid.uuid4().hex[:8]}"
-        run_record = record_run(
+        record_run(
             session=self.session,
             run_id=eval_run_id,
             trace_id=f"trace_{call_id}",

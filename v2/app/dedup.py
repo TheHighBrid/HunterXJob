@@ -389,7 +389,11 @@ def duplicate_guard(db: Session, job: Job, action: str) -> str | None:
     # If this job or any linked role was already submitted, block submission
     submitted = db.execute(
         select(Application.job_id).join(SubmissionEvidence, SubmissionEvidence.application_id == Application.id)
-        .where(Application.job_id.in_(others | {job.id}), SubmissionEvidence.kind == "submission", SubmissionEvidence.sufficient == True)
+        .where(
+            Application.job_id.in_(others | {job.id}),
+            SubmissionEvidence.kind == "submission",
+            SubmissionEvidence.sufficient.is_(True),
+        )
     ).first()
     if submitted:
         return f"already submitted to role {submitted[0]}; refusing to {action.replace('_', '-')} again"

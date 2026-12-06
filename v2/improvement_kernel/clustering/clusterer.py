@@ -5,6 +5,7 @@ failures into immutable replay test cases in evals/hunterxjob/replay_cases.jsonl
 """
 from __future__ import annotations
 
+import contextlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,10 +45,8 @@ def cluster_run_failure(
     if cluster:
         cluster.occurrences_count += 1
         run_ids = []
-        try:
+        with contextlib.suppress(json.JSONDecodeError, TypeError):
             run_ids = json.loads(cluster.example_run_ids_json)
-        except Exception:
-            pass
         if run_id not in run_ids:
             run_ids.append(run_id)
         cluster.example_run_ids_json = json.dumps(run_ids[-10:])
@@ -106,10 +105,8 @@ def _record_replay_case(run: Any, diagnosis: Any, target_path: Path) -> None:
     if target_path.exists():
         for line in target_path.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                try:
+                with contextlib.suppress(json.JSONDecodeError, TypeError):
                     existing_cases.append(json.loads(line))
-                except Exception:
-                    pass
 
     # Don't duplicate signature if already in replay cases
     if not any(c.get("pattern_signature") == diagnosis.pattern_signature for c in existing_cases):

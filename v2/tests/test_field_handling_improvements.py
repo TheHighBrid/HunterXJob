@@ -15,7 +15,6 @@ from app.ashby_form import _PATH_KEYS
 from app.form_engine import ControlType, FormControl, phone_values_equivalent, verify_filled
 from app.greenhouse_form import classify_question
 
-
 # --- 1. Phone number normalization & digit equivalence ------------------------
 
 @pytest.mark.parametrize("actual, expected, expected_result", [
@@ -112,6 +111,6 @@ def test_bracketed_aria_id_selector_syntax():
     ("Soumettre ma candidature", "live"),
 ])
 def test_bilingual_liveness_markers(body, expected_status):
-    from app.liveness import Liveness, classify_liveness
+    from app.liveness import classify_liveness
     res = classify_liveness(200, "https://example.com/job", body)
     assert res.status.value == expected_status

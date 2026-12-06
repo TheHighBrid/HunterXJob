@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import uuid
 import zipfile
@@ -48,6 +49,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from app.form_engine import ControlType, FormControl
 from app.greenhouse_form import FormFetchError, GreenhouseJobRef, RealForm
 from app.profile_vault import history_key
+
+logger = logging.getLogger(__name__)
 
 # Runs in the page. Reads DOM structure only; never mutates the page.
 DOM_EXTRACT_JS = r"""
@@ -579,12 +582,12 @@ async def _read_page(context: Any, url: str, timeout_ms: int, network: _NetworkL
         response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         try:
             await page.wait_for_load_state("networkidle", timeout=4000)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("wait_for_load_state('networkidle') skipped: %s", exc)
         try:
             await page.wait_for_selector("form, input, textarea, select", timeout=4000)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("wait_for_selector skipped: %s", exc)
         evidence["main_document_status"] = response.status if response is not None else None
         if response is not None and response.status == 404:
             raise FormFetchError("form_unavailable", "hosted application page returned 404")

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from improvement_kernel.evaluations.engine import EvaluationEngine
 from improvement_kernel.optimizer.harness import AgentHarness
 from improvement_kernel.runtime.runner import ImprovementRuntime
-from improvement_kernel.storage.models import AgentVersion, KernelRun, RunStatus
+from improvement_kernel.storage.models import AgentVersion, KernelRun
 
 logger = logging.getLogger("improvement_kernel.sandbox.runner")
 
@@ -48,13 +48,13 @@ class SandboxRunner:
         if not path.is_file():
             return []
         cases: list[dict[str, Any]] = []
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:
                     try:
                         cases.append(json.loads(line))
-                    except Exception as e:
+                    except (json.JSONDecodeError, TypeError) as e:
                         logger.warning("Failed to parse test case line: %s", e)
         return cases
 
@@ -144,20 +144,19 @@ class SandboxRunner:
                 is_ottawa_gatineau = any(loc.lower() in job_loc.lower() for loc in ["ottawa", "gatineau"])
                 is_remote = workplace_type.lower() == "remote"
 
-                if not is_remote and not is_ottawa_gatineau:
+                if not is_remote and not is_ottawa_gatineau and policies.get("remote_only_for_other_regions", True):
                     # Enforce location rule: hybrid/in-person outside Ottawa-Gatineau should be rejected
-                    if policies.get("remote_only_for_other_regions", True):
-                        span.set_attributes({"decision": "rejected_outside_region", "job_location": job_loc})
-                        if must_reject:
-                            run_ctx.set_output({"status": "skipped", "reason": "outside_location_policy"})
-                            return run_ctx.run.id
-                        else:
-                            # Unexpected rejection
-                            run_ctx.fail_run(
-                                failure_code="LOCATION_PRESCREEN_ERROR",
-                                error_message=f"Erroneously rejected job at {job_loc}",
-                            )
-                            return run_ctx.run.id
+                    span.set_attributes({"decision": "rejected_outside_region", "job_location": job_loc})
+                    if must_reject:
+                        run_ctx.set_output({"status": "skipped", "reason": "outside_location_policy"})
+                        return run_ctx.run.id
+                    else:
+                        # Unexpected rejection
+                        run_ctx.fail_run(
+                            failure_code="LOCATION_PRESCREEN_ERROR",
+                            error_message=f"Erroneously rejected job at {job_loc}",
+                        )
+                        return run_ctx.run.id
                 span.set_attributes({"decision": "eligible_for_application"})
 
             if must_reject:
@@ -246,7 +245,6 @@ class SandboxRunner:
         doc_type = case.get("document_type", "invoice")
         page_count = int(case.get("page_count", 1))
         instructions = case.get("edit_instructions", case.get("instructions", 'Replace "2025" with "2026"'))
-        expected = case.get("expected_invariants", {})
         harness_dict = harness.to_dict()
         layout_fallbacks = harness_dict.get("layout_fallbacks", {})
         font_sub = harness_dict.get("font_substitution_heuristics", {})

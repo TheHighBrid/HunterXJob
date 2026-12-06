@@ -8,9 +8,9 @@ from improvement_kernel.adapters.hunterxjob import HunterXJobAdapter
 from improvement_kernel.adapters.pedit import PeditAdapter
 
 __all__ = [
-    "HunterXJobAdapter",
+    "AgentGangAdapter",
     "AlloAdapter",
     "FidelisAdapter",
+    "HunterXJobAdapter",
     "PeditAdapter",
-    "AgentGangAdapter",
 ]

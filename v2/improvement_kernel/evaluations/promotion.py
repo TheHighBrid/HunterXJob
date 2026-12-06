@@ -11,11 +11,10 @@ from __future__ import annotations
 import enum
 import math
 from dataclasses import dataclass
-from typing import Any
 
 from sqlalchemy.orm import Session
 
-from improvement_kernel.storage.models import AgentVersion, PromotionRecord, VersionStatus
+from improvement_kernel.storage.models import PromotionRecord
 
 
 class PromotionDecision(str, enum.Enum):
@@ -67,8 +66,8 @@ def compute_wilcoxon_signed_rank(differences: list[float]) -> float:
             ranks.append(avg_rank)
         i = j
 
-    w_plus = sum(r for r, d in zip(ranks, sorted_diffs) if d > 0)
-    w_minus = sum(r for r, d in zip(ranks, sorted_diffs) if d < 0)
+    w_plus = sum(r for r, d in zip(ranks, sorted_diffs, strict=True) if d > 0)
+    w_minus = sum(r for r, d in zip(ranks, sorted_diffs, strict=True) if d < 0)
     w = min(w_plus, w_minus)
 
     mean_w = n * (n + 1) / 4.0
@@ -143,10 +142,10 @@ class PromotionGate:
 
         champ_slice = champion_scores[:n]
         chall_slice = challenger_scores[:n]
-        diffs = [c - ch for c, ch in zip(chall_slice, champ_slice)]
+        diffs = [c - ch for c, ch in zip(chall_slice, champ_slice, strict=True)]
 
         # Zero-regression check on benchmark cases
-        regressions = sum(1 for c, ch in zip(chall_slice, champ_slice) if (ch >= 0.70 and ch - c > 0.05))
+        regressions = sum(1 for c, ch in zip(chall_slice, champ_slice, strict=True) if (ch >= 0.70 and ch - c > 0.05))
         if regressions > 0:
             return PromotionGateResult(
                 decision=PromotionDecision.reject,

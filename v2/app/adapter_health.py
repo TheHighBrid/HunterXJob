@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import logging
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Application, Job, PipelineStage, ReviewTask, SubmissionEvidence
+from app.models import Application, Job, PipelineStage, ReviewTask
 
 logger = logging.getLogger(__name__)
 

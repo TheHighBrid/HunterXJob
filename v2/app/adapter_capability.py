@@ -13,7 +13,6 @@ different use cases.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -29,7 +28,8 @@ class DiscoveryMode(str, Enum):
 class AuthStatus(str, Enum):
     NONE = "none"
     CANDIDATE_LOGIN = "candidate_login"
-    PORTAL_TOKEN = "portal_token"
+    # Enum identifier for portal token auth, not a credential.
+    PORTAL_TOKEN = "portal_token"  # noqa: S105  # nosec B105
     EMPLOYER_API = "employer_api"  # NOT granted by candidate login
 
 
@@ -99,7 +99,7 @@ class TenantCapability:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "TenantCapability":
+    def from_dict(cls, data: dict[str, Any]) -> TenantCapability:
         return cls(
             tenant=data["tenant"],
             public_discovery=DiscoveryMode(data.get("public_discovery", "none")),
@@ -325,14 +325,14 @@ def set_operating_mode(tenant: str, mode: SubmitMode) -> None:
 
 
 __all__ = [
-    "TenantCapability",
-    "DiscoveryMode",
-    "AuthStatus",
-    "SubmitMode",
-    "ReceiptVerification",
     "TENANT_CAPABILITIES",
+    "AuthStatus",
+    "DiscoveryMode",
+    "ReceiptVerification",
+    "SubmitMode",
+    "TenantCapability",
     "get_capability",
-    "list_capabilities",
     "is_submit_allowed",
+    "list_capabilities",
     "set_operating_mode",
 ]

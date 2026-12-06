@@ -15,7 +15,7 @@ Maintains an immutable, capability-specific registry for all supported ATS platf
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any
 

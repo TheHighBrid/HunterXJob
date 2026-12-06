@@ -99,7 +99,7 @@ class AgentVersion(Base):
     def harness_config(self) -> dict[str, Any]:
         try:
             return json.loads(self.harness_config_json)
-        except Exception:
+        except (json.JSONDecodeError, TypeError):
             return {}
 
     @harness_config.setter

@@ -5,7 +5,6 @@ for HunterXJob v2.
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import unicodedata
@@ -120,7 +119,7 @@ def score_option(answer: str, option: OptionRecord) -> int:
         return 0
 
     # 1. Exact match
-    if normalized_answer == label or normalized_answer == value:
+    if normalized_answer in (label, value):
         return 100
 
     # 2. Boolean equivalence
@@ -815,12 +814,12 @@ def classify_question(question_text: str) -> dict[str, Any] | None:
                 "description": pol_item.notes or pol_item.key,
                 "patterns": pol_item.questions,
                 "setup_group": pol_item.category.title(),
-                "suggested_answers": [pol_item.answer] + pol_item.answer_variants[:3],
+                "suggested_answers": [pol_item.answer, *pol_item.answer_variants[:3]],
                 "fallback_suggestions": pol_item.answer_variants,
                 "default_mode": pol_item.mode,
                 "policy_item": pol_item,
             }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug("Master policy classification fallback error: %s", exc)
 
     return None

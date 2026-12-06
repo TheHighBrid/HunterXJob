@@ -16,7 +16,7 @@ from typing import Any
 SECRET_PATTERNS = [
     # OpenAI, Anthropic, Gemini, AWS, GitHub tokens
     (re.compile(r"\b(sk-[a-zA-Z0-9_-]{20,})\b"), "<REDACTED_API_KEY>"),
-    (re.compile(r"\b(Bearer\s+[a-zA-Z0-9._~+/=-]{20,})\b", re.I), "<REDACTED_BEARER_TOKEN>"),
+    (re.compile(r"\b(Bearer\s+[a-zA-Z0-9._~+/=-]{20,})\b", re.IGNORECASE), "<REDACTED_BEARER_TOKEN>"),
     (re.compile(r"\b(ghp_[a-zA-Z0-9]{36,})\b"), "<REDACTED_GITHUB_TOKEN>"),
     (re.compile(r"\b(AIzaSy[a-zA-Z0-9_-]{33})\b"), "<REDACTED_GEMINI_KEY>"),
     (re.compile(r"(?i)(password|secret|passwd|token)\s*[:=]\s*['\"]?([^\s'\"]{6,})['\"]?"), r"\1=<REDACTED_SECRET>"),
@@ -54,7 +54,7 @@ class TraceRedactor:
             self.analyzer = AnalyzerEngine()
             self.anonymizer = AnonymizerEngine()
             self.presidio_available = True
-        except Exception:
+        except (ImportError, OSError, RuntimeError):
             # Fall back to high-performance regex scrubber
             self.presidio_available = False
 
