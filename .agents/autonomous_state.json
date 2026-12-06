@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden SmartRecruiters, Workday, Medium ATS, and discovery SSRF/fail-closed safety guards",
+  "active_task": "Harden Workday detail enrichment, role-exclusion targeting, city resolution, and Greenhouse/Ashby/liveness fail-closed guards",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/smartrecruiters-workday-medium-discovery-safety",
-  "commit": "d67ccbb156d9688c777f3b936428b6cdf5dd326e",
-  "description": "Enforce fail-closed JSON/HTTP error handling, consistent sensitive-field/control normalization, prior-employer tagging, and handoff detection in smartrecruiters_form.py and workday_form.py; fix JazzHR ref parsing, domain validation, and prior-employer tagging in medium_ats_forms.py; and route ashby_jobs/smartrecruiters_jobs through _safe_httpx_get with URL/JSON validation in discovery.py.",
-  "started_at": "2026-12-06T18:05:46-05:00",
-  "last_updated": "2026-12-06T18:12:31-05:00",
+  "branch": "fix/workday-detail-targeting-and-core-ats-safety",
+  "commit": "70389e803ba4ce15abb0d61d9ff99ba78670ea70",
+  "description": "Hardened Workday detail enrichment (429 rate-limit short-circuit, MAX_DISCOVERY_BYTES size guard, narrow exception handling, and negative-remote phrasing guard in discovery.py, committed in 390c405), and added fail-closed size/410/redirect/scheme guards in greenhouse_form.py and ashby_form.py plus Workday CXS liveness probing and payload-size caps in job_liveness.py with comprehensive unit tests (70389e8).",
+  "started_at": "2026-12-06T18:36:25-05:00",
+  "last_updated": "2026-12-06T18:42:20-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-06T18:05:46-05:00",
-      "note": "Verified clean baseline on fix/ats-and-gov-form-safety (2baa576): v2 pytest -q passed (882 passed, 1 skipped, 8 deselected). Created branch fix/smartrecruiters-workday-medium-discovery-safety and started hardening smartrecruiters_form.py, workday_form.py, medium_ats_forms.py, and discovery.py."
+      "timestamp": "2026-12-06T18:36:25-05:00",
+      "note": "Verified clean baseline on fix/smartrecruiters-workday-medium-discovery-safety (28de157): v2 pytest -q passed (884 passed, 1 skipped, 8 deselected), ruff check passed, bandit passed. Created branch fix/workday-detail-targeting-and-core-ats-safety and began hardening discovery.py, greenhouse_form.py, ashby_form.py, and job_liveness.py."
     },
     {
-      "timestamp": "2026-12-06T18:12:31-05:00",
-      "note": "Committed d67ccbb on fix/smartrecruiters-workday-medium-discovery-safety across 6 files: added fail-closed JSON/HTTP/size guards (_decode_json_dict, httpx.HTTPError, MAX_PAGE_BYTES), sensitive-field/control normalization, detect_handoff, tag_prior_employer, and CXS externalUrl validation in smartrecruiters_form.py and workday_form.py; added platform-domain URL validation (_is_platform_host), JazzHR /apply/ company extraction fix, safe job.url fallback, and tag_prior_employer in medium_ats_forms.py; and routed ashby_jobs/smartrecruiters_jobs through _safe_httpx_get with _safe_public_url sanitization and payload-type checks across discovery.py. Verified Ruff (0 errors), Bandit (-c ../bandit.yml and -lll), compileall, targeted tests (140 passed), full v2 pytest -q (884 passed, 1 skipped, 8 deselected), and .venv/bin/pytest -m gate1 -q (8 passed)."
+      "timestamp": "2026-12-06T18:42:20-05:00",
+      "note": "Hardening landed across 390c405 and 70389e8 on fix/workday-detail-targeting-and-core-ats-safety: discovery.py enforces MAX_DISCOVERY_BYTES, detail 429 short-circuiting, list validation for bulletFields/additionalLocations, and negated-remote guards; greenhouse_form.py and ashby_form.py enforce MAX_JSON_BYTES, 404/410 form_unavailable, 3xx redirect failure, and strict HTTPS scheme checks; job_liveness.py adds MAX_LIVENESS_BYTES, redirect/scheme checks, and Workday CXS _workday_probe. Verified Ruff (0 errors), Bandit (-c ../bandit.yml and -lll), compileall, targeted pytest (262 passed), full v2 pytest -q (899 passed, 1 skipped, 8 deselected), and .venv/bin/pytest -m gate1 -q (8 passed)."
     }
   ]
 }
