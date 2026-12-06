@@ -1,20 +1,20 @@
 {
-  "active_task": "Fix artifact_dir fallback consistency in main.py/autonomous_loop.py and resolve all Ruff and Bandit CI lint/security findings across v2 files changed vs main",
+  "active_task": "Resolve all remaining Ruff lint errors, Bandit security findings, and unsafe temp-file patterns across the entire v2 codebase",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/v2-ci-lint-and-artifact-dir-safety",
-  "commit": "4a832143396a0a3ea5476ea5cbfd6a387050b909",
-  "description": "Replace remaining hardcoded /tmp/hunterx_autonomous fallbacks in v2/app/main.py, v2/app/autonomous_loop.py, and v2/app/remote_api.py with Settings/DEFAULT_ARTIFACT_DIR (./data/autonomous_artifacts), fix unused variable and exception handling, and eliminate all 354 Ruff errors and 73 Bandit findings across the 84 CI lint target Python files changed since main so .github/workflows/v2-tests.yml passes cleanly.",
-  "started_at": "2026-12-06T16:36:48-05:00",
-  "last_updated": "2026-12-06T16:45:20-05:00",
+  "branch": "fix/v2-full-lint-and-temp-safety",
+  "commit": "a8f6008f0ff77e18681e2aea4c93257169282fa0",
+  "description": "Eliminate all remaining 272 Ruff errors and 27 Bandit findings across v2/app, v2/scripts, v2/tests, and v2/improvement_kernel (including Medium B108 hardcoded /tmp/hunterx_dryruns in run_dryrun_units.py, Medium B306 tempfile.mktemp in test_phase1_exit_gate.py, subprocess CLI invocation in cli.py, silent try/except/pass blocks in greenhouse_browser.py and human_intervention.py, and all improvement_kernel/test lint issues) while preserving all safety invariants and passing full v2 and mobile test suites.",
+  "started_at": "2026-12-06T17:06:15-05:00",
+  "last_updated": "2026-12-06T17:16:40-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-06T16:36:48-05:00",
-      "note": "Verified clean baseline on fix/workday-adzuna-ssrf-and-runtime-wiring (19aae67): v2 pytest -q -m 'not gate1' passed (879 passed, 1 skipped, 8 deselected); mobile typecheck, api:check, and 99/99 Jest tests passed; extension JS syntax passed (node -c). Created branch fix/v2-ci-lint-and-artifact-dir-safety. Audited v2-tests.yml CI lint targets (75 .py files changed vs main): found 354 Ruff errors across 26 files and 73 Bandit findings (7 Medium B108, 66 Low) across 17 files, including hardcoded /tmp/hunterx_autonomous fallback mismatches in app/main.py and app/autonomous_loop.py."
+      "timestamp": "2026-12-06T17:06:15-05:00",
+      "note": "Verified baseline on fix/v2-ci-lint-and-artifact-dir-safety (b308877): v2 pytest -q passed (880 passed, 1 skipped, 8 gate1 deselected), mobile typecheck + api:check + 99/99 Jest tests passed. Created branch fix/v2-full-lint-and-temp-safety. Audited full v2/ Ruff (272 errors across v2/app, v2/scripts, v2/tests, v2/improvement_kernel) and Bandit (27 findings including 2 Medium B108 in run_dryrun_units.py and 3 Medium B306 in test_phase1_exit_gate.py)."
     },
     {
-      "timestamp": "2026-12-06T16:45:20-05:00",
-      "note": "Committed 4a83214 on fix/v2-ci-lint-and-artifact-dir-safety: introduced DEFAULT_ARTIFACT_DIR ('./data/autonomous_artifacts') in config.py and replaced hardcoded /tmp/hunterx_autonomous fallbacks in main.py, autonomous_loop.py, and remote_api.py; fixed unused letter_str, replaced shutil.which('git') in certification_system.py, escaped en/em-dashes in option_derivation.py and info icon in dashboard_template.py, replaced /tmp fixtures with tmp_path in test_browser_filler.py and test_knowledge_book.py, and resolved all Ruff and Bandit issues across all 84 CI lint targets (v2-tests.yml). Added test_default_artifact_dir_consistency in test_claims_and_revalidation.py. Verified compileall, node -c on dashboard_template.py inline scripts (3 scripts OK), exact v2-tests.yml Ruff (0 errors on 84 targets) and Bandit (-c ../bandit.yml on 84 targets and -lll -r app scripts tests, 0 issues), test_remote_api.py + test_claims_and_revalidation.py (41 passed), full v2 pytest -q -m 'not gate1' (880 passed, 1 skipped, 8 deselected), and mobile typecheck + api:check + 99/99 Jest tests."
+      "timestamp": "2026-12-06T17:16:40-05:00",
+      "note": "Committed a8f6008 on fix/v2-full-lint-and-temp-safety across 52 files: replaced Path('/tmp/hunterx_dryruns') with DEFAULT_DRYRUN_DIR = Path('./data/dryruns') in v2/scripts/run_dryrun_units.py and replaced subprocess invocation in v2/app/cli.py:_cmd_dryrun_new_units with in-process importlib execution; replaced 3 tempfile.mktemp calls in v2/tests/test_phase1_exit_gate.py with pytest tmp_path and tightened exception/assertion checks; replaced silent try/except/pass blocks in greenhouse_browser.py, human_intervention.py, and improvement_kernel with structured debug logging or contextlib.suppress on JSON/type parsing; preserved RuntimeError network-guard fallback handling in ai.py, fidelis.py, and tier3.py; resolved all 272 Ruff errors and 27 Bandit findings across all of v2. Verified compileall, Ruff (0 errors across v2/), Bandit (-c ../bandit.yml and -lll, 0 findings), test_fidelis_integration.py + test_improvement_kernel.py (18 passed), full v2 pytest -q (880 passed, 1 skipped, 8 deselected), mobile typecheck + api:check + 99/99 Jest tests, and extension JS syntax (node -c)."
     }
   ]
 }
