@@ -2,16 +2,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from fastapi.testclient import TestClient
+
 import pytest
+from fastapi.testclient import TestClient
+from profile_helpers import load_example_profile
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from profile_helpers import load_example_profile
-
 from app import main
-from app.autonomous_material_verification import verify_job_materials_claims, inspect_resume_artifact
+from app.autonomous_material_verification import inspect_resume_artifact, verify_job_materials_claims
 from app.config import Settings, get_settings
 from app.db import Base, get_db
 from app.flags import set_flag
@@ -458,3 +458,14 @@ def test_revalidation_enforces_truth_guard_materials_ready_and_persists_answers(
         refreshed_app = db.get(Application, "a-ok")
         assert json.loads(refreshed_app.answers_json)["work_auth_ca"] == "Yes"
         assert json.loads(refreshed_app.validation_json)["ok"] is True
+
+
+def test_default_artifact_dir_consistency():
+    from types import SimpleNamespace
+
+    from app.config import DEFAULT_ARTIFACT_DIR, Settings
+    from app.main import _resolve_job_artifact_dir
+
+    assert Settings(_env_file=None).artifact_dir == DEFAULT_ARTIFACT_DIR
+    resolved = _resolve_job_artifact_dir(SimpleNamespace(artifact_dir=None), "job-123")
+    assert resolved == (Path(DEFAULT_ARTIFACT_DIR).resolve() / "job_job-123")

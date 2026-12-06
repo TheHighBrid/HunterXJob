@@ -14,15 +14,13 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-logger = logging.getLogger(__name__)
-
 from app import __version__
 from app.adapter_runtime import ADAPTER_CATALOG
 from app.ai import LocalAI
 from app.api_schemas import HealthOut
 from app.autofill_api import router as autofill_router
+from app.config import DEFAULT_ARTIFACT_DIR, Settings, get_settings
 from app.credentials_api import router as credentials_router
-from app.config import Settings, get_settings
 from app.dashboard_template import get_dashboard_html
 from app.db import SessionLocal, get_db, init_db
 from app.discovery import discover_all, upsert_jobs
@@ -37,8 +35,10 @@ from app.resume_facts import RESUME_FACTS_PATH, read_resume_facts
 from app.runtime import runner, settings
 from app.runtime_settings import apply_stored_overrides
 from app.scheduler import can_run_unattended, day_start_utc, submissions_today
-from app.security import API_KEY_HEADER, auth_posture, is_authorized, require_api_key
+from app.security import auth_posture, is_authorized, require_api_key
 from app.vault_store import upsert_answer
+
+logger = logging.getLogger(__name__)
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentSettings = Annotated[Settings, Depends(get_settings)]
@@ -74,7 +74,7 @@ async def lifespan(_: FastAPI):
 def _deterministic_unique_id(route: APIRoute) -> str:
     """Sort route methods so OpenAPI operation IDs never depend on PYTHONHASHSEED."""
     operation_id = re.sub(r"\W", "_", f"{route.name}{route.path_format}")
-    method = sorted(route.methods)[0].lower() if route.methods else "get"
+    method = min(route.methods).lower() if route.methods else "get"
     return f"{operation_id}_{method}"
 
 
@@ -167,15 +167,16 @@ def get_agent_champion(
     project: str = "allo",
 ) -> dict[str, object]:
     """Retrieve the current active champion agent configuration."""
-    from improvement_kernel.storage.db import get_current_champion
     import json
+
+    from improvement_kernel.storage.db import get_current_champion
 
     champion = get_current_champion(db, project=project)
     config_dict = {}
     if champion.harness_config_json:
         try:
             config_dict = json.loads(champion.harness_config_json)
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             config_dict = {}
 
     if project == "allo":
@@ -290,7 +291,7 @@ async def record_telemetry_trace(
         return {"status": "ok", "project": project, "message": "Trace received"}
     except HTTPException:
         raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Error evaluating incoming telemetry trace for %s: %s", project, exc)
         return {"status": "error", "project": project, "message": str(exc)}
 
@@ -558,13 +559,14 @@ def autonomous_status(db: DbSession) -> dict[str, object]:
 @api.get("/api/certification/dossier")
 def get_certification_dossier() -> dict[str, object]:
     import json
+
     from app.certification_system import DEFAULT_DOSSIER_PATH, build_certification_dossier
 
     if DEFAULT_DOSSIER_PATH.exists():
         try:
             return json.loads(DEFAULT_DOSSIER_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            logger.debug("Failed to read cached certification dossier: %s", exc)
     return build_certification_dossier()
 
 
@@ -676,13 +678,14 @@ def run_job_autonomous(
 @api.post("/api/inbox/match")
 def match_inbox_email(payload: InboxEmailIn, db: DbSession) -> dict[str, object]:
     from datetime import UTC, datetime
+
     from app.inbox_matcher import EmailMessage, process_inbox_email
 
     dt = None
     if payload.received_at:
         try:
             dt = datetime.fromisoformat(payload.received_at)
-        except Exception:
+        except ValueError:
             dt = datetime.now(UTC)
 
     email = EmailMessage(
@@ -742,7 +745,7 @@ class FollowUpDispatchIn(BaseModel):
 def _resolve_job_artifact_dir(current: Settings, job_id: str) -> Path:
     if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id or "\x00" in job_id:
         raise HTTPException(400, "Invalid job_id")
-    out_dir = Path(getattr(current, "artifact_dir", None) or "/tmp/hunterx_autonomous").resolve()
+    out_dir = Path(getattr(current, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR).resolve()
     job_dir = (out_dir / f"job_{job_id}").resolve()
     if not job_dir.is_relative_to(out_dir) or job_dir == out_dir:
         raise HTTPException(400, "Invalid job_id")
@@ -816,9 +819,10 @@ def get_job_artifact(job_id: str, artifact_name: str, current: CurrentSettings):
 @api.get("/api/diagnostics/export")
 def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[str, object]:
     """Compiles a complete offline diagnostic snapshot of the autonomous engine."""
-    from datetime import UTC, datetime
     import platform
     import sys
+    from datetime import UTC, datetime
+
     from app.certification_system import build_certification_dossier
     from app.flags import snapshot as flags_snapshot
     from app.models import Job, ReviewTask
@@ -842,7 +846,6 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
 
     profile = verified_profile(db)
     try:
-        from app.certification_system import build_certification_dossier
         db_path = getattr(current, "database_file", None) or getattr(current, "database_path", None) or "./data/hunterxjob-v2.db"
         dossier = build_certification_dossier(db_path=db_path, output_path=None)
         dossier_summary = {
@@ -851,7 +854,7 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
             "dossier_digest": dossier.get("dossier_digest"),
             "milestones": {k: v.get("passed") for k, v in (dossier.get("milestones") or {}).items()},
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         dossier_summary = {"status": "unavailable", "error": str(exc)}
 
     return {

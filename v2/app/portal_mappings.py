@@ -100,7 +100,7 @@ CANADIAN_BANK_MAPPINGS: dict[str, PortalMapping] = {
         portal_name="Tangerine",
         portal_url="https://careers.tangerine.ca",
         ats_platform="greenhouse",
-        ats_config={"board_token": "tangerine"},
+        ats_config={"board_token": "tangerine"},  # nosec B105
         notes="Tangerine Careers - Greenhouse",
     ),
     "eq_bank": PortalMapping(
@@ -108,7 +108,7 @@ CANADIAN_BANK_MAPPINGS: dict[str, PortalMapping] = {
         portal_name="EQ Bank",
         portal_url="https://careers.eqbank.ca",
         ats_platform="greenhouse",
-        ats_config={"board_token": "eqbank"},
+        ats_config={"board_token": "eqbank"},  # nosec B105
         notes="EQ Bank Careers - Greenhouse",
     ),
     "wealthsimple": PortalMapping(
@@ -116,7 +116,7 @@ CANADIAN_BANK_MAPPINGS: dict[str, PortalMapping] = {
         portal_name="Wealthsimple",
         portal_url="https://careers.wealthsimple.com",
         ats_platform="greenhouse",
-        ats_config={"board_token": "wealthsimple"},
+        ats_config={"board_token": "wealthsimple"},  # nosec B105
         notes="Wealthsimple Careers - Greenhouse",
     ),
     "payments_canada": PortalMapping(
@@ -134,7 +134,7 @@ CANADIAN_BANK_MAPPINGS: dict[str, PortalMapping] = {
         portal_name="Interac",
         portal_url="https://careers.interac.ca",
         ats_platform="greenhouse",
-        ats_config={"board_token": "interac"},
+        ats_config={"board_token": "interac"},  # nosec B105
         notes="Interac Careers - Greenhouse",
     ),
     "mastercard": PortalMapping(

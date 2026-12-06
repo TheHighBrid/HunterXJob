@@ -1,7 +1,5 @@
 import asyncio
-from pathlib import Path
 
-import pytest
 from playwright.async_api import async_playwright
 
 from app.captcha_bridge import MockCaptchaSolver, detect_captcha, inject_captcha_token
@@ -38,9 +36,9 @@ def test_captcha_detection_and_token_injection():
             assert challenge.resolved is False
 
             # 2. Solve and inject
-            solver = MockCaptchaSolver(token="dummy-recaptcha-response-token-999")
+            solver = MockCaptchaSolver(token="dummy-recaptcha-response-token-999")  # noqa: S106  # nosec B106
             token = await solver.solve(challenge.captcha_type, challenge.sitekey, page.url)
-            assert token == "dummy-recaptcha-response-token-999"
+            assert token == "dummy-recaptcha-response-token-999"  # noqa: S105  # nosec B105
 
             injected = await inject_captcha_token(page, challenge, token)
             assert injected is True
@@ -49,7 +47,7 @@ def test_captcha_detection_and_token_injection():
             # 3. Verify DOM has the token
             updated_challenge = await detect_captcha(page)
             assert updated_challenge.resolved is True
-            assert updated_challenge.response_token == "dummy-recaptcha-response-token-999"
+            assert updated_challenge.response_token == "dummy-recaptcha-response-token-999"  # noqa: S105  # nosec B105
 
             await browser.close()
 
@@ -142,7 +140,7 @@ def test_live_submission_executes_and_verifies_confirmation(tmp_path):
             </body></html>
             """)
 
-            solver = MockCaptchaSolver(token="valid-token-777")
+            solver = MockCaptchaSolver(token="valid-token-777")  # noqa: S106  # nosec B106
 
             result = await execute_live_submission(
                 page,
@@ -201,6 +199,7 @@ def test_submission_evidence_ledger_integration():
 def test_cloud_captcha_solver_protocol_and_live_submission(monkeypatch, tmp_path):
     """CloudCaptchaSolver implements CaptchaSolver.solve(type, sitekey, url) and works in execute_live_submission."""
     import httpx
+
     from app.captcha_bridge import CaptchaChallenge, CloudCaptchaSolver
 
     requests_seen = []

@@ -9,17 +9,8 @@ Covers:
 """
 from __future__ import annotations
 
-from pathlib import Path
-import pytest
-
-from app.adapter_runtime import ADAPTER_CATALOG, REGISTRY, detect_platform, platform_for_job
+from app.adapter_runtime import ADAPTER_CATALOG, REGISTRY, detect_platform
 from app.canadian_gov_portals import (
-    GatineauCareersJobRef,
-    GCJobsJobRef,
-    OPSCareersJobRef,
-    OttawaCareersJobRef,
-    QuebecEmploiJobRef,
-    fetch_canadian_gov_form,
     get_portal_credentials,
     get_portal_storage_state,
     make_canadian_gov_controls,
@@ -31,7 +22,6 @@ from app.canadian_gov_portals import (
 )
 from app.config import Settings
 from app.evidence import CONFIRMATION_MARKERS
-from app.form_engine import ControlType
 from app.real_forms import SUPPORTED_PLATFORMS, LiveFormProvider
 from app.submission_engine import SUBMIT_BUTTON_SELECTORS
 
@@ -156,7 +146,7 @@ def test_canadian_gov_storage_state_and_credentials(monkeypatch, tmp_path):
 
     user, pwd = get_portal_credentials("gc_jobs")
     assert user == "mohamed.alem@example.ca"
-    assert pwd == "SuperSecureGovPass2026!"
+    assert pwd == "SuperSecureGovPass2026!"  # noqa: S105  # nosec B105
 
     # Session storage state file check
     session_file = tmp_path / "gc_jobs_storage_state.json"

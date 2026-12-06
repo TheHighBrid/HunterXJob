@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import subprocess
+import subprocess  # nosec B404
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -19,7 +19,7 @@ from app.adapter_capability import (
     is_submit_allowed,
     list_capabilities,
 )
-from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault, Disposition, FieldRequest, ResolutionStatus
+from app.answer_vault import FieldRequest, ResolutionStatus
 from app.config import Settings
 from app.credential_store import CredentialStore
 from app.db import Base
@@ -28,7 +28,7 @@ from app.evidence_index import build_evidence_index, compute_domain_years
 from app.flags import FlagChangeRefused, check_api_flag_change, ensure_flags, set_flag
 from app.models import ActionQueue, Application, ApplicationAttempt, Job, PipelineStage
 from app.pipeline import execute_apply
-from app.profile import Fact, VerifiedProfile
+from app.profile import VerifiedProfile
 from app.scheduler import (
     advance_cursor,
     can_run_unattended,
@@ -90,8 +90,8 @@ def test_circuit_breaker_cursor_and_action_queue():
     assert circuit_state(db, "ashby") == "open"
 
     assert get_cursor(db, "ashby:cohere") is None
-    c1 = advance_cursor(db, "ashby:cohere", cursor_token="tok-1", success=True)
-    assert c1.cursor_token == "tok-1" and c1.consecutive_failures == 0
+    c1 = advance_cursor(db, "ashby:cohere", cursor_token="tok-1", success=True)  # noqa: S106  # nosec B106
+    assert c1.cursor_token == "tok-1" and c1.consecutive_failures == 0  # noqa: S105  # nosec B105
     c2 = advance_cursor(db, "ashby:cohere", success=False)
     assert c2.consecutive_failures == 1
 

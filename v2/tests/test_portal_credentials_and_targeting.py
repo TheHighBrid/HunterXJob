@@ -459,7 +459,7 @@ def test_mapped_bank_portal_rejects_off_origin_enrollment(isolated_credentials):
         json={
             "portal": "rbc",
             "account": "me@example.com",
-            "password": "synthetic-value",
+            "password": "synthetic-value",  # nosec B105
             "sign_in_origin": "https://evil.example/login",
         },
     )
@@ -471,7 +471,7 @@ def test_mapped_bank_portal_rejects_off_origin_enrollment(isolated_credentials):
         json={
             "portal": "rbc",
             "account": "me@example.com",
-            "password": "synthetic-value",
+            "password": "synthetic-value",  # nosec B105
             "sign_in_origin": "https://rbc.wd3.myworkdayjobs.com/RBC",
         },
     )

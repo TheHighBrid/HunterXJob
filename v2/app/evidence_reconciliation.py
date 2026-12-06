@@ -364,8 +364,8 @@ def reconcile_application_evidence(db: Session, application: Application) -> Rec
             parsed = json.loads(application.confirmation_json)
             if "owner_resolution" in parsed:
                 owner_resolution = parsed["owner_resolution"]
-        except Exception:
-            pass
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            logger.debug("Skipping unreadable confirmation_json on %s: %s", application.id, exc)
 
     return ReconciliationReport(
         application_id=application.id,
@@ -408,7 +408,7 @@ def record_owner_resolution(
     if application.confirmation_json:
         try:
             current_conf = json.loads(application.confirmation_json)
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             current_conf = {}
 
     current_conf["owner_resolution"] = resolution_data

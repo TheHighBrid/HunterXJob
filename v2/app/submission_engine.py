@@ -14,7 +14,7 @@ import asyncio
 import hashlib
 import logging
 import re
-import subprocess
+import subprocess  # nosec B404
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -199,9 +199,9 @@ async def locate_wizard_next_button(page: Any) -> tuple[Any, str, str] | None:
 CANDIDATE_ID_PATTERNS = [
     re.compile(
         r"(?:confirmation|application|candidate|reference|ref)\s+(?:id|number|#)\s*[:#]?\s*([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)",
-        re.I,
+        re.IGNORECASE,
     ),
-    re.compile(r"re(?:f|ference)\s*[:#]\s*([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)", re.I),
+    re.compile(r"re(?:f|ference)\s*[:#]\s*([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)", re.IGNORECASE),
 ]
 
 
@@ -272,7 +272,7 @@ async def execute_live_submission(
                 if token:
                     ok = await inject_captcha_token(page, challenge, token)
                     captcha_resolved = ok
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.error("CAPTCHA solver error: %s", exc)
                 return SubmissionResult(
                     status="blocked",
@@ -329,7 +329,8 @@ async def execute_live_submission(
         initial_url = page.url
         try:
             initial_body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Pre-submit body snapshot failed: %s", exc)
             initial_body_text = ""
         initial_lower = (initial_body_text or "").lower()
         initial_markers = {marker for marker in CONFIRMATION_MARKERS if marker in initial_lower}
@@ -361,8 +362,8 @@ async def execute_live_submission(
             await submit_loc.scroll_into_view_if_needed()
             await submit_loc.hover()
             await asyncio.sleep(0.3)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Submit button pre-click hover skipped: %s", exc)
         await submit_loc.click()
 
         # Poll for SPA / GraphQL submission & reCAPTCHA token exchange to complete.
@@ -374,7 +375,7 @@ async def execute_live_submission(
         final_url = page.url
         captcha_popup_notified = False
         spam_retries = 0
-        max_ticks = max(1, int(round(max(500, timeout_ms) / 500.0)))
+        max_ticks = max(1, round(max(500, timeout_ms) / 500.0))
         tick = 0
         sufficient = False
         while tick < max_ticks:
@@ -383,7 +384,8 @@ async def execute_live_submission(
             final_url = page.url
             try:
                 body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Post-submit body poll skipped: %s", exc)
                 body_text = ""
             sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)
             if sufficient:
@@ -399,18 +401,18 @@ async def execute_live_submission(
                     try:
                         await page.bring_to_front()
                         if sys.platform == "darwin":
-                            subprocess.run(
+                            subprocess.run(  # nosec B603
                                 ["/usr/bin/osascript", "-e", 'tell application "Google Chrome" to activate'],
                                 check=False,
                                 timeout=2,
                             )
-                            subprocess.run(
+                            subprocess.run(  # nosec B603
                                 ["/usr/bin/osascript", "-e", 'tell application "Chromium" to activate'],
                                 check=False,
                                 timeout=2,
                             )
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Browser window activation skipped: %s", exc)
                     print(
                         "\n🔒 [HunterXJob] Interactive CAPTCHA challenge popped up after clicking Submit!\n"
                         "   👉 Please solve the CAPTCHA puzzle in the open browser window (Hunter will wait while you solve it)...\a",
@@ -428,8 +430,8 @@ async def execute_live_submission(
                     await asyncio.sleep(1.0)
                     await submit_loc.scroll_into_view_if_needed()
                     await submit_loc.click()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Post-CAPTCHA submit re-click skipped: %s", exc)
 
             # If Ashby shows "flagged as possible spam" or Lever shows "error verifying your application",
             # wait 3.5s, scroll back to the Submit button, and click it again.
@@ -446,8 +448,8 @@ async def execute_live_submission(
                     await asyncio.sleep(0.4)
                     await submit_loc.click()
                     max_ticks = max(max_ticks, tick + 30)
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Spam-flag retry click skipped: %s", exc)
 
         # 5. Capture post-submission screenshot proof
         sc_sha256 = None
@@ -474,7 +476,7 @@ async def execute_live_submission(
             screenshot_sha256=sc_sha256,
         )
 
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return SubmissionResult(
             status="failed",
             success=False,

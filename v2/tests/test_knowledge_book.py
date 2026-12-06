@@ -1,4 +1,5 @@
 from pathlib import Path
+
 from app.knowledge_book import KnowledgeBook
 
 EXAMPLE_YAML = Path(__file__).parent.parent / "examples" / "profile.example.yaml"
@@ -77,10 +78,8 @@ def test_knowledge_book_resolves_common_screening_questions():
     assert "how_heard" in rule
 
 
-from app.knowledge_book import enforce_length_constraints
-
-
 def test_enforce_length_constraints_min_and_max():
+    from app.knowledge_book import enforce_length_constraints
     # 1. Min length expansion
     short_text = "I have 5 years of financial operations experience."
     expanded = enforce_length_constraints(short_text, min_length=120)
@@ -175,12 +174,13 @@ def test_knowledge_book_resolves_extended_catalog_questions():
     assert ans_dis == "No, I do not have a disability"
 
 
-def test_knowledge_book_ignores_file_controls_and_poison_substring_policies():
+def test_knowledge_book_ignores_file_controls_and_poison_substring_policies(tmp_path):
     from app.form_engine import ControlType, FormControl
 
+    poison_resume = str(tmp_path / "should_never_leak_into_text.pdf")
     kb = KnowledgeBook.from_yaml_file(EXAMPLE_YAML)
     kb.custom_answers.update({
-        "resume": "/tmp/should_never_leak_into_text.pdf",
+        "resume": poison_resume,
         "_systemfield_resume": "poisoned-value",
         "missing_answers_for_revenue_enablement_manager": "poisoned",
     })
@@ -196,7 +196,7 @@ def test_knowledge_book_ignores_file_controls_and_poison_substring_policies():
 
     ans_screen, rule = kb.resolve_screening_question("Please summarize your resume highlights")
     assert rule != "custom_answer_match"
-    assert ans_screen != "/tmp/should_never_leak_into_text.pdf"
+    assert ans_screen != poison_resume
 
 
 def test_knowledge_book_does_not_leak_hardcoded_pii_or_employers(monkeypatch):

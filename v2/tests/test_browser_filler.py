@@ -218,7 +218,8 @@ def test_browser_filler_enforces_dom_constraints(fixture_server):
 def test_runtime_hot_reload_promoted_champion_selectors(fixture_server, tmp_path):
     """Verify runtime hot-reloading of promoted champion selectors without daemon restart."""
     from playwright.async_api import async_playwright
-    from app.browser_filler import _fill_input_by_heuristics, get_current_champion_harness
+
+    from app.browser_filler import _fill_input_by_heuristics
 
     url = f"{fixture_server}/sample_form.html"
 
@@ -284,7 +285,7 @@ def test_file_alias_does_not_block_live_submit(fixture_server, tmp_path):
     result = asyncio.run(
         fill_application_form(
             url=f"{fixture_server}/sample_form.html",
-            answers={"first_name": "Avery", "email": "avery@example.com", "_systemfield_resume": "/tmp/stale.pdf"},
+            answers={"first_name": "Avery", "email": "avery@example.com", "_systemfield_resume": str(tmp_path / "stale.pdf")},
             files={"resume": resume_pdf},
             required_fields=["first_name", "email"],
             headless=True,
@@ -299,9 +300,10 @@ def test_file_alias_does_not_block_live_submit(fixture_server, tmp_path):
     assert len(result.files_attached) == 1
 
 
-def test_fill_input_by_heuristics_returns_report_for_file_input():
+def test_fill_input_by_heuristics_returns_report_for_file_input(tmp_path):
     """File inputs matched by _fill_input_by_heuristics return a FieldFillReport instead of None."""
     from playwright.async_api import async_playwright
+
     from app.browser_filler import _fill_input_by_heuristics
 
     async def run_test():
@@ -312,7 +314,7 @@ def test_fill_input_by_heuristics_returns_report_for_file_input():
             report = await _fill_input_by_heuristics(
                 page=page,
                 key="resume",
-                value="/tmp/resume.pdf",
+                value=str(tmp_path / "resume.pdf"),
                 label="Resume",
             )
             assert report is not None

@@ -14,11 +14,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from app.inbox_matcher import EmailIntent, classify_email_intent
-from app.models import Application, Job, PipelineStage
 from app.profile import VerifiedProfile
 
 logger = logging.getLogger(__name__)

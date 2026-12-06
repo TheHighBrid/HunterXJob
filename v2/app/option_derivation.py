@@ -144,7 +144,7 @@ def _parse_salary_bounds(opt: str) -> tuple[float, float] | None:
         val = float(num) * (1000.0 if (is_k or float(num) < 1000) else 1.0)
         return (val, float("inf"))
     # Range "30-40k", "60-70k", "90k-100k", "50000 - 60000", "50000 to 60000"
-    range_m = re.search(r"(\d+(?:\.\d+)?)\s*(k)?\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)\s*(k)?", text)
+    range_m = re.search(r"(\d+(?:\.\d+)?)\s*(k)?\s*(?:-|\u2013|\u2014|to)\s*(\d+(?:\.\d+)?)\s*(k)?", text)
     if range_m:
         low_num = float(range_m.group(1))
         high_num = float(range_m.group(3))
@@ -438,7 +438,7 @@ def _referral_match(control: Any, value: Any) -> Any | None:
 # ---------------------------------------------------------------------------
 
 _POS_DURATION_RE = re.compile(
-    r"^\s*[1-9]\d*(?:\s*[-–+]\s*\d+)?\s*(?:\+\s*)?(?:years?|yrs?|\+)?\s*$",
+    r"^\s*[1-9]\d*(?:\s*[-\u2013+]\s*\d+)?\s*(?:\+\s*)?(?:years?|yrs?|\+)?\s*$",
     re.IGNORECASE,
 )
 
@@ -480,10 +480,7 @@ def derive_option(control: Any, value: Any, key: Any = "") -> Any | None:
         )
         key = key_name
 
-    if isinstance(key, (list, tuple, set)):
-        key_str = ""
-    else:
-        key_str = str(key or "")
+    key_str = "" if isinstance(key, (list, tuple, set)) else str(key or "")
 
     lookup_keys = {
         key_str.lower(),
@@ -559,7 +556,7 @@ def derive_option(control: Any, value: Any, key: Any = "") -> Any | None:
     if (
         "gender" in lookup_keys
         or "gender_identity" in lookup_keys
-        or any("demographic" in k for k in lookup_keys) and "gender" in label_lower
+        or (any("demographic" in k for k in lookup_keys) and "gender" in label_lower)
         or "gender" in label_lower
     ):
         gender_res = _gender_match(control, value)
@@ -602,12 +599,12 @@ def derive_option(control: Any, value: Any, key: Any = "") -> Any | None:
 
     ctrl_options = getattr(control, "options", []) or []
     # 7. Final fallback: try category matchers based on options structure
-    if any(re.search(r"\b\d+k\b|\b\d+-\d+k\b|\$\d+", opt, re.I) for opt in ctrl_options):
+    if any(re.search(r"\b\d+k\b|\b\d+-\d+k\b|\$\d+", opt, re.IGNORECASE) for opt in ctrl_options):
         sal_res = _salary_range(control, value)
         if sal_res is not None:
             return sal_res
 
-    if any(re.search(r"gmt[-+]|utc[-+]|eastern|pacific|central|mountain", opt, re.I) for opt in ctrl_options):
+    if any(re.search(r"gmt[-+]|utc[-+]|eastern|pacific|central|mountain", opt, re.IGNORECASE) for opt in ctrl_options):
         tz_res = _timezone(control, value)
         if tz_res is not None:
             return tz_res

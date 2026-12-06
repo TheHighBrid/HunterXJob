@@ -28,7 +28,6 @@ from app.question_catalog import (
     classify_question,
     match_answers_to_options,
     normalize_text,
-    score_option,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,10 +77,7 @@ def enforce_length_constraints(
             cleaned = truncated[:last_period + 1]
         else:
             last_space = truncated.rfind(" ")
-            if last_space > 0:
-                cleaned = truncated[:last_space].rstrip(",;:-") + "."
-            else:
-                cleaned = truncated
+            cleaned = truncated[:last_space].rstrip(",;:-") + "." if last_space > 0 else truncated
 
     return cleaned
 
@@ -89,27 +85,27 @@ def enforce_length_constraints(
 # Standard deterministic fallback answers for common ATS screening patterns
 DEFAULT_SCREENING_PATTERNS: list[tuple[re.Pattern[str], Any, str]] = [
     # Prior employment with company
-    (re.compile(r"previously\s+(?:work|employ)|ever\s+(?:been\s+)?(?:previously\s+)?(?:work|employ)|former\s+employee", re.I), "No", "prior_employment_default"),
+    (re.compile(r"previously\s+(?:work|employ)|ever\s+(?:been\s+)?(?:previously\s+)?(?:work|employ)|former\s+employee", re.IGNORECASE), "No", "prior_employment_default"),
     # How did you hear
-    (re.compile(r"how\s+did\s+you\s+hear|source|where\s+did\s+you\s+find", re.I), "LinkedIn", "how_heard_default"),
+    (re.compile(r"how\s+did\s+you\s+hear|source|where\s+did\s+you\s+find", re.IGNORECASE), "LinkedIn", "how_heard_default"),
     # Age requirement
-    (re.compile(r"18\s+years\s+of\s+age|at\s+least\s+18|legal\s+age", re.I), "Yes", "legal_age_default"),
+    (re.compile(r"18\s+years\s+of\s+age|at\s+least\s+18|legal\s+age", re.IGNORECASE), "Yes", "legal_age_default"),
     # Full time eligibility
-    (re.compile(r"available\s+for\s+full\s*time|full-time\s+basis", re.I), "Yes", "full_time_default"),
+    (re.compile(r"available\s+for\s+full\s*time|full-time\s+basis", re.IGNORECASE), "Yes", "full_time_default"),
     # Willing to undergo background check
-    (re.compile(r"consent\s+to.*background|background\s+check.*consent|undergo.*screening", re.I), "Yes", "background_check_consent"),
+    (re.compile(r"consent\s+to.*background|background\s+check.*consent|undergo.*screening", re.IGNORECASE), "Yes", "background_check_consent"),
     # Read and agree to terms/disclaimer
-    (re.compile(r"read\s+and\s+agree|disclaimer\s+and\s+consent|privacy\s+notice|terms\s+and\s+conditions", re.I), "Yes", "terms_consent"),
+    (re.compile(r"read\s+and\s+agree|disclaimer\s+and\s+consent|privacy\s+notice|terms\s+and\s+conditions", re.IGNORECASE), "Yes", "terms_consent"),
     # Non-compete / restrictive covenants
-    (re.compile(r"non-compete|restrictive\s+covenant|conflict\s+of\s+interest", re.I), "No", "non_compete_default"),
+    (re.compile(r"non-compete|restrictive\s+covenant|conflict\s+of\s+interest", re.IGNORECASE), "No", "non_compete_default"),
     # Current residence in Canada / location residency
-    (re.compile(r"(?:currently\s+|permanently\s+)?(?:reside|located|living|based)\s+in\s+canada", re.I), "Yes", "reside_in_canada_default"),
+    (re.compile(r"(?:currently\s+|permanently\s+)?(?:reside|located|living|based)\s+in\s+canada", re.IGNORECASE), "Yes", "reside_in_canada_default"),
     # Shift / business hours alignment
-    (re.compile(r"comfortable\s+working\s+a\s+schedule|aligned\s+with\s+these\s+business\s+hours", re.I), "Yes", "business_hours_consent"),
+    (re.compile(r"comfortable\s+working\s+a\s+schedule|aligned\s+with\s+these\s+business\s+hours", re.IGNORECASE), "Yes", "business_hours_consent"),
     # Communication medium consent
-    (re.compile(r"comfortable\s+with\s+writing\s+being\s+your\s+primary\s+communication", re.I), "Yes", "writing_comm_consent"),
+    (re.compile(r"comfortable\s+with\s+writing\s+being\s+your\s+primary\s+communication", re.IGNORECASE), "Yes", "writing_comm_consent"),
     # Interview recording consent
-    (re.compile(r"recording\s+consent|consent\s+to.*record", re.I), "Yes", "recording_consent"),
+    (re.compile(r"recording\s+consent|consent\s+to.*record", re.IGNORECASE), "Yes", "recording_consent"),
 ]
 
 
@@ -141,6 +137,7 @@ class KnowledgeBook:
     def from_database(cls, db: Any, profile_override: Any = None) -> KnowledgeBook:
         """Build a KnowledgeBook hydrated with verified profile facts and Answer Vault policies."""
         from sqlalchemy import select
+
         from app.models import AnswerPolicy
         from app.profile import verified_profile
 
@@ -172,6 +169,7 @@ class KnowledgeBook:
     def from_yaml_file(cls, path: Path | str) -> KnowledgeBook:
         """Load knowledge book from a combined profile/knowledge YAML file."""
         import yaml
+
         from app.profile import drafts_from_document
 
         p = Path(path)
@@ -550,11 +548,11 @@ class KnowledgeBook:
             return val, f"catalog:{key}"
 
         # 11. Languages (verified against profile facts)
-        is_bilingual_text = bool(re.search(r"\b(bilingual|bilingue)\b", text, re.I))
+        is_bilingual_text = bool(re.search(r"\b(bilingual|bilingue)\b", text, re.IGNORECASE))
         if (
             key in ("language_french", "language_proficiency", "bilingual", "bilingual_english_french")
             or "bilingual" in key
-            or (key == "language_english" and (is_bilingual_text or re.search(r"\b(french|fran[cç]ais)\b", text, re.I)))
+            or (key == "language_english" and (is_bilingual_text or re.search(r"\b(french|fran[cç]ais)\b", text, re.IGNORECASE)))
         ):
             langs = self._verified_languages()
             if not langs:
@@ -730,8 +728,8 @@ class KnowledgeBook:
                 return default_val, f"screening_pattern:{rule_name}"
 
         # 3a. Professional designation & certification checks (Truth Guard: fail-closed)
-        cert_match = re.search(r"\b(cpa|cfa|pmp|p\.?eng|bar\s+admission|cma|cga|cfe|cams|series\s+7)\b", text, re.I)
-        if cert_match or re.search(r"(?:do\s+you\s+hold|possess|have)\s+(?:an?\s+)?(?:active\s+)?(?:professional\s+)?(?:designation|license|certification)", text, re.I):
+        cert_match = re.search(r"\b(cpa|cfa|pmp|p\.?eng|bar\s+admission|cma|cga|cfe|cams|series\s+7)\b", text, re.IGNORECASE)
+        if cert_match or re.search(r"(?:do\s+you\s+hold|possess|have)\s+(?:an?\s+)?(?:active\s+)?(?:professional\s+)?(?:designation|license|certification)", text, re.IGNORECASE):
             matched_code = cert_match.group(1).lower() if cert_match else ""
             profile_certs = {
                 (f.data.get("name") or "").lower() for f in self.profile.of("certification")
@@ -746,7 +744,7 @@ class KnowledgeBook:
             return val, f"profile_truth_guard:certification_{matched_code or 'general'}"
 
         # 3b. Security clearance checks (Truth Guard: fail-closed)
-        if re.search(r"security\s+clearance|clearance\s+level|hold\s+(?:an?\s+)?(?:active\s+)?clearance", text, re.I):
+        if re.search(r"security\s+clearance|clearance\s+level|hold\s+(?:an?\s+)?(?:active\s+)?clearance", text, re.IGNORECASE):
             clearance_facts = [
                 (f.data.get("level") or f.data.get("name") or "").lower()
                 for f in self.profile.of("clearance")
@@ -779,7 +777,7 @@ class KnowledgeBook:
                 return val, "profile_truth_guard:no_security_clearance"
 
         # 3c. Work authorization checks
-        if re.search(r"legally\s+(?:authorized|eligible)\s+to\s+work|work\s+authorization", text, re.I):
+        if re.search(r"legally\s+(?:authorized|eligible)\s+to\s+work|work\s+authorization", text, re.IGNORECASE):
             country = "CA" if "canada" in text.lower() else "US" if ("us" in text.lower() or "united states" in text.lower()) else "CA"
             auth_facts = [f.data for f in self.profile.of("work_authorization") if f.data.get("country", "").upper() == country]
             if auth_facts and auth_facts[0].get("authorized"):
@@ -789,25 +787,28 @@ class KnowledgeBook:
                 return val, "profile_work_authorization"
 
         # 3d. Role & Domain Experience checks (derived from verified employment/skills)
-        if re.search(r"(?:do\s+you\s+have\s+(?:at\s+least\s+)?\d*\s*years?|experience\s+in|background\s+in|worked\s+in)", text, re.I):
-            if self._has_domain_experience(text):
-                val = "Yes"
-                if options:
-                    matched = self._match_option(val, options)
-                    if matched:
-                        return matched, "profile_financial_experience"
-                else:
-                    return val, "profile_financial_experience"
+        if re.search(
+            r"(?:do\s+you\s+have\s+(?:at\s+least\s+)?\d*\s*years?|experience\s+in|background\s+in|worked\s+in)",
+            text,
+            re.IGNORECASE,
+        ) and self._has_domain_experience(text):
+            val = "Yes"
+            if options:
+                matched = self._match_option(val, options)
+                if matched:
+                    return matched, "profile_financial_experience"
+            else:
+                return val, "profile_financial_experience"
 
         # 3e. Language proficiency checks (French / English)
-        if re.search(r"french|français", text, re.I):
+        if re.search(r"french|français", text, re.IGNORECASE):
             lang_facts = [f.data for f in self.profile.of("language") if "french" in f.data.get("name", "").lower()]
             if lang_facts:
                 val = "Yes"
                 if options:
                     val = self._match_option(val, options) or val
                 return val, "profile_french_proficiency"
-        if re.search(r"english|anglais", text, re.I):
+        if re.search(r"english|anglais", text, re.IGNORECASE):
             lang_facts = [f.data for f in self.profile.of("language") if "english" in f.data.get("name", "").lower()]
             if lang_facts:
                 val = "Yes"
@@ -816,7 +817,7 @@ class KnowledgeBook:
                 return val, "profile_english_proficiency"
 
         # 4. Relocation / Commute
-        if re.search(r"relocate|relocation|commute|on-site|hybrid", text, re.I):
+        if re.search(r"relocate|relocation|commute|on-site|hybrid", text, re.IGNORECASE):
             pref = self.preferences.get("willing_to_relocate", True)
             val = "Yes" if pref else "No"
             if options:
@@ -827,12 +828,12 @@ class KnowledgeBook:
                 return val, "preference_relocation"
 
         # 5. Salary expectation (only for open-ended text/number fields without custom choice options)
-        if not options and re.search(r"salary|compensation|expected\s+rate|annual\s+salary", text, re.I):
+        if not options and re.search(r"salary|compensation|expected\s+rate|annual\s+salary", text, re.IGNORECASE):
             desired = self.preferences.get("desired_salary", "") or "65000"
             return desired, "preference_salary"
 
         # 6. Start date / availability
-        if re.search(r"start\s+date|earliest\s+date|notice\s+period|availability", text, re.I):
+        if re.search(r"start\s+date|earliest\s+date|notice\s+period|availability", text, re.IGNORECASE):
             avail = self.preferences.get("notice_period") or self.preferences.get("start_availability") or "Immediately"
             if options:
                 matched_opt = self._match_option(avail, options)
@@ -846,7 +847,7 @@ class KnowledgeBook:
 
         # 7. Experience descriptions & narrative questions (grounded in verified profile)
         employers_phrase = self._employers_phrase()
-        if re.search(r"(?:client|customer)[\s-]facing|facing\s+(?:clients?|customers?)|stakeholder\s+engagement|client\s+experience|customer\s+interactions?|working\s+with\s+clients|experience\s+with\s+ai\s+or\s+agentic", text, re.I):
+        if re.search(r"(?:client|customer)[\s-]facing|facing\s+(?:clients?|customers?)|stakeholder\s+engagement|client\s+experience|customer\s+interactions?|working\s+with\s+clients|experience\s+with\s+ai\s+or\s+agentic", text, re.IGNORECASE):
             summary = (
                 "Extensive experience in high-touch client-facing roles handling complex escalations, customer dispute resolution, and risk consultations. "
                 f"Proven track record across {employers_phrase} communicating effectively with clients and stakeholders "
@@ -854,7 +855,7 @@ class KnowledgeBook:
             )
             return summary, "profile_client_facing_narrative"
 
-        if re.search(r"describe\s+your\s+experience.*(?:fintech|financial|banking|operations|risk|fraud|work)", text, re.I):
+        if re.search(r"describe\s+your\s+experience.*(?:fintech|financial|banking|operations|risk|fraud|work)", text, re.IGNORECASE):
             summary = (
                 f"Extensive financial operations and risk experience across {employers_phrase}. "
                 "Specialized in fraud prevention, risk assessment, compliance verification, dispute resolution, "
@@ -862,7 +863,7 @@ class KnowledgeBook:
             )
             return summary, "profile_experience_narrative"
 
-        if re.search(r"why\s+(?:are\s+you\s+)?excited\s+about\s+(?:this\s+role|company|float|wealthsimple|cohere)", text, re.I) or re.search(r"why\s+do\s+you\s+want\s+to\s+work", text, re.I):
+        if re.search(r"why\s+(?:are\s+you\s+)?excited\s+about\s+(?:this\s+role|company|float|wealthsimple|cohere)", text, re.IGNORECASE) or re.search(r"why\s+do\s+you\s+want\s+to\s+work", text, re.IGNORECASE):
             summary = (
                 "I am excited about this opportunity because of the organization's strong innovation, operational excellence, "
                 "and commitment to high-trust customer outcomes. With my verified track record across "
@@ -897,10 +898,10 @@ class KnowledgeBook:
         cert_match = re.search(
             r"\b(cpa|cfa|pmp|p\.?eng|bar\s+admission|cma|cga|cfe|cams|series\s+7)\b",
             text,
-            re.I,
+            re.IGNORECASE,
         )
         is_clearance_question = bool(
-            re.search(r"security\s+clearance|clearance\s+level|clearance\b", text, re.I)
+            re.search(r"security\s+clearance|clearance\s+level|clearance\b", text, re.IGNORECASE)
         )
         is_cred_question = bool(
             cert_match
@@ -908,7 +909,7 @@ class KnowledgeBook:
             or re.search(
                 r"\b(license|certified|certification|designation|degree|phd)\b",
                 text,
-                re.I,
+                re.IGNORECASE,
             )
         )
         has_asked_cred = False
@@ -961,7 +962,7 @@ class KnowledgeBook:
                             pass  # Fall through to deterministic negative
                         else:
                             return chosen, "ollama_option_choice"
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Ollama option resolution fallback (%s)", exc)
 
             # Heuristic option scoring fallback using 4-tier primitives
@@ -1039,12 +1040,12 @@ class KnowledgeBook:
                 resp.raise_for_status()
                 body = resp.json()
                 reply = (body.get("response") or "").strip().strip('"')
-                reply = re.sub(r"^(?:Here(?:'s|\s+is)[^:]*:|I'd be happy to[^:]*:)\s*", "", reply, flags=re.I)
+                reply = re.sub(r"^(?:Here(?:'s|\s+is)[^:]*:|I'd be happy to[^:]*:)\s*", "", reply, flags=re.IGNORECASE)
                 reply = " ".join(reply.split())
                 if len(reply) >= 25:
                     reply = enforce_length_constraints(reply, min_length=min_length, max_length=max_length)
                     return reply, "ollama_narrative"
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Ollama narrative fallback (%s)", exc)
 
             fallback_narrative = (
@@ -1081,7 +1082,7 @@ class KnowledgeBook:
             # Salary range matching (e.g. 60000 vs 60-70K, 50-60K, 60K+)
             try:
                 val_num = float(norm_digits)
-                val_k = int(round(val_num / 1000.0)) if val_num >= 1000 else int(round(val_num))
+                val_k = round(val_num / 1000.0) if val_num >= 1000 else round(val_num)
                 best_range_opt = None
                 for opt in options:
                     nums = [int(n) for n in re.findall(r"\d+", opt)]
@@ -1090,9 +1091,7 @@ class KnowledgeBook:
                     has_k = "k" in opt.lower()
                     ranges = nums if has_k else [n // 1000 if n >= 1000 else n for n in nums]
                     if len(ranges) == 1:
-                        if "+" in opt and val_k >= ranges[0]:
-                            return opt
-                        elif val_k == ranges[0]:
+                        if ("+" in opt and val_k >= ranges[0]) or val_k == ranges[0]:
                             return opt
                     elif len(ranges) >= 2:
                         if ranges[0] == val_k:
@@ -1101,8 +1100,8 @@ class KnowledgeBook:
                             best_range_opt = opt
                 if best_range_opt:
                     return best_range_opt
-            except Exception:
-                pass
+            except (ValueError, TypeError) as exc:
+                logger.debug("Salary range matching skipped: %s", exc)
 
         # Fallbacks for boolean/consent variations
         target_norm = normalize_text(target_str)
@@ -1144,8 +1143,8 @@ class KnowledgeBook:
             for p_item in policy.items_list:
                 if p_item.mode == "auto" and p_item.answer and p_item.key not in base:
                     base[p_item.key] = p_item.answer
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Master policy auto-defaults skipped: %s", exc)
 
         base.update(self.custom_answers)
         return base
@@ -1237,19 +1236,25 @@ class KnowledgeBook:
 
             # 3. Screening question resolver (for optional free-text/unknown prompts, only answer if mandatory or options exist)
             if val is None and (is_required or options):
-                val, reason = self.resolve_screening_question(label, options)
+                val, _reason = self.resolve_screening_question(label, options)
 
             # 4. Checkbox / consent fallbacks
             ctype_str = str(getattr(ctrl, "control_type", "")).lower()
-            if val is None and ctype_str in ("checkbox", "controltype.checkbox"):
-                if getattr(ctrl, "legal", False) or (is_required and any(p in label.lower() for p in ("agree", "consent", "terms", "privacy", "policy"))):
-                    val = True
+            if (
+                val is None
+                and ctype_str in ("checkbox", "controltype.checkbox")
+                and (
+                    getattr(ctrl, "legal", False)
+                    or (is_required and any(p in label.lower() for p in ("agree", "consent", "terms", "privacy", "policy")))
+                )
+            ):
+                val = True
 
             # 5. Local Ollama LLM (llama3.2:3b) + heuristic fallback for required custom role/scenario questions
             if val is None and is_required and "file" not in ctype_str:
                 min_len = getattr(ctrl, "min_length", 0) or 0
                 max_len = getattr(ctrl, "max_length", None)
-                val, reason = self.resolve_with_llm_or_fallback(
+                val, _reason = self.resolve_with_llm_or_fallback(
                     label, options, ctype_str, min_length=min_len, max_length=max_len
                 )
 
@@ -1267,12 +1272,15 @@ class KnowledgeBook:
                         if isinstance(derived, list):
                             derived = derived[0] if derived else None
                         matched = derived or self._match_option(str(val), options)
-                        if not matched and (section in ("eeoc", "demographic") or not is_required):
-                            if str(answers.get("voluntary_self_identification", "")).strip().lower() == "decline":
-                                for d_opt in ("Prefer not to respond", "Prefer not to disclose", "Decline to self-identify", "Decline To Self Identify", "I do not wish to answer", "I don't wish to answer"):
-                                    matched = self._match_option(d_opt, options)
-                                    if matched:
-                                        break
+                        if (
+                            not matched
+                            and (section in ("eeoc", "demographic") or not is_required)
+                            and str(answers.get("voluntary_self_identification", "")).strip().lower() == "decline"
+                        ):
+                            for d_opt in ("Prefer not to respond", "Prefer not to disclose", "Decline to self-identify", "Decline To Self Identify", "I do not wish to answer", "I don't wish to answer"):
+                                matched = self._match_option(d_opt, options)
+                                if matched:
+                                    break
                         if matched:
                             resolved[key] = matched
                         elif is_required:

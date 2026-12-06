@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -107,7 +106,7 @@ class CaptchaSolver(Protocol):
 class MockCaptchaSolver:
     """Mock solver for testing and controlled rehearsals."""
 
-    def __init__(self, token: str = "mock-captcha-token-valid-abc123xyz"):
+    def __init__(self, token: str = "mock-captcha-token-valid-abc123xyz"):  # noqa: S107  # nosec B107
         self.token = token
 
     async def solve(self, captcha_type: str, sitekey: str, page_url: str) -> str:
@@ -127,7 +126,7 @@ async def detect_captcha(page: Any) -> CaptchaChallenge:
             resolved=bool(data.get("resolved")),
             response_token=data.get("response_token"),
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug("Captcha detection error: %s", exc)
         return CaptchaChallenge(detected=False)
 
@@ -181,7 +180,7 @@ async def inject_captcha_token(page: Any, challenge: CaptchaChallenge, token: st
         challenge.resolved = True
         challenge.response_token = token
         return True
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.error("Failed to inject captcha token: %s", exc)
         return False
 
@@ -214,7 +213,8 @@ async def is_captcha_challenge_visible(page: Any) -> bool:
     """
     try:
         return bool(await page.evaluate(popup_js))
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Captcha challenge visibility check failed: %s", exc)
         return False
 
 
@@ -358,7 +358,7 @@ class CloudCaptchaSolver:
                     logger.error("CloudCaptchaSolver polling error: %s", poll_data)
                     return None
 
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.error("CloudCaptchaSolver exception: %s", exc)
                 return None
 

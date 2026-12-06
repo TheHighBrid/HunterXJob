@@ -2,12 +2,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import pytest
 from sqlalchemy import select
 
 from app.dedup import duplicate_guard
 from app.evidence import record_evidence
-from app.follow_up import generate_follow_up_draft, get_due_follow_ups, process_due_follow_ups
+from app.follow_up import get_due_follow_ups, process_due_follow_ups
 from app.inbox_matcher import EmailIntent, EmailMessage, process_inbox_email
 from app.knowledge_book import KnowledgeBook
 from app.models import Application, Job, JobLink, PipelineStage, ReviewTask, SubmissionEvidence

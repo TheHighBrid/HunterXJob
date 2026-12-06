@@ -29,30 +29,25 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.adapter_runtime import ADAPTER_CATALOG, platform_for_job
-from app.answer_vault import AnswerVault
 from app.browser_filler import (
-    _fill_single_field,
-    _find_file_input,
     fill_application_form,
     launch_playwright_browser,
 )
-from app.captcha_bridge import MockCaptchaSolver, detect_captcha, inject_captcha_token
-from app.config import Settings, get_settings
+from app.captcha_bridge import MockCaptchaSolver
+from app.config import DEFAULT_ARTIFACT_DIR, Settings, get_settings
 from app.dedup import duplicate_guard
 from app.flags import DEFAULT_FLAGS, is_enabled, kill_switch_engaged, submit_kill_switch_engaged
 from app.follow_up import schedule_follow_up
-from app.job_liveness import CheckContext, ensure_live
+from app.job_liveness import ensure_live
 from app.knowledge_book import KnowledgeBook
-from app.materials import JobContext, build_cover_letter, build_resume, cover_letter_text
+from app.materials import JobContext, build_cover_letter, build_resume
 from app.models import (
     Application,
     Job,
     PipelineEvent,
     PipelineStage,
-    iso_utc,
 )
 from app.pipeline import _claim_attempt_key, _finalize_attempt, score_pending_jobs
-from app.profile import verified_profile
 from app.real_forms import LiveFormProvider
 from app.render import render_pdf_bytes
 from app.scheduler import (
@@ -152,7 +147,7 @@ class AutonomousRunner:
                 raise RuntimeError(f"Cannot process job: company '{job.company}' is blacklisted")
 
         book = KnowledgeBook.from_database(self.db, profile_override=self.config.profile_data)
-        out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or "/tmp/hunterx_autonomous")
+        out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR)
         out_dir.mkdir(parents=True, exist_ok=True)
         return await self._process_job(job, book, out_dir)
 
@@ -245,7 +240,7 @@ class AutonomousRunner:
         )
 
         summary.candidates_considered = len(candidates)
-        out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or "/tmp/hunterx_autonomous")
+        out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR)
         out_dir.mkdir(parents=True, exist_ok=True)
         submitted_companies_in_cycle: set[str] = set()
 
@@ -338,8 +333,8 @@ class AutonomousRunner:
                 if self._shared_browser is not None:
                     try:
                         await self._shared_browser.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Shared browser close ignored error: %s", exc)
                 self._shared_browser = None
                 self._shared_playwright = None
                 self._browser_stack = None
@@ -364,7 +359,7 @@ class AutonomousRunner:
                 self._shared_playwright, headless=self.config.headless
             )
             return self._shared_browser
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Shared browser launch skipped (%s); falling back to per-job launch", exc)
             self._shared_browser = None
             return None
@@ -439,12 +434,12 @@ class AutonomousRunner:
             try:
                 resume_bytes = render_pdf_bytes(resume_doc)
                 resume_pdf.write_bytes(resume_bytes)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
                 # Fallback for minimal text test environment
+                logger.debug("PDF render fallback used: %s", exc)
                 resume_pdf.write_bytes(b"%PDF-1.4 Minimal Resume")
 
             letter_doc = build_cover_letter(book.profile, job_ctx, resume_doc)
-            letter_str = cover_letter_text(letter_doc)
 
             # Validate truth guard
             resume_violations = check_resume(resume_doc, book.profile)
@@ -475,7 +470,7 @@ class AutonomousRunner:
             # 2. Fetch Real Form
             try:
                 real_form = self.form_provider.fetch(job)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 record_failure(
                     self.db,
                     platform,
@@ -537,7 +532,7 @@ class AutonomousRunner:
                 if enrolled:
                     portal_key = str(enrolled.get("portal") or "") or None
                     portal_account = str(enrolled.get("account") or "") or None
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Portal credential lookup skipped: %s", exc)
 
             if live_requested:
@@ -630,7 +625,7 @@ class AutonomousRunner:
                 fill_kwargs["portal_account"] = portal_account
             try:
                 fill_res = await fill_application_form(**fill_kwargs)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 err = f"Browser form execution failed: {exc}"
                 if attempt is not None:
                     _finalize_attempt(self.db, attempt, state="unknown", error=err)
@@ -677,8 +672,8 @@ class AutonomousRunner:
             auth_blocked = bool(fill_res.error and "portal_auth_blocked" in fill_res.error)
             if auth_blocked or required_unmatched or fill_res.fields_attempted == 0:
                 from app.evidence import record_evidence
-                from app.review_queue import open_task
                 from app.models import ReviewTask
+                from app.review_queue import open_task
 
                 err = fill_res.error or (f"Unmatched required fields: {required_unmatched}" if required_unmatched else "No form fields detected or attempted on page")
                 err_lower = err.lower()
@@ -789,8 +784,8 @@ class AutonomousRunner:
             form_summary = real_form.summary() if hasattr(real_form, "summary") else {"source": real_form.source, "url": real_form.url, "fields_total": len(real_form.controls)}
             if can_submit_live:
                 from app.evidence import record_evidence
-                from app.review_queue import open_task
                 from app.models import ReviewTask
+                from app.review_queue import open_task
 
                 application.attempts = (application.attempts or 0) + 1
                 application.mode = "autonomous"

@@ -49,7 +49,7 @@ from app.api_schemas import (
     SummaryOut,
 )
 from app.backup import latest_backup_time, list_backups
-from app.config import Settings, get_settings
+from app.config import DEFAULT_ARTIFACT_DIR, Settings, get_settings
 from app.cycle import CycleRunner, recent_cycles
 from app.db import get_db
 from app.dedup import deactivate, release_duplicates, unlink
@@ -312,7 +312,7 @@ def batch_approve_reviews(
         except ReviewActionError as exc:
             results.append({"task_id": tid, "ok": False, "error": exc.detail, "status_code": exc.status_code})
             failed += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             results.append({"task_id": tid, "ok": False, "error": str(exc), "status_code": 400})
             failed += 1
 
@@ -343,7 +343,7 @@ def batch_resolve_reviews(
         except ReviewActionError as exc:
             results.append({"task_id": tid, "ok": False, "error": exc.detail, "status_code": exc.status_code})
             failed += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             results.append({"task_id": tid, "ok": False, "error": str(exc), "status_code": 400})
             failed += 1
 
@@ -374,7 +374,7 @@ def batch_reject_reviews(
         except ReviewActionError as exc:
             results.append({"task_id": tid, "ok": False, "error": exc.detail, "status_code": exc.status_code})
             failed += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             results.append({"task_id": tid, "ok": False, "error": str(exc), "status_code": 400})
             failed += 1
 
@@ -412,7 +412,7 @@ def get_job_claims_verification(
     if job is None:
         raise HTTPException(404, "Job not found")
 
-    artifact_dir = getattr(current, "artifact_dir", None) or "/tmp/hunterx_autonomous"
+    artifact_dir = getattr(current, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR
     return verify_job_materials_claims(db, job, artifact_dir=artifact_dir)
 
 

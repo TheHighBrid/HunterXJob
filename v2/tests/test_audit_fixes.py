@@ -1,8 +1,9 @@
 from pathlib import Path
-from app.knowledge_book import KnowledgeBook
-from app.truth_guard import audit_form_answers, enforce_answer_truthfulness
+
 from app.decisioning import Decision, DecisionContext, JobFacts, evaluate_job
+from app.knowledge_book import KnowledgeBook
 from app.profile import Fact, VerifiedProfile
+from app.truth_guard import audit_form_answers, enforce_answer_truthfulness
 
 EXAMPLE_YAML = Path(__file__).parent.parent / "examples" / "profile.example.yaml"
 
@@ -10,7 +11,7 @@ EXAMPLE_YAML = Path(__file__).parent.parent / "examples" / "profile.example.yaml
 def test_truth_guard_cpa_question_fails_closed():
     """Verify that CPA designation questions NEVER return Yes when candidate lacks CPA."""
     kb = KnowledgeBook.from_yaml_file(EXAMPLE_YAML)
-    
+
     # Wealthsimple style question
     q_label = "Do you hold a CPA designation (or equivalent)?"
     ans, rule = kb.resolve_screening_question(q_label, options=["Yes", "No"])
@@ -75,7 +76,7 @@ def test_audit_and_enforce_form_answers_truthfulness():
 
 
 def test_job_eligibility_vetoes_hybrid_outside_ottawa():
-    """Hybrid/on-site outside Ottawa–Gatineau must be rejected before browser launch."""
+    """Hybrid/on-site outside Ottawa-Gatineau must be rejected before browser launch."""
     ctx = DecisionContext(
         target_locations=("Ottawa", "Gatineau", "National Capital Region", "Remote Canada", "Canada"),
         target_keywords=("fraud", "compliance", "operations"),

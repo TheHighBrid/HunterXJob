@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import pytest
-from starlette.testclient import TestClient
-
-from app.config import Settings, get_settings
-from app.db import Base, get_db
-from app.follow_up import dispatch_follow_up_email, generate_follow_up_draft
-from app.main import app
-from app.models import Application, Job, PipelineEvent, PipelineStage, ReviewTask
 from profile_helpers import load_example_profile
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from starlette.testclient import TestClient
+
+from app.config import Settings, get_settings
+from app.db import Base, get_db
+from app.follow_up import dispatch_follow_up_email
+from app.main import app
+from app.models import Application, Job, PipelineEvent, PipelineStage, ReviewTask
 
 KEY = "k" * 40
 HEADERS = {"X-API-Key": KEY}
@@ -70,7 +70,7 @@ def follow_up_env():
 
 def test_dispatch_follow_up_email_dry_run(follow_up_env):
     """Verify follow-up email dispatch in dry-run mode."""
-    client, Session = follow_up_env
+    _client, Session = follow_up_env
     with Session() as db:
         res = dispatch_follow_up_email(
             db=db,
@@ -92,7 +92,7 @@ def test_dispatch_follow_up_email_dry_run(follow_up_env):
 
 def test_dispatch_follow_up_api_route(follow_up_env):
     """Verify POST /api/follow-ups/{task_id}/dispatch endpoint."""
-    client, Session = follow_up_env
+    client, _Session = follow_up_env
     payload = {
         "recipient_email": "recruiting@wealthsimple.com",
         "dry_run": True,
@@ -106,7 +106,7 @@ def test_dispatch_follow_up_api_route(follow_up_env):
 
 def test_cloud_captcha_solver_initialization():
     """Verify CloudCaptchaSolver configuration and provider mappings."""
-    from app.captcha_bridge import CaptchaChallenge, CloudCaptchaSolver
+    from app.captcha_bridge import CloudCaptchaSolver
 
     solver_2cap = CloudCaptchaSolver(api_key="key_2cap", provider="2captcha")
     assert solver_2cap.api_key == "key_2cap"

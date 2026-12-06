@@ -34,35 +34,35 @@ class EmailIntent(str, Enum):
 
 
 CONFIRMATION_PATTERNS = [
-    re.compile(r"thank\s+you\s+for\s+applying", re.I),
-    re.compile(r"thanks\s+for\s+applying", re.I),
-    re.compile(r"application\s+(?:has\s+been\s+)?received", re.I),
-    re.compile(r"received\s+your\s+application", re.I),
-    re.compile(r"application\s+submitted\s+successfully", re.I),
+    re.compile(r"thank\s+you\s+for\s+applying", re.IGNORECASE),
+    re.compile(r"thanks\s+for\s+applying", re.IGNORECASE),
+    re.compile(r"application\s+(?:has\s+been\s+)?received", re.IGNORECASE),
+    re.compile(r"received\s+your\s+application", re.IGNORECASE),
+    re.compile(r"application\s+submitted\s+successfully", re.IGNORECASE),
 ]
 
 INTERVIEW_PATTERNS = [
-    re.compile(r"invite\s+you\s+to\s+interview", re.I),
-    re.compile(r"like\s+to\s+schedule\s+a\s+(?:call|phone\s+screen|chat|meeting|interview)", re.I),
-    re.compile(r"invitation\s+to\s+interview", re.I),
-    re.compile(r"next\s+step\s+in\s+our\s+interview\s+process", re.I),
-    re.compile(r"calendly\.com|goodtime\.io|chilipiper\.com", re.I),
+    re.compile(r"invite\s+you\s+to\s+interview", re.IGNORECASE),
+    re.compile(r"like\s+to\s+schedule\s+a\s+(?:call|phone\s+screen|chat|meeting|interview)", re.IGNORECASE),
+    re.compile(r"invitation\s+to\s+interview", re.IGNORECASE),
+    re.compile(r"next\s+step\s+in\s+our\s+interview\s+process", re.IGNORECASE),
+    re.compile(r"calendly\.com|goodtime\.io|chilipiper\.com", re.IGNORECASE),
 ]
 
 REJECTION_PATTERNS = [
-    re.compile(r"not\s+moving\s+forward", re.I),
-    re.compile(r"pursue\s+other\s+candidates", re.I),
-    re.compile(r"decided\s+to\s+move\s+forward\s+with\s+other", re.I),
-    re.compile(r"unfortunately.*(?:cannot|not|unable)", re.I),
-    re.compile(r"will\s+not\s+be\s+moving\s+forward", re.I),
+    re.compile(r"not\s+moving\s+forward", re.IGNORECASE),
+    re.compile(r"pursue\s+other\s+candidates", re.IGNORECASE),
+    re.compile(r"decided\s+to\s+move\s+forward\s+with\s+other", re.IGNORECASE),
+    re.compile(r"unfortunately.*(?:cannot|not|unable)", re.IGNORECASE),
+    re.compile(r"will\s+not\s+be\s+moving\s+forward", re.IGNORECASE),
 ]
 
 ASSESSMENT_PATTERNS = [
-    re.compile(r"complete\s+the\s+following\s+.*assessment", re.I),
-    re.compile(r"online\s+assessment|technical\s+assessment|coding\s+assessment", re.I),
-    re.compile(r"coding\s+challenge", re.I),
-    re.compile(r"take-home\s+(?:exercise|project|assignment|assessment|challenge)", re.I),
-    re.compile(r"hackerrank\.com|codesignal\.com|codility\.com", re.I),
+    re.compile(r"complete\s+the\s+following\s+.*assessment", re.IGNORECASE),
+    re.compile(r"online\s+assessment|technical\s+assessment|coding\s+assessment", re.IGNORECASE),
+    re.compile(r"coding\s+challenge", re.IGNORECASE),
+    re.compile(r"take-home\s+(?:exercise|project|assignment|assessment|challenge)", re.IGNORECASE),
+    re.compile(r"hackerrank\.com|codesignal\.com|codility\.com", re.IGNORECASE),
 ]
 
 URL_PATTERN = re.compile(r"https?://[^\s<>\"']+")
@@ -163,8 +163,8 @@ def match_email_to_application(db: Session, email: EmailMessage) -> EmailMatchRe
                 if cid and cid.lower() in content:
                     score += 0.50
                     matched_ref = cid
-            except Exception:
-                pass
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                logger.debug("Skipping unreadable confirmation_json on %s: %s", app.id, exc)
 
         # 4. ATS domain match (Greenhouse, Lever, Ashby, etc.)
         if job.platform and job.platform in email.sender.lower():

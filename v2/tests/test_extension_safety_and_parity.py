@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
+import subprocess  # nosec B404
 from pathlib import Path
 
 import pytest
@@ -35,7 +35,7 @@ def test_extension_js_files_pass_node_syntax_check():
     js_files = sorted(EXT_DIR.rglob("*.js"))
     assert len(js_files) >= 7
     for js_file in js_files:
-        proc = subprocess.run([node, "-c", str(js_file)], capture_output=True, text=True, check=False)  # noqa: S603
+        proc = subprocess.run([node, "-c", str(js_file)], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
         assert proc.returncode == 0, f"node -c failed for {js_file}: {proc.stderr}"
 
 
@@ -172,7 +172,7 @@ def test_extension_engine_never_fabricates_pii_and_enforces_truth_guard():
       assert.ok(dispatched.includes("input") && dispatched.includes("change"));
     }})().catch((err) => {{ console.error(err); process.exit(1); }});
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
     assert proc.returncode == 0, f"Node engine test failed:\n{proc.stderr}\n{proc.stdout}"
 
 
@@ -214,7 +214,7 @@ def test_extension_detectors_cover_all_ats_and_mapped_canadian_portals():
       assert.strictEqual(res.id, expectedId, `Expected ${{expectedId}} for ${{rawUrl}}, got ${{res.id}}`);
     }}
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
     assert proc.returncode == 0, f"Node detector test failed:\n{proc.stderr}\n{proc.stdout}"
 
 

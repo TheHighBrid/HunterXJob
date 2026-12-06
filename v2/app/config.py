@@ -6,6 +6,8 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_ARTIFACT_DIR = "./data/autonomous_artifacts"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
@@ -104,7 +106,7 @@ class Settings(BaseSettings):
     # Directory for Playwright trace zips of browser verification sessions
     # (hashed into the dry-run evidence). Empty = no trace is written.
     browser_trace_dir: str = ""
-    artifact_dir: str = "./data/autonomous_artifacts"
+    artifact_dir: str = DEFAULT_ARTIFACT_DIR
 
     # Optional outbound SMTP configuration for owner-approved follow-up emails.
     smtp_host: str = ""

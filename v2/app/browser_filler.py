@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
     """Dynamically fetch the active champion agent harness config in real time without restarting the daemon.
-    
+
     Queries the database for the active champion of the specified project. If the database
     is unavailable or no champion exists, returns an empty configuration dict gracefully.
     """
@@ -48,7 +48,7 @@ def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
             champion = get_current_champion(session, project=project)
             if champion and champion.harness_config:
                 return dict(champion.harness_config)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug("Failed fetching active champion harness in real time: %s", exc)
     return {}
 
@@ -220,7 +220,8 @@ async def _find_input_in_target(
                 loc = page.locator(sel)
                 if await loc.count() > 0 and await loc.first.is_visible():
                     return loc.first, f"champion:{sel}"
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Champion selector probe failed (%s): %s", sel, exc)
                 continue
 
     # Location specialized locator (Ashby _systemfield_location, Greenhouse, Workable)
@@ -235,8 +236,8 @@ async def _find_input_in_target(
         try:
             if await loc_candidates.count() > 0 and await loc_candidates.first.is_visible():
                 return loc_candidates.first, "specialized:location_input"
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Specialized location probe skipped: %s", exc)
 
     # Phone country specialized locator (Greenhouse #country React-Select / select)
     if key.lower() in ("phone_country", "country_code"):
@@ -247,8 +248,8 @@ async def _find_input_in_target(
         try:
             if await country_candidates.count() > 0 and await country_candidates.first.is_visible():
                 return country_candidates.first, "specialized:phone_country"
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Phone country probe skipped: %s", exc)
 
     # 0a. Check for button option toggles (e.g. Ashby yes/no buttons)
     if value_hint is not None:
@@ -257,8 +258,8 @@ async def _find_input_in_target(
         try:
             if await btn_loc.count() > 0 and await btn_loc.first.is_visible():
                 return btn_loc.first, f'button[data-option="{v_str}"]'
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Button option probe skipped for %s: %s", key, exc)
 
     # 0b. Check for data-field-path container (Ashby standard container)
     for k in (key, key_camel):
@@ -275,9 +276,12 @@ async def _find_input_in_target(
                     for b_idx in range(await btns.count()):
                         btn_el = btns.nth(b_idx)
                         b_text = (await btn_el.inner_text()).strip().lower()
-                        if b_text == v_str or (v_str in ("yes", "true", "1") and b_text == "yes") or (v_str in ("no", "false", "0") and b_text == "no"):
-                            if await btn_el.is_visible():
-                                return btn_el, f'[data-field-path="{k}"] button:{b_text}'
+                        if (
+                            b_text == v_str
+                            or (v_str in ("yes", "true", "1") and b_text == "yes")
+                            or (v_str in ("no", "false", "0") and b_text == "no")
+                        ) and await btn_el.is_visible():
+                            return btn_el, f'[data-field-path="{k}"] button:{b_text}'
                     # Check radio or checkbox buttons inside container matching value_hint
                     c_options = container.locator('input[type="radio"], input[type="checkbox"]')
                     matched_choice = await _match_choice_in_elements(c_options, value_hint)
@@ -290,8 +294,8 @@ async def _find_input_in_target(
                 any_input = container.locator('input, select, textarea')
                 if await any_input.count() > 0:
                     return any_input.first, f'[data-field-path="{k}"] backing-input'
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Container probe skipped for %s: %s", k, exc)
 
     # 0c. Check for radio or checkbox group matching key (e.g. Lever cards[...][field0], Ashby compound {option_id}_{field_id}, or Greenhouse question_123[] checkboxes)
     for k in (key, key_camel):
@@ -313,8 +317,8 @@ async def _find_input_in_target(
                             r, opt_type = matched_choice
                             return r, f'{opt_type}:{k}={value_hint}'
                     return elements.first, f'choice:{k}'
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Choice group probe skipped (%s): %s", sel, exc)
 
     # 1. Exact ID (snake_case and camelCase) using safe [id="..."] selector to support IDs starting with digits/UUIDs
     for k in (key, key_camel):
@@ -327,8 +331,8 @@ async def _find_input_in_target(
                     if await child_input.count() > 0:
                         return child_input.first, f'[id="{k}"] {tag}->input'
                 return loc.first, f'[id="{k}"]'
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Exact id probe skipped (%s): %s", k, exc)
 
     for part in key_parts:
         if len(part) >= 4:
@@ -341,8 +345,8 @@ async def _find_input_in_target(
                         if await child_input.count() > 0:
                             return child_input.first, f'[id="{part}"] {tag}->input'
                     return loc.first, f'[id="{part}"]'
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Partial id probe skipped (%s): %s", part, exc)
 
     # 2. Exact Name (snake_case and camelCase)
     for k in (key, key_camel):
@@ -350,8 +354,8 @@ async def _find_input_in_target(
         try:
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'[name="{k}"]'
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Exact name probe skipped (%s): %s", k, exc)
 
     # 3. data-automation-id (Workday), data-qa, data-testid, data-ui (Workable)
     automation_candidates: list[str] = [key, key_camel]
@@ -379,8 +383,8 @@ async def _find_input_in_target(
                     child_input = candidate.locator('input:not([type="hidden"]), select, textarea, button')
                     if await child_input.count() > 0 and await child_input.first.is_visible():
                         return child_input.first, f'[{attr}*="{k}"] {tag}->input'
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Automation attr probe skipped (%s=%s): %s", attr, k, exc)
 
     # 4. Partial Name or ID (e.g. key in cards[...][field0] or Ashby compound UUIDs)
     for k in (key, key_camel):
@@ -388,8 +392,8 @@ async def _find_input_in_target(
         try:
             if await loc.count() > 0 and await loc.first.is_visible():
                 return loc.first, f'name/id*="{k}"'
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Partial name/id probe skipped (%s): %s", k, exc)
 
     # 5. Label text matching
     search_text = label_hint or key.replace("_", " ")
@@ -397,16 +401,16 @@ async def _find_input_in_target(
         by_label = page.get_by_label(search_text, exact=False)
         if await by_label.count() > 0 and await by_label.first.is_visible():
             return by_label.first, f"label:{search_text}"
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Label probe skipped (%s): %s", search_text, exc)
 
     # 6. Placeholder matching
     try:
         by_placeholder = page.get_by_placeholder(search_text, exact=False)
         if await by_placeholder.count() > 0 and await by_placeholder.first.is_visible():
             return by_placeholder.first, f"placeholder:{search_text}"
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Placeholder probe skipped (%s): %s", search_text, exc)
 
     # 7. Check if there's any element whose aria-label matches
     loc = page.locator(f'[aria-label*="{search_text}" i]')
@@ -463,8 +467,8 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
                 loc = page.locator(sel)
                 if await loc.count() > 0:
                     return loc.first, f"champion:{sel}"
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Champion file selector probe skipped (%s): %s", sel, exc)
 
     # Try direct id / name / data-qa / data-ui
     loc = page.locator(
@@ -473,8 +477,8 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
     try:
         if await loc.count() > 0:
             return loc.first, f'input[type="file"][name/id="{key}"]'
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Direct file input probe skipped (%s): %s", key, exc)
 
     # Look for file inputs matching key or keywords
     is_resume_key = "resume" in key.lower() or "cv" in key.lower()
@@ -545,7 +549,7 @@ async def _read_back_value(locator: Any, tag: str, control_type: str) -> Any:
             }"""
         )
         return custom_val or val
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug("Failed reading back value: %s", exc)
         return ""
 
@@ -558,7 +562,7 @@ async def _fill_input_by_heuristics(
     harness: dict[str, Any] | None = None,
 ) -> FieldFillReport:
     """Locate and fill a single form input using active champion selector overrides and heuristics.
-    
+
     Dynamically loads the promoted champion harness config in real time without restarting
     the daemon, executes champion-promoted selector overrides first, and falls back to
     robust heuristics.
@@ -650,8 +654,8 @@ async def _fill_input_by_heuristics(
                 )
             try:
                 await locator.scroll_into_view_if_needed()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Checkbox scroll skipped: %s", exc)
             clicked_label = await locator.evaluate("""(el, targetChecked) => {
                 if (el.checked !== targetChecked) {
                     if (el.labels && el.labels[0]) {
@@ -669,7 +673,8 @@ async def _fill_input_by_heuristics(
             if not clicked_label:
                 try:
                     await locator.set_checked(bool_val)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("set_checked fallback to DOM property (%s): %s", key, exc)
                     await locator.evaluate("""(el, checked) => {
                         el.checked = checked;
                         el.dispatchEvent(new Event('input', {bubbles: true}));
@@ -680,8 +685,8 @@ async def _fill_input_by_heuristics(
         elif control_type == "radio":
             try:
                 await locator.scroll_into_view_if_needed()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Radio scroll skipped: %s", exc)
             clicked_label = await locator.evaluate("""el => {
                 if (el.labels && el.labels[0]) {
                     el.labels[0].click();
@@ -709,10 +714,10 @@ async def _fill_input_by_heuristics(
             max_l = dom_constraints.get("maxLen")
 
             if label:
-                min_m = re.search(r"min(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.I)
+                min_m = re.search(r"min(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.IGNORECASE)
                 if min_m:
                     min_l = max(min_l, int(min_m.group(1)))
-                max_m = re.search(r"max(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.I)
+                max_m = re.search(r"max(?:imum)?\s*(?:of\s*)?(\d+)\s*(?:chars?|characters?)", label, re.IGNORECASE)
                 if max_m:
                     max_l = int(max_m.group(1)) if not max_l else min(max_l, int(max_m.group(1)))
 
@@ -725,8 +730,8 @@ async def _fill_input_by_heuristics(
                 is_combobox = await locator.evaluate(
                     "el => el.getAttribute('role') === 'combobox' || (el.className && (el.className.includes('autocomplete') || el.className.includes('select__input'))) || !!el.closest('[data-field-path*=\"location\"], .select-shell, .select__container, [class*=\"select__control\"]')"
                 )
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Combobox detection skipped: %s", exc)
 
             if is_combobox:
                 try:
@@ -734,7 +739,8 @@ async def _fill_input_by_heuristics(
                     await locator.click()
                     await asyncio.sleep(0.2)
                     await locator.press_sequentially(val_str, delay=30)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Combobox sequential input fallback to fill (%s): %s", key, exc)
                     await locator.fill(val_str)
             else:
                 await locator.fill(val_str)
@@ -749,8 +755,8 @@ async def _fill_input_by_heuristics(
                     controls_id = None
                     try:
                         controls_id = await locator.get_attribute("aria-controls") or await locator.get_attribute("aria-owns")
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("aria-controls lookup skipped: %s", exc)
 
                     opt_loc = None
                     if controls_id:
@@ -759,7 +765,8 @@ async def _fill_input_by_heuristics(
                             listbox_loc = page.locator(f'[id="{controls_id}"]')
                             if await listbox_loc.count() > 0:
                                 opt_loc = listbox_loc.locator('[role="option"]:visible')
-                        except Exception:
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Scoped listbox probe skipped (%s): %s", controls_id, exc)
                             opt_loc = None
 
                     if opt_loc is None or await opt_loc.count() == 0:
@@ -789,8 +796,8 @@ async def _fill_input_by_heuristics(
                                     opt_count = await opt_loc.count()
                                     if opt_count > 0:
                                         break
-                            except Exception:
-                                pass
+                            except Exception as exc:  # noqa: BLE001
+                                logger.debug("City prefix autocomplete retry skipped: %s", exc)
 
                     clicked_option = False
                     if opt_count > 0:
@@ -836,14 +843,15 @@ async def _fill_input_by_heuristics(
                                     norm_digits = re.sub(r"[^\d]", "", val_str)
                                     if norm_digits and len(norm_digits) >= 2:
                                         val_num = float(norm_digits)
-                                        val_k = int(round(val_num / 1000.0)) if val_num >= 1000 else int(round(val_num))
+                                        val_k = round(val_num / 1000.0) if val_num >= 1000 else round(val_num)
                                         nums = [int(n) for n in re.findall(r"\d+", text)]
                                         if nums:
                                             has_k = "k" in text
                                             ranges = nums if has_k else [n // 1000 if n >= 1000 else n for n in nums]
-                                            if len(ranges) == 1 and ((val_k >= ranges[0] and "+" in text) or val_k == ranges[0]):
-                                                score += 500.0
-                                            elif len(ranges) >= 2 and (ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]):
+                                            if (
+                                                (len(ranges) == 1 and ((val_k >= ranges[0] and "+" in text) or val_k == ranges[0]))
+                                                or (len(ranges) >= 2 and (ranges[0] == val_k or ranges[0] <= val_k <= ranges[1]))
+                                            ):
                                                 score += 500.0
 
                             if score > best_score:
@@ -871,10 +879,10 @@ async def _fill_input_by_heuristics(
                     if not clicked_option:
                         try:
                             await locator.press("Escape")
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Combobox Escape press skipped: %s", exc)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Combobox selection skipped (%s): %s", key, exc)
 
         # Read back for verification
         read_back = await _read_back_value(locator, tag, control_type)
@@ -907,9 +915,7 @@ async def _fill_input_by_heuristics(
             norm_val = normalize_text(val_str)
             norm_rb = normalize_text(read_back)
             # Location read-back matching: Ottawa, Ontario, Canada aliases
-            if "ottawa" in norm_rb or ("canada" in norm_rb and "ontario" in norm_rb):
-                matched = True
-            elif norm_val in norm_rb or norm_rb in norm_val:
+            if "ottawa" in norm_rb or ("canada" in norm_rb and "ontario" in norm_rb) or norm_val in norm_rb or norm_rb in norm_val:
                 matched = True
             elif str(read_back).strip() and not any(us in norm_rb for us in ("california", "united states", "usa")):
                 # Any non-empty Canadian location read-back
@@ -950,7 +956,7 @@ async def _fill_input_by_heuristics(
             matched=matched,
         )
 
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return FieldFillReport(
             key=key,
             control_type=tag if tag in ("select", "textarea") else (control_type or "text"),
@@ -1101,6 +1107,7 @@ async def fill_application_form(
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
     from contextlib import AsyncExitStack
+
     from playwright.async_api import async_playwright
 
     from app.redirect_validator import RedirectOriginError, normalize_origin
@@ -1164,7 +1171,7 @@ async def fill_application_form(
                 saved_state = storage_state_path(session_base, portal_key, portal_account)
                 if saved_state.is_file():
                     context_kwargs["storage_state"] = str(saved_state)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not load portal session state for %s: %s", portal_key, exc)
         context = await browser.new_context(**context_kwargs)
         await context.add_init_script(
@@ -1187,8 +1194,8 @@ async def fill_application_form(
                 await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
                     await page.wait_for_load_state("networkidle", timeout=4000)
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Initial networkidle wait finished: %s", exc)
 
                 # If an external wrapper page embeds a Greenhouse application iframe, navigate directly
                 if not any(ats in page.url.lower() for ats in ("greenhouse.io", "ashbyhq.com", "jobs.lever.co")):
@@ -1211,9 +1218,9 @@ async def fill_application_form(
                                     verified_iframe_tenant = "greenhouse"
                                 else:
                                     logger.warning("Blocked embedded iframe redirect to %s: %s", iframe_src, origin_check.reason)
-                    except Exception:
-                        pass
-            except Exception as e:
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Embedded Greenhouse iframe check skipped: %s", exc)
+            except Exception as e:  # noqa: BLE001
                 logger.warning("Navigation warning for %s: %s", url, e)
 
             try:
@@ -1269,7 +1276,8 @@ async def fill_application_form(
                                 await sign_in_btn.first.click()
                                 try:
                                     await page.wait_for_load_state("networkidle", timeout=6000)
-                                except Exception:
+                                except Exception as exc:  # noqa: BLE001
+                                    logger.debug("Post-sign-in networkidle wait skipped: %s", exc)
                                     await asyncio.sleep(2.0)
                                 _verify_page_origin(
                                     page.url,
@@ -1296,7 +1304,7 @@ async def fill_application_form(
                     portal_auth_blocked = True
                     submit_error = f"portal_auth_blocked: {redact_secrets(str(exc))}"
                     logger.warning("Portal sign-in blocked for %s: %s", portal_key, submit_error)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("Portal sign-in skipped for %s: %s", portal_key, exc)
             elif not nav_origin_blocked:
                 try:
@@ -1309,8 +1317,8 @@ async def fill_application_form(
                         submit_error = (
                             "portal_auth_blocked: login_required (sign-in form detected with no enrolled portal credential)"
                         )
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Unauthenticated portal password probe skipped: %s", exc)
 
             if not portal_auth_blocked and not nav_origin_blocked:
                 # Fetch latest promoted champion harness in real time for dynamic selector overrides
@@ -1395,8 +1403,8 @@ async def fill_application_form(
                             await file_loc.set_input_files(str(file_path))
                             try:
                                 await file_loc.dispatch_event("change", timeout=1000)
-                            except Exception:
-                                pass
+                            except Exception as exc:  # noqa: BLE001
+                                logger.debug("File input change event skipped (%s): %s", file_key, exc)
                             record = _file_record(file_path, file_key)
                             files_attached.append(record)
                             attached_file_keys.add(file_key)
@@ -1508,9 +1516,8 @@ async def fill_application_form(
             if required_fields is not None:
                 for rk in required_fields:
                     rep = field_reports.get(rk)
-                    if not rep or not rep.matched:
-                        if rk not in unmatched:
-                            unmatched.append(rk)
+                    if (not rep or not rep.matched) and rk not in unmatched:
+                        unmatched.append(rk)
 
             # 3. Capture screenshot of filled form if requested
             if screenshot_path:
@@ -1563,7 +1570,7 @@ async def fill_application_form(
                 if not submitted and sub_res.error:
                     submit_error = sub_res.error
 
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return FormFillResult(
                 url=url,
                 success=False,
@@ -1579,25 +1586,25 @@ async def fill_application_form(
             if not headless and headed_pause_ms > 0:
                 try:
                     await page.wait_for_timeout(headed_pause_ms)
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Headed pause interrupted: %s", exc)
             trace_sha256 = None
             if trace_path:
                 try:
                     await context.tracing.stop(path=str(trace_path))
                     if trace_path.is_file():
                         trace_sha256 = hashlib.sha256(trace_path.read_bytes()).hexdigest()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Tracing stop skipped: %s", exc)
             try:
                 await context.close()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Browser context close skipped: %s", exc)
             if owns_browser:
                 try:
                     await browser.close()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Browser close skipped: %s", exc)
 
     filled_count = sum(1 for r in field_reports.values() if r.matched)
     total_attempted = len(field_reports)

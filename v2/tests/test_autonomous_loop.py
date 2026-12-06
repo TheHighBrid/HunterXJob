@@ -1,13 +1,15 @@
-import hashlib
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from starlette.testclient import TestClient
+
+import improvement_kernel.storage.models  # noqa: F401
 from app.autonomous_loop import (
     AutonomousConfig,
     AutonomousRunner,
 )
-from app.captcha_bridge import MockCaptchaSolver
 from app.config import Settings
 from app.db import Base
 from app.flags import set_flag
@@ -18,15 +20,10 @@ from app.models import (
     Job,
     PipelineEvent,
     PipelineStage,
-    ProfileFact,
     ReviewTask,
 )
 from app.submission_engine import SubmissionResult
-import improvement_kernel.storage.models  # noqa: F401
 from improvement_kernel.storage.models import AgentVersion
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session, sessionmaker
-from starlette.testclient import TestClient
 
 
 @pytest.fixture
@@ -230,6 +227,7 @@ def test_autonomous_dedup_blocks_duplicate(test_db, tmp_path, candidate_profile)
 
 def test_autonomous_live_submission_flow(test_db, tmp_path, candidate_profile, monkeypatch):
     from unittest.mock import AsyncMock
+
     from app.submission_engine import SubmissionResult
 
     html = """
@@ -311,12 +309,13 @@ def test_autonomous_live_submission_flow(test_db, tmp_path, candidate_profile, m
 
 
 def test_api_autonomous_endpoints(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
     from app import main
     from app.config import Settings, get_settings
     from app.db import Base
     from app.main import app, get_db
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
 
     KEY = "k" * 40
     settings = Settings(api_key=KEY, database_file=str(tmp_path / "test.db"))
@@ -658,6 +657,7 @@ def test_autonomous_submit_kill_switch_and_flags_block_live_submission(test_db, 
 
 def test_autonomous_daily_cap_circuit_breaker_and_attempt_idempotency(test_db, tmp_path, candidate_profile, monkeypatch):
     from unittest.mock import AsyncMock
+
     from app.models import ApplicationAttempt
     from app.scheduler import record_failure
 
@@ -757,6 +757,7 @@ def test_autonomous_daily_cap_circuit_breaker_and_attempt_idempotency(test_db, t
 
 def test_autonomous_browser_exception_releases_claimed_attempt(test_db, tmp_path, candidate_profile, monkeypatch):
     from unittest.mock import AsyncMock
+
     from app.models import ApplicationAttempt
 
     job = Job(
@@ -810,6 +811,7 @@ def test_autonomous_unconfirmed_submit_with_success_slug_stays_submission_uncert
     test_db, tmp_path, candidate_profile, monkeypatch
 ):
     from unittest.mock import AsyncMock
+
     from app.models import ApplicationAttempt, SubmissionEvidence
     from app.review_actions import resolve_task
     from app.submission_engine import SubmissionResult
