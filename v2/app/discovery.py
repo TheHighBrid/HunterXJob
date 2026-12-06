@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from sqlalchemy import select
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.dedup import canonical_id, fingerprint, link_if_duplicate
 from app.models import Job
+from app.redirect_validator import RedirectOriginError, validate_public_https_url
 from app.scheduler import (
     advance_cursor,
     classify_error_code,
@@ -57,6 +58,37 @@ def _slug(value: str) -> str:
     return value
 
 
+def _safe_httpx_get(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
+    max_redirects: int = 3,
+    allow_loopback_http: bool = False,
+) -> httpx.Response:
+    """Issue a read-only GET via ``httpx.get`` with bounded SSRF-safe redirects."""
+    current = (url or "").strip()
+    validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
+    for hop in range(max_redirects + 1):
+        kwargs: dict[str, Any] = {"timeout": timeout, "follow_redirects": False}
+        if params is not None and hop == 0:
+            kwargs["params"] = params
+        if headers is not None:
+            kwargs["headers"] = headers
+        response = httpx.get(current, **kwargs)
+        if response.status_code not in {301, 302, 303, 307, 308}:
+            return response
+        location = (response.headers.get("location") or "").strip()
+        if not location:
+            return response
+        if hop >= max_redirects:
+            raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
+        current = urljoin(current, location)
+        validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
+    raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
+
+
 def clean_html(value: str) -> str:
     value = html.unescape(value or "")
     value = re.sub(r"<br\s*/?>", "\n", value, flags=re.IGNORECASE)
@@ -70,7 +102,7 @@ def clean_html(value: str) -> str:
 
 def greenhouse_jobs(token: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://boards-api.greenhouse.io/v1/boards/{_slug(token)}/jobs?content=true"
-    response = httpx.get(url, timeout=timeout, follow_redirects=True)
+    response = _safe_httpx_get(url, timeout=timeout)
     response.raise_for_status()
     records: list[JobRecord] = []
     for item in response.json().get("jobs", []):
@@ -91,7 +123,7 @@ def greenhouse_jobs(token: str, timeout: float = 30.0) -> list[JobRecord]:
 
 def lever_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://api.lever.co/v0/postings/{_slug(company)}?mode=json"
-    response = httpx.get(url, timeout=timeout, follow_redirects=True)
+    response = _safe_httpx_get(url, timeout=timeout)
     response.raise_for_status()
     records: list[JobRecord] = []
     for item in response.json():
@@ -163,7 +195,7 @@ def ashby_jobs(org: str, timeout: float = 30.0) -> list[JobRecord]:
 
 def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://apply.workable.com/api/v1/widget/accounts/{_slug(company)}"
-    response = httpx.get(url, timeout=timeout, follow_redirects=True, headers={"Accept": "application/json"})
+    response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
     payload = response.json()
     items = payload.get("jobs", []) if isinstance(payload, dict) else []
@@ -192,7 +224,7 @@ def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
 
 def breezy_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://{_slug(company)}.breezy.hr/json"
-    response = httpx.get(url, timeout=timeout, follow_redirects=True, headers={"Accept": "application/json"})
+    response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
     payload = response.json()
     items = payload if isinstance(payload, list) else []
@@ -220,7 +252,7 @@ def breezy_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
 
 def recruitee_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://{_slug(company)}.recruitee.com/api/offers"
-    response = httpx.get(url, timeout=timeout, follow_redirects=True, headers={"Accept": "application/json"})
+    response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
     payload = response.json()
     items = payload.get("offers", []) if isinstance(payload, dict) else []
@@ -289,13 +321,19 @@ def smartrecruiters_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]
 
 
 def generic_feed_jobs(feed_url: str, timeout: float = 30.0) -> list[JobRecord]:
-    """Read-only GET of a configured JSON job feed URL (https:// or loopback http:// only)."""
-    parts = urlsplit((feed_url or "").strip())
-    scheme = parts.scheme.lower()
+    """Read-only GET of a configured JSON job feed URL (public https:// or loopback http:// only)."""
+    cleaned_url = (feed_url or "").strip()
+    validate_public_https_url(cleaned_url, allow_loopback_http=True)
+    parts = urlsplit(cleaned_url)
     host = (parts.hostname or "").lower().rstrip(".")
-    if scheme != "https" and not (scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}):
-        raise ValueError(f"generic feed URL must use https:// (got {feed_url!r})")
-    response = httpx.get(feed_url.strip(), timeout=timeout, follow_redirects=False, headers={"Accept": "application/json"})
+    is_loopback_feed = host in {"127.0.0.1", "localhost", "::1"}
+    response = _safe_httpx_get(
+        cleaned_url,
+        timeout=timeout,
+        headers={"Accept": "application/json"},
+        max_redirects=0,
+        allow_loopback_http=True,
+    )
     response.raise_for_status()
     payload = response.json()
     if isinstance(payload, list):
@@ -311,8 +349,12 @@ def generic_feed_jobs(feed_url: str, timeout: float = 30.0) -> list[JobRecord]:
         if not isinstance(item, dict):
             continue
         ext_id = str(item.get("id") or item.get("external_id") or item.get("url") or "")
-        job_url = str(item.get("url") or item.get("apply_url") or "")
+        job_url = str(item.get("url") or item.get("apply_url") or "").strip()
         if not ext_id or not job_url:
+            continue
+        try:
+            validate_public_https_url(job_url, allow_loopback_http=is_loopback_feed)
+        except RedirectOriginError:
             continue
         location = str(item.get("location") or "")
         records.append(JobRecord(

@@ -370,3 +370,144 @@ def test_liveness_and_medium_ats_block_ssrf_redirects():
     assert exc_info.value.reason_code == "form_fetch_failed"
     assert "unsafe redirect" in exc_info.value.detail
     assert visited_medium == ["https://acme.bamboohr.com/careers/55"]
+
+
+def test_discovery_and_smartrecruiters_workday_block_ssrf_and_redirects(monkeypatch):
+    from app.discovery import greenhouse_jobs, lever_jobs, workable_jobs
+    from app.greenhouse_form import FormFetchError
+    from app.redirect_validator import RedirectOriginError
+
+    # generic_feed_jobs blocks private/reserved/metadata hosts and embedded creds before network calls
+    monkeypatch.setattr(discovery.httpx, "get", lambda *a, **k: pytest.fail("no request expected"))
+    for bad_feed in (
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.1/feed.json",
+        "https://192.168.1.50/feed.json",
+        "https://internal.local/feed.json",
+        "https://user:pass@maple.example/feed.json",
+        "http://169.254.169.254/feed.json",
+    ):
+        with pytest.raises(RedirectOriginError):
+            generic_feed_jobs(bad_feed)
+
+    # generic_feed_jobs filters out malicious/private item URLs returned inside feed JSON
+    monkeypatch.setattr(
+        discovery.httpx,
+        "get",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    {"id": "ok", "title": "Fraud Analyst", "url": "https://maple.example/jobs/ok"},
+                    {"id": "js", "title": "Bad JS", "url": "javascript:alert(1)"},
+                    {"id": "meta", "title": "Bad Meta", "url": "https://169.254.169.254/steal"},
+                    {"id": "http", "title": "Bad HTTP", "url": "http://maple.example/jobs/http"},
+                ]
+            },
+            request=httpx.Request("GET", url),
+        ),
+    )
+    recs = generic_feed_jobs("https://maple.example/feed.json")
+    assert [r.external_id for r in recs] == ["ok"]
+
+    # Discovery board fetchers pass follow_redirects=False and reject private/HTTP redirects
+    seen_calls: list[tuple[str, bool]] = []
+
+    def ssrf_discovery_get(url, **kwargs):
+        seen_calls.append((url, kwargs.get("follow_redirects")))
+        return httpx.Response(302, headers={"Location": "http://127.0.0.1:8000/api/health"}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(discovery.httpx, "get", ssrf_discovery_get)
+    for fn, arg in ((greenhouse_jobs, "acme"), (lever_jobs, "acme"), (workable_jobs, "acme")):
+        with pytest.raises(RedirectOriginError):
+            fn(arg)
+    assert all(follow is False for _, follow in seen_calls)
+
+    # SmartRecruiters and Workday form fetchers block SSRF redirects
+    visited_sr: list[str] = []
+
+    def ssrf_sr(request: httpx.Request) -> httpx.Response:
+        visited_sr.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://169.254.169.254/latest/meta-data/"})
+
+    sr_ref = SmartRecruitersJobRef("AcmeCorp", "743999-analyst")
+    with (
+        httpx.Client(transport=httpx.MockTransport(ssrf_sr)) as client,
+        pytest.raises(FormFetchError) as sr_exc,
+    ):
+        fetch_smartrecruiters_form(sr_ref, client=client)
+    assert sr_exc.value.reason_code == "form_fetch_failed"
+    assert "unsafe redirect" in sr_exc.value.detail
+    assert visited_sr == [sr_ref.apply_url]
+
+    visited_wd: list[str] = []
+
+    def ssrf_wd(request: httpx.Request) -> httpx.Response:
+        visited_wd.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "http://127.0.0.1:8000/api/health"})
+
+    wd_ref = WorkdayJobRef("acme", "Acme_Ext", "R42", host="acme.wd3.myworkdayjobs.com")
+    with (
+        httpx.Client(transport=httpx.MockTransport(ssrf_wd)) as client,
+        pytest.raises(FormFetchError) as wd_exc,
+    ):
+        fetch_workday_form(wd_ref, client=client)
+    assert wd_exc.value.reason_code == "form_fetch_failed"
+    assert "unsafe redirect" in wd_exc.value.detail
+    assert visited_wd == [wd_ref.apply_url]
+
+
+def test_ats_ref_parsers_reject_host_spoofing_and_insecure_schemes():
+    from app.ashby_form import ashby_ref_for_job
+    from app.breezy_form import parse_breezy_ref
+    from app.canadian_gov_portals import (
+        parse_gatineau_ref,
+        parse_gc_jobs_ref,
+        parse_ops_ref,
+        parse_ottawa_ref,
+        parse_quebec_emploi_ref,
+    )
+    from app.greenhouse_form import parse_greenhouse_ref
+    from app.lever_form import lever_ref_for_job
+    from app.recruitee_form import parse_recruitee_ref
+    from app.smartrecruiters_form import parse_smartrecruiters_ref
+    from app.workable_form import parse_workable_ref
+
+    assert parse_workday_ref("https://myworkdayjobs.com.evil.example/en-US/Acme/job/R1") is None
+    assert parse_workday_ref("http://acme.wd3.myworkdayjobs.com/en-US/Acme/job/R1") is None
+    assert parse_workday_ref("https://user:pass@acme.wd3.myworkdayjobs.com/en-US/Acme/job/R1") is None
+
+    # workday_ref_for_job never leaks an insecure/internal job.url into WorkdayJobRef.apply_url
+    malicious_wd_job = types.SimpleNamespace(source="workday", board="acme", external_id="R1", url="http://127.0.0.1:8000/secret")
+    safe_wd_ref = workday_ref_for_job(malicious_wd_job)
+    assert safe_wd_ref is not None
+    assert safe_wd_ref.apply_url.startswith("https://acme.myworkdayjobs.com/")
+
+    assert parse_smartrecruiters_ref("http://jobs.smartrecruiters.com/Acme/12345") is None
+    assert parse_smartrecruiters_ref("https://smartrecruiters.com.evil.example/Acme/12345") is None
+
+    assert parse_medium_ats_ref("rippling", "https://rippling.com.evil.example/careers/acme/job/123") is None
+    assert parse_medium_ats_ref("jazzhr", "https://eviljazz.co/acme/apply/123") is None
+    assert parse_medium_ats_ref("bamboohr", "https://evilbamboohr.com/careers/123") is None
+    assert parse_medium_ats_ref("bamboohr", "http://acme.bamboohr.com/careers/123") is None
+
+    assert parse_workable_ref("https://evilworkable.com/acme/j/ABC123") is None
+    assert parse_workable_ref("https://workable.com.evil.example/acme/j/ABC123") is None
+    assert parse_workable_ref("http://apply.workable.com/acme/j/ABC123") is None
+
+    assert parse_greenhouse_ref("https://evilgreenhouse.io/acme/jobs/123") is None
+    assert parse_greenhouse_ref("http://boards.greenhouse.io/acme/jobs/123") is None
+    assert lever_ref_for_job(types.SimpleNamespace(source="", url="http://jobs.lever.co/acme/11111111-1111-1111-1111-111111111111")) is None
+    assert ashby_ref_for_job(types.SimpleNamespace(source="", url="http://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111")) is None
+
+    assert parse_breezy_ref("https://evilbreezy.hr/p/12345") is None
+    assert parse_breezy_ref("http://acme.breezy.hr/p/12345") is None
+    assert parse_recruitee_ref("https://evilrecruitee.com/o/fraud-analyst") is None
+    assert parse_recruitee_ref("http://acme.recruitee.com/o/fraud-analyst") is None
+
+    assert parse_gc_jobs_ref("https://jobs.gc.ca.evil.example/jobs/preview/987654") is None
+    assert parse_gc_jobs_ref("http://jobs.gc.ca/jobs/preview/987654") is None
+    assert parse_ottawa_ref("https://evilottawa.ca/job/2026") is None
+    assert parse_ops_ref("https://ontario.ca.evil.example/Preview.aspx?JobID=12345") is None
+    assert parse_gatineau_ref("https://gatineau.ca.evil.example/display.asp?id=12345") is None
+    assert parse_quebec_emploi_ref("https://quebecemploi.gouv.qc.ca.evil.example/offre-emploi/12345") is None

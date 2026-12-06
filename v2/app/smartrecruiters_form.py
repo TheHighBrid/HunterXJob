@@ -29,6 +29,12 @@ from app.greenhouse_form import (
     FormFetchError,
     RealForm,
 )
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+)
 
 SMARTRECRUITERS_HOSTS = ("jobs.smartrecruiters.com", "careers.smartrecruiters.com", "www.smartrecruiters.com")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -65,10 +71,10 @@ class SmartRecruitersJobRef:
 
 
 def parse_smartrecruiters_ref(url: str) -> SmartRecruitersJobRef | None:
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not any(host == h or host.endswith(f".{h}") for h in ("smartrecruiters.com",)):
+    host = extract_public_https_host(url)
+    if not host or not host_matches_domain(host, "smartrecruiters.com"):
         return None
+    parsed = urlparse((url or "").strip())
     parts = [p for p in parsed.path.split("/") if p and p != "apply"]
     if len(parts) >= 2:
         company, posting_id = parts[0], parts[1]
@@ -321,13 +327,13 @@ def fetch_smartrecruiters_form(
 ) -> RealForm:
     """Fetch and parse SmartRecruiters application form (with public API fallback on 403)."""
     owns_client = client is None
-    http = client or httpx.Client(timeout=timeout, follow_redirects=True)
+    http = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
-        resp = http.get(ref.apply_url)
+        resp = safe_https_get(http, ref.apply_url)
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"posting not found: HTTP {resp.status_code}")
         if resp.status_code == 403:
-            api_resp = http.get(ref.api_url, headers={"Accept": "application/json"})
+            api_resp = safe_https_get(http, ref.api_url, headers={"Accept": "application/json"})
             if api_resp.status_code == 200:
                 return parse_smartrecruiters_api_payload(api_resp.json(), ref)
             if api_resp.status_code in (404, 410):
@@ -342,6 +348,8 @@ def fetch_smartrecruiters_form(
             except ValueError:
                 pass
         return parse_smartrecruiters_form(resp.text, ref)
+    except RedirectOriginError as exc:
+        raise FormFetchError("form_fetch_failed", f"SmartRecruiters unsafe redirect blocked: {exc}") from exc
     except httpx.TransportError as exc:
         raise FormFetchError("form_fetch_failed", f"network error: {exc}") from exc
     finally:

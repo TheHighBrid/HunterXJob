@@ -12,8 +12,7 @@ Safety contract:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -28,6 +27,7 @@ from app.form_engine import (
     is_sensitive_legal_topic,
 )
 from app.greenhouse_form import FormFetchError, RealForm
+from app.redirect_validator import extract_public_https_host, host_matches_domain
 
 RECRUITEE_HOST_SUFFIX = "recruitee.com"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -66,12 +66,12 @@ class RecruiteeJobRef:
 
 def parse_recruitee_ref(url: str) -> RecruiteeJobRef | None:
     """Parse a Recruitee URL into a RecruiteeJobRef."""
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not host.endswith(RECRUITEE_HOST_SUFFIX):
+    host = extract_public_https_host(url)
+    if not host or host == RECRUITEE_HOST_SUFFIX or not host_matches_domain(host, RECRUITEE_HOST_SUFFIX):
         return None
+    parsed = urlparse((url or "").strip())
 
-    company = host.split(f".{RECRUITEE_HOST_SUFFIX}")[0]
+    company = host.removesuffix(f".{RECRUITEE_HOST_SUFFIX}")
     if not company or "." in company:
         return None
 
@@ -169,9 +169,7 @@ def parse_recruitee_payload(payload: dict[str, Any], ref: RecruiteeJobRef) -> Re
             c_type = ControlType.TEXTAREA
         elif q_kind in ("dropdown", "single_choice"):
             c_type = ControlType.SELECT
-        elif q_kind in ("multiple_choice", "checkbox"):
-            c_type = ControlType.CHECKBOX
-        elif q_kind in ("boolean", "yes_no"):
+        elif q_kind in ("multiple_choice", "checkbox") or q_kind in ("boolean", "yes_no"):
             c_type = ControlType.CHECKBOX
 
         lower_body = q_body.lower()
@@ -234,3 +232,4 @@ def fetch_recruitee_form(
     finally:
         if owns_client:
             http.close()
+

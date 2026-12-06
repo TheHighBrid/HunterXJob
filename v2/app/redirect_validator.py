@@ -308,6 +308,22 @@ def safe_https_get(
     raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
 
 
+def host_matches_domain(host: str, domain: str) -> bool:
+    """Return True if ``host`` equals ``domain`` or is a subdomain of ``domain``."""
+    h = (host or "").strip().lower().rstrip(".")
+    d = (domain or "").strip().lower().lstrip(".").rstrip(".")
+    return bool(h and d and (h == d or h.endswith(f".{d}")))
+
+
+def extract_public_https_host(url: str) -> str | None:
+    """Return normalized hostname if ``url`` is a public HTTPS URL, else ``None``."""
+    try:
+        validate_public_https_url(url, allow_loopback_http=False)
+    except RedirectOriginError:
+        return None
+    return (urlsplit((url or "").strip()).hostname or "").lower().rstrip(".") or None
+
+
 def validate_upload_origin(
     page_url: str,
     *,
@@ -330,6 +346,8 @@ __all__ = [
     "OriginValidationResult",
     "RedirectOriginError",
     "allowed_origins_for_tenant",
+    "extract_public_https_host",
+    "host_matches_domain",
     "is_private_or_reserved_host",
     "normalize_origin",
     "require_allowed_origin",

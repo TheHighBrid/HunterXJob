@@ -37,6 +37,7 @@ from app.form_engine import (
     FormControl,
 )
 from app.prior_employment import PRIOR_EMPLOYMENT_RE, tag_prior_employer
+from app.redirect_validator import extract_public_https_host, host_matches_domain
 
 GREENHOUSE_API_HOST = "boards-api.greenhouse.io"
 GREENHOUSE_EMBED_HOST = "job-boards.greenhouse.io"
@@ -155,12 +156,12 @@ def parse_greenhouse_ref(
     (``/embed/job_app?for={token}&token={id}``), and employer career pages
     carrying ``gh_jid`` when the board token is known from discovery.
     """
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
+    parsed = urlparse((url or "").strip())
+    host = extract_public_https_host(url) or ""
     query = parse_qs(parsed.query)
     path_parts = [part for part in parsed.path.split("/") if part]
 
-    if host.endswith("greenhouse.io"):
+    if host and host_matches_domain(host, "greenhouse.io"):
         if path_parts[:2] == ["embed", "job_app"]:
             token = (query.get("for") or [None])[0]
             job_id = (query.get("token") or [None])[0]

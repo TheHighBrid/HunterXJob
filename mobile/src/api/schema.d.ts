@@ -1976,6 +1976,8 @@ export interface components {
         InboxEmailIn: {
             /** Body */
             body: string;
+            /** Message Id */
+            message_id?: string | null;
             /** Received At */
             received_at?: string | null;
             /**

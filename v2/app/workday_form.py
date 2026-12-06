@@ -29,6 +29,12 @@ from app.greenhouse_form import (
     FormFetchError,
     RealForm,
 )
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+)
 
 WORKDAY_DOMAINS = ("myworkdayjobs.com",)
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -48,6 +54,14 @@ class WorkdayJobRef:
             raise ValueError(f"invalid Workday tenant: {self.tenant!r}")
         if not _ID_RE.match(self.posting_id or ""):
             raise ValueError(f"invalid Workday posting id: {self.posting_id!r}")
+        if self.host:
+            cleaned_host = self.host.strip().lower().rstrip(".")
+            if any(ch.isspace() or ch in "@:/" for ch in cleaned_host) or not any(
+                host_matches_domain(cleaned_host, d) for d in WORKDAY_DOMAINS
+            ):
+                raise ValueError(f"invalid Workday host: {self.host!r}")
+        if self.url and extract_public_https_host(self.url) is None:
+            raise ValueError(f"invalid Workday URL: {self.url!r}")
 
     @property
     def effective_host(self) -> str:
@@ -74,10 +88,10 @@ class WorkdayJobRef:
 
 
 def parse_workday_ref(url: str) -> WorkdayJobRef | None:
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not any(domain in host for domain in WORKDAY_DOMAINS):
+    host = extract_public_https_host(url)
+    if not host or not any(host_matches_domain(host, domain) for domain in WORKDAY_DOMAINS):
         return None
+    parsed = urlparse((url or "").strip())
     # Tenant from host: e.g. company.wd3.myworkdayjobs.com -> tenant is company
     host_parts = host.split(".")
     tenant = host_parts[0]
@@ -99,30 +113,31 @@ def parse_workday_ref(url: str) -> WorkdayJobRef | None:
         posting_id = "job"
 
     try:
-        return WorkdayJobRef(tenant=tenant, company=company, posting_id=posting_id, url=url, host=host)
+        return WorkdayJobRef(tenant=tenant, company=company, posting_id=posting_id, url=url.strip(), host=host)
     except ValueError:
         return None
 
 
 def workday_ref_for_job(job: Any) -> WorkdayJobRef | None:
-    url = getattr(job, "url", "") or ""
+    url = (getattr(job, "url", "") or "").strip()
     ref = parse_workday_ref(url)
     if ref is not None:
         return ref
     from app.portal_mappings import match_portal_for_url
 
+    safe_url = url if extract_public_https_host(url) else ""
     mapping = match_portal_for_url(url, getattr(job, "company", "") or "")
     if mapping is not None and mapping.ats_platform == "workday":
         tenant = str(mapping.ats_config.get("tenant") or mapping.portal_key)
         site = str(mapping.ats_config.get("site") or tenant)
-        mapping_host = urlparse(mapping.portal_url).netloc.lower()
-        cluster_host = mapping_host if any(domain in mapping_host for domain in WORKDAY_DOMAINS) else ""
+        mapping_host = extract_public_https_host(mapping.portal_url) or ""
+        cluster_host = mapping_host if any(host_matches_domain(mapping_host, d) for d in WORKDAY_DOMAINS) else ""
         parsed_parts = [p for p in urlparse(url).path.split("/") if p and p.lower() != "apply"]
         raw_last = parsed_parts[-1] if parsed_parts else ""
         pid_from_url = raw_last.split("_")[-1] if "_" in raw_last else raw_last
         pid = getattr(job, "external_id", None) or (pid_from_url if _ID_RE.match(pid_from_url) else "") or "job"
         try:
-            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=url, host=cluster_host)
+            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=safe_url, host=cluster_host)
         except ValueError:
             pass
     source = (getattr(job, "source", "") or "").lower()
@@ -130,7 +145,7 @@ def workday_ref_for_job(job: Any) -> WorkdayJobRef | None:
         tenant = getattr(job, "board", None) or getattr(job, "company", None) or "company"
         pid = getattr(job, "external_id", None) or "job"
         try:
-            return WorkdayJobRef(tenant=tenant, company=tenant, posting_id=pid, url=url)
+            return WorkdayJobRef(tenant=tenant, company=tenant, posting_id=pid, url=safe_url)
         except ValueError:
             return None
     return None
@@ -372,9 +387,9 @@ def fetch_workday_form(
 ) -> RealForm:
     """Fetch and parse Workday application form."""
     owns_client = client is None
-    http = client or httpx.Client(timeout=timeout, follow_redirects=True)
+    http = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
-        resp = http.get(ref.apply_url)
+        resp = safe_https_get(http, ref.apply_url)
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"posting not found: HTTP {resp.status_code}")
         if resp.status_code == 403:
@@ -388,8 +403,11 @@ def fetch_workday_form(
             except ValueError:
                 pass
         return parse_workday_form(resp.text, ref)
+    except RedirectOriginError as exc:
+        raise FormFetchError("form_fetch_failed", f"Workday unsafe redirect blocked: {exc}") from exc
     except httpx.TransportError as exc:
         raise FormFetchError("form_fetch_failed", f"network error: {exc}") from exc
     finally:
         if owns_client:
             http.close()
+

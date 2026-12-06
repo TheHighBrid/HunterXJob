@@ -1,6 +1,6 @@
 """Canadian Federal, Provincial, and Municipal Government Job Portal Adapters 🇨🇦
 
-Covers the National Capital Region (Ottawa–Gatineau) and Canadian public sector:
+Covers the National Capital Region (Ottawa-Gatineau) and Canadian public sector:
 1. GC Jobs (Federal Public Service / Emplois GC - jobs.gc.ca / cfp-psc.gc.ca)
 2. City of Ottawa Careers (Ville d'Ottawa - ottawa.ca / HRsmart / Dayforce)
 3. Ontario Public Service (OPS - gojobs.gov.on.ca)
@@ -18,8 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -27,13 +26,11 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from app.form_engine import (
-    AUTH_PATTERNS,
-    LEGAL_PATTERNS,
-    SENSITIVE_PATTERNS,
     ControlType,
     FormControl,
 )
-from app.greenhouse_form import FormFetchError, RealForm
+from app.greenhouse_form import RealForm
+from app.redirect_validator import extract_public_https_host, host_matches_domain
 
 USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; Canadian Public Sector read-only)"
 
@@ -73,10 +70,10 @@ class GCJobsJobRef:
 
 
 def parse_gc_jobs_ref(url: str) -> GCJobsJobRef | None:
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not any(h in host for h in GC_JOBS_HOSTS):
+    host = extract_public_https_host(url)
+    if not host or not any(host_matches_domain(host, h) for h in GC_JOBS_HOSTS):
         return None
+    parsed = urlparse((url or "").strip())
 
     query = parse_qs(parsed.query)
     poster = (query.get("poster") or query.get("posterId") or query.get("psrs_poster_id") or [None])[0]
@@ -119,10 +116,10 @@ class OttawaCareersJobRef:
 
 
 def parse_ottawa_ref(url: str) -> OttawaCareersJobRef | None:
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not any(h in host for h in OTTAWA_HOSTS):
+    host = extract_public_https_host(url)
+    if not host or not any(host_matches_domain(host, h) for h in OTTAWA_HOSTS):
         return None
+    parsed = urlparse((url or "").strip())
 
     # Query check
     query = parse_qs(parsed.query)
@@ -168,10 +165,10 @@ class OPSCareersJobRef:
 
 
 def parse_ops_ref(url: str) -> OPSCareersJobRef | None:
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not any(h in host for h in OPS_HOSTS):
+    host = extract_public_https_host(url)
+    if not host or not any(host_matches_domain(host, h) for h in OPS_HOSTS):
         return None
+    parsed = urlparse((url or "").strip())
 
     query = parse_qs(parsed.query)
     jid = (query.get("JobID") or query.get("jobid") or query.get("id") or [None])[0]
@@ -209,10 +206,10 @@ class GatineauCareersJobRef:
 
 
 def parse_gatineau_ref(url: str) -> GatineauCareersJobRef | None:
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not any(h in host for h in GATINEAU_HOSTS):
+    host = extract_public_https_host(url)
+    if not host or not any(host_matches_domain(host, h) for h in GATINEAU_HOSTS):
         return None
+    parsed = urlparse((url or "").strip())
 
     query = parse_qs(parsed.query)
     pid = (query.get("id") or query.get("posid") or [None])[0]
@@ -250,10 +247,10 @@ class QuebecEmploiJobRef:
 
 
 def parse_quebec_emploi_ref(url: str) -> QuebecEmploiJobRef | None:
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not any(h in host for h in QUEBEC_EMPLOI_HOSTS):
+    host = extract_public_https_host(url)
+    if not host or not any(host_matches_domain(host, h) for h in QUEBEC_EMPLOI_HOSTS):
         return None
+    parsed = urlparse((url or "").strip())
 
     parts = [p for p in parsed.path.split("/") if p]
     for idx, part in enumerate(parts):

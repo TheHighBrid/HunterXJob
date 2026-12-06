@@ -12,8 +12,7 @@ Safety contract:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -28,6 +27,7 @@ from app.form_engine import (
     is_sensitive_legal_topic,
 )
 from app.greenhouse_form import FormFetchError, RealForm
+from app.redirect_validator import extract_public_https_host, host_matches_domain
 
 BREEZY_HOST_SUFFIX = "breezy.hr"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -66,13 +66,13 @@ class BreezyJobRef:
 
 def parse_breezy_ref(url: str) -> BreezyJobRef | None:
     """Parse a Breezy HR URL into a BreezyJobRef."""
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if not host.endswith(BREEZY_HOST_SUFFIX):
+    host = extract_public_https_host(url)
+    if not host or host == BREEZY_HOST_SUFFIX or not host_matches_domain(host, BREEZY_HOST_SUFFIX):
         return None
+    parsed = urlparse((url or "").strip())
 
     # company is subdomain (e.g. acme.breezy.hr)
-    parts_host = host.split(f".{BREEZY_HOST_SUFFIX}")[0]
+    parts_host = host.removesuffix(f".{BREEZY_HOST_SUFFIX}")
     if not parts_host or "." in parts_host:
         return None
     company = parts_host

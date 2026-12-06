@@ -35,6 +35,7 @@ from app.greenhouse_form import (
     shared_answer_key,
 )
 from app.prior_employment import tag_prior_employer
+from app.redirect_validator import extract_public_https_host
 
 ASHBY_JOBS_HOST = "jobs.ashbyhq.com"
 ASHBY_GRAPHQL_PATH = "/api/non-user-graphql"
@@ -87,7 +88,9 @@ def _ids_ok(slug: str, posting_id: str) -> bool:
 
 
 def _hosted_ids(url: str) -> tuple[str, str] | None:
-    parsed = urlparse(url or "")
+    if extract_public_https_host(url) != ASHBY_JOBS_HOST:
+        return None
+    parsed = urlparse((url or "").strip())
     parts = [part for part in parsed.path.split("/") if part]
     if parsed.netloc.lower() != ASHBY_JOBS_HOST or len(parts) < 2 or not _ids_ok(parts[0], parts[1]):
         return None

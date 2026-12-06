@@ -14,8 +14,7 @@ Safety contract:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -30,6 +29,7 @@ from app.form_engine import (
     is_sensitive_legal_topic,
 )
 from app.greenhouse_form import FormFetchError, RealForm
+from app.redirect_validator import extract_public_https_host, host_matches_domain
 
 WORKABLE_HOST = "apply.workable.com"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -68,10 +68,10 @@ class WorkableJobRef:
 
 def parse_workable_ref(url: str) -> WorkableJobRef | None:
     """Parse a Workable URL into a WorkableJobRef."""
-    parsed = urlparse(url or "")
-    host = parsed.netloc.lower()
-    if host != WORKABLE_HOST and not host.endswith(f".{WORKABLE_HOST}") and "workable.com" not in host:
+    host = extract_public_https_host(url)
+    if not host or not host_matches_domain(host, "workable.com"):
         return None
+    parsed = urlparse((url or "").strip())
 
     # Path pattern: /{company}/j/{shortcode}/...
     parts = [p for p in parsed.path.split("/") if p]
@@ -81,8 +81,8 @@ def parse_workable_ref(url: str) -> WorkableJobRef | None:
             return WorkableJobRef(company=company, shortcode=shortcode)
 
     # Subdomain pattern: {company}.workable.com/j/{shortcode}
-    if host.endswith(".workable.com"):
-        subdomain = host.split(".workable.com")[0]
+    if host != "workable.com" and host_matches_domain(host, "workable.com"):
+        subdomain = host.removesuffix(".workable.com")
         if len(parts) >= 2 and parts[0].lower() == "j" and _SLUG_RE.match(subdomain):
             shortcode = parts[1]
             if _SHORTCODE_RE.match(shortcode):
@@ -121,7 +121,7 @@ def _classify_question_type(q_type: str) -> ControlType:
         return ControlType.CHECKBOX
     if t in ("number", "numeric", "integer"):
         return ControlType.NUMBER
-    if t in ("date",):
+    if t == "date":
         return ControlType.DATE
     if t in ("file", "attachment"):
         return ControlType.FILE

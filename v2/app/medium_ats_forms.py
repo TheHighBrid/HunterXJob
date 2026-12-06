@@ -14,7 +14,12 @@ import httpx
 
 from app.form_engine import ControlType, FormControl, detect_handoff, parse_controls
 from app.greenhouse_form import FormFetchError, RealForm
-from app.redirect_validator import RedirectOriginError, safe_https_get
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+)
 
 MEDIUM_ATS_PLATFORMS = frozenset({"bamboohr", "teamtailor", "rippling", "pinpoint", "jazzhr"})
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -36,6 +41,8 @@ class MediumATSJobRef:
             raise ValueError(f"invalid {self.platform} company slug: {self.company!r}")
         if not _ID_RE.match(self.posting_id or ""):
             raise ValueError(f"invalid {self.platform} posting id: {self.posting_id!r}")
+        if self.url and extract_public_https_host(self.url) is None:
+            raise ValueError(f"invalid {self.platform} URL: {self.url!r}")
 
     @property
     def apply_url(self) -> str:
@@ -64,34 +71,38 @@ class MediumATSJobRef:
 def parse_medium_ats_ref(platform: str, url: str) -> MediumATSJobRef | None:
     if platform not in MEDIUM_ATS_PLATFORMS:
         return None
-    parsed = urlparse(url or "")
-    host = (parsed.hostname or "").lower()
-    parts = [p for p in parsed.path.split("/") if p]
+    host = extract_public_https_host(url)
     if not host:
         return None
+    parsed = urlparse((url or "").strip())
+    parts = [p for p in parsed.path.split("/") if p]
 
     company = ""
     posting_id = ""
-    if platform == "bamboohr" and host.endswith(".bamboohr.com"):
-        company = host.split(".bamboohr.com")[0]
+    if platform == "bamboohr" and host != "bamboohr.com" and host_matches_domain(host, "bamboohr.com"):
+        company = host.removesuffix(".bamboohr.com")
         if len(parts) >= 2 and parts[0].lower() == "careers":
             posting_id = parts[1]
-    elif platform == "teamtailor" and host.endswith(".teamtailor.com"):
-        company = host.split(".teamtailor.com")[0]
+    elif platform == "teamtailor" and host != "teamtailor.com" and host_matches_domain(host, "teamtailor.com"):
+        company = host.removesuffix(".teamtailor.com")
         if len(parts) >= 2 and parts[0].lower() == "jobs":
             posting_id = parts[1]
-    elif platform == "rippling" and ("rippling.com" in host):
+    elif platform == "rippling" and host_matches_domain(host, "rippling.com"):
         if len(parts) >= 4 and parts[0].lower() == "careers" and parts[2].lower() in {"job", "jobs"}:
             company, posting_id = parts[1], parts[3]
         elif len(parts) >= 3 and parts[1].lower() in {"job", "jobs"}:
             company, posting_id = parts[0], parts[2]
-    elif platform == "pinpoint" and host.endswith(".pinpointhq.com"):
-        company = host.split(".pinpointhq.com")[0]
+    elif platform == "pinpoint" and host != "pinpointhq.com" and host_matches_domain(host, "pinpointhq.com"):
+        company = host.removesuffix(".pinpointhq.com")
         if len(parts) >= 2 and parts[0].lower() == "postings":
             posting_id = parts[1]
-    elif platform == "jazzhr" and (host.endswith(".applytojob.com") or "jazzhr.com" in host or "jazz.co" in host):
-        if host.endswith(".applytojob.com"):
-            company = host.split(".applytojob.com")[0]
+    elif platform == "jazzhr" and (
+        (host != "applytojob.com" and host_matches_domain(host, "applytojob.com"))
+        or host_matches_domain(host, "jazzhr.com")
+        or host_matches_domain(host, "jazz.co")
+    ):
+        if host != "applytojob.com" and host_matches_domain(host, "applytojob.com"):
+            company = host.removesuffix(".applytojob.com")
         elif parts:
             company = parts[0]
         if "apply" in [p.lower() for p in parts]:
@@ -101,7 +112,7 @@ def parse_medium_ats_ref(platform: str, url: str) -> MediumATSJobRef | None:
 
     if company and posting_id and _SLUG_RE.match(company) and _ID_RE.match(posting_id):
         try:
-            return MediumATSJobRef(platform=platform, company=company, posting_id=posting_id, url=url)
+            return MediumATSJobRef(platform=platform, company=company, posting_id=posting_id, url=url.strip())
         except ValueError:
             return None
     return None

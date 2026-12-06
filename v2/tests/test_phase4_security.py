@@ -21,6 +21,8 @@ from app.credential_store import (
 from app.redirect_validator import (
     RedirectOriginError,
     allowed_origins_for_tenant,
+    extract_public_https_host,
+    host_matches_domain,
     is_private_or_reserved_host,
     normalize_origin,
     require_allowed_origin,
@@ -279,6 +281,14 @@ def test_validate_public_https_url_and_safe_https_get_block_ssrf():
     assert is_private_or_reserved_host("::ffff:127.0.0.1") is True
     assert is_private_or_reserved_host("metadata.internal") is True
     assert is_private_or_reserved_host("careers.example.com") is False
+
+    assert host_matches_domain("boards.greenhouse.io", "greenhouse.io") is True
+    assert host_matches_domain("greenhouse.io", "greenhouse.io") is True
+    assert host_matches_domain("evilgreenhouse.io", "greenhouse.io") is False
+    assert host_matches_domain("greenhouse.io.evil.com", "greenhouse.io") is False
+    assert extract_public_https_host("HTTPS://Boards.Greenhouse.io:443/acme/jobs/1") == "boards.greenhouse.io"
+    assert extract_public_https_host("http://boards.greenhouse.io/acme/jobs/1") is None
+    assert extract_public_https_host("https://169.254.169.254/latest") is None
 
     assert validate_public_https_url("HTTPS://Careers.Example.com:443/jobs/1") == "https://careers.example.com"
     assert validate_public_https_url("http://127.0.0.1:8080/apply", allow_loopback_http=True) == "http://127.0.0.1:8080"
