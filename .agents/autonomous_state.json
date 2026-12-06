@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden ATS ref host/scheme validation, discovery/ATS SSRF redirect guards, and sync mobile OpenAPI schema types",
+  "active_task": "Harden Workday/Adzuna discovery SSRF & rate-limit resilience, fix Workday/platform ref parsing, wire workday_sites into runtime settings & OpenAPI/mobile schemas, and clean CI lint on changed files",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/ats-discovery-ssrf-and-mobile-schema",
-  "commit": "8fecd72e9e0f46fe2d11e1927b017f2944d4e0be",
-  "description": "Eliminate host substring spoofing and missing HTTPS scheme checks across ATS ref parsers (workday_form.py, smartrecruiters_form.py, medium_ats_forms.py, workable_form.py, greenhouse_form.py, lever_form.py, ashby_form.py, breezy_form.py, recruitee_form.py, canadian_gov_portals.py); enforce bounded SSRF-safe public HTTPS redirects in discovery.py, smartrecruiters_form.py, and workday_form.py; regenerate out-of-date mobile/src/api/schema.d.ts so mobile api:check passes.",
-  "started_at": "2026-12-01T18:36:33-05:00",
-  "last_updated": "2026-12-06T15:17:54-05:00",
+  "branch": "fix/workday-adzuna-ssrf-and-runtime-wiring",
+  "commit": "3f4746c3af4f8986283e00c3f964348cb90b4514",
+  "description": "Validate Adzuna redirect_url and country codes and add rate-limit resilience; harden Workday CXS POST/URL handling and board/company ref parsing; eliminate host-substring spoofing in adapter_runtime.detect_platform(); expose workday_sites and Workday/Adzuna source counts in runtime_settings/api_schemas with synced OpenAPI & mobile schema.d.ts; resolve ruff lint findings on recently changed v2 files.",
+  "started_at": "2026-12-06T16:06:50-05:00",
+  "last_updated": "2026-12-06T16:11:45-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-01T18:36:33-05:00",
-      "note": "Verified clean baseline on fix/browser-origin-and-redirect-ssrf-guards (v2 pytest -q -m 'not gate1': 873 passed, 1 skipped, 8 deselected; mobile typecheck & 99/99 Jest tests passing, but mobile api:check failing due to stale schema.d.ts). Created branch fix/ats-discovery-ssrf-and-mobile-schema. Audited ATS ref parsers and discovery/form HTTP clients for host spoofing, insecure scheme, and SSRF redirect gaps."
+      "timestamp": "2026-12-06T16:06:50-05:00",
+      "note": "Verified clean baseline on feat/targeting-workday-discovery-and-submission (7290686): v2 pytest -q -m 'not gate1' passed (877 passed, 1 skipped, 8 deselected); mobile api:check, typecheck, and 99/99 Jest tests passed. Created branch fix/workday-adzuna-ssrf-and-runtime-wiring and identified SSRF/URL validation gaps in adzuna_jobs/workday_jobs, Workday board ref parsing bug, host-substring spoofing in detect_platform, missing workday_sites/adzuna_countries in runtime_settings & api_schemas, and ruff lint errors in config.py/decisioning.py/targeting.py/adapter_runtime.py."
     },
     {
-      "timestamp": "2026-12-06T15:17:54-05:00",
-      "note": "Committed 8fecd72 on fix/ats-discovery-ssrf-and-mobile-schema: added host_matches_domain() and extract_public_https_host() in v2/app/redirect_validator.py; hardened ATS ref parsers across workday_form.py, smartrecruiters_form.py, medium_ats_forms.py, workable_form.py, greenhouse_form.py, lever_form.py, ashby_form.py, breezy_form.py, recruitee_form.py, and canadian_gov_portals.py; enforced bounded SSRF-safe public HTTPS redirects in discovery.py (_safe_httpx_get + generic_feed_jobs item URL validation), smartrecruiters_form.py, and workday_form.py; regenerated mobile/src/api/schema.d.ts; added regression tests in test_ats_wiring_and_autofill_hardening.py and test_phase4_security.py. Verified compileall, ruff check on all modified .py files, bandit -lll (0 findings), mobile api:check + typecheck + 99/99 Jest tests, and full v2 pytest -q -m 'not gate1' (875 passed, 1 skipped, 8 deselected). Unrelated Dec 3-5 local WIP edits were preserved in git stash@{0} (preserve-dec3-dec5-wip)."
+      "timestamp": "2026-12-06T16:11:45-05:00",
+      "note": "Committed 3f4746c on fix/workday-adzuna-ssrf-and-runtime-wiring: added _safe_httpx_post and Workday item URL validation in discovery.py; added country regex validation, public HTTPS redirect_url filtering, query_delay, and 429 partial-result preservation in adzuna_jobs; validated WorkdayJobRef.company and split tenant:site board strings in workday_form.py; hardened detect_platform() against host-substring spoofing using host_matches_domain in adapter_runtime.py; exposed workday_sites in runtime_settings.py, SourcesOut/SettingsOut in api_schemas.py, and mobile settingsForm/Settings UI; regenerated v2/openapi.json and mobile/src/api/schema.d.ts; replaced /tmp/hunterx_autonomous default in config.py (resolving Bandit B108/Ruff S108) and resolved ruff lint findings across decisioning.py, targeting.py, and adapter_runtime.py; added regression tests in test_discovery_dedup.py and test_ats_wiring_and_autofill_hardening.py. Verified compileall, ruff check on all changed .py files (0 errors), bandit -c ../bandit.yml (0 issues) and bandit -lll -r app scripts tests (0 issues), targeted pytest (112 passed), full v2 pytest -q -m 'not gate1' (879 passed, 1 skipped, 8 deselected), and mobile api:check + typecheck + 99/99 Jest tests."
     }
   ]
 }
