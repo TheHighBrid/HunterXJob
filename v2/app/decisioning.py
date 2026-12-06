@@ -178,19 +178,23 @@ _NON_TARGET_ROLE_PATTERNS = (
 )
 
 _TITLE_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "fraud": ("fincrime", "financial crime", "fraud", "fraude", "criminalité financière", "crime financier", "enquête financière", "enquêtes financières", "scam", "trust & safety", "trust and safety"),
+    "fraud": ("fincrime", "financial crime", "fraud", "loss mitigation", "investigations", "investigation", "trust safety", "fraude", "criminalité financière", "crime financier", "enquête financière", "enquêtes financières", "scam", "trust & safety", "trust and safety"),
     "fraude": ("fraud", "fincrime", "financial crime", "fraude", "rétrofacturation", "contestation"),
     "aml": ("kyc", "kyb", "edd", "cdd", "sanctions", "fintrac", "anti-money laundering", "financial crime", "fincrime", "lba", "lcb", "blanchiment"),
     "kyc": ("aml", "kyb", "edd", "cdd", "onboarding", "verification", "compliance", "connaissance du client"),
     "compliance": ("aml", "kyc", "regulatory", "fintrac", "sanctions", "governance", "risk", "risque", "conformité", "lba", "lcb"),
     "conformité": ("compliance", "aml", "kyc", "réglementaire", "risque", "lba", "lcb"),
-    "collections": ("collection", "recovery", "accounts receivable", "default", "delinquency", "past due", "recouvrement"),
+    "collections": ("collection", "collections", "recovery", "accounts receivable", "account receivable", "accounts payable", "account payable", "receivables", "recevables", "revenue integrity", "a r", "a p", "default", "delinquency", "past due", "recouvrement"),
+    "accounts receivable": ("account receivable", "accounts receivable", "receivables", "recevables", "a r", "revenue integrity", "billing", "collections", "collection", "recouvrement"),
+    "accounts payable": ("account payable", "accounts payable", "a p", "payables", "comptes fournisseurs", "comptes payables"),
+    "loss mitigation": ("loss mitigation", "fraud", "collections", "recovery", "credit", "risk"),
+    "investigations": ("investigations", "investigation", "investigator", "enquêtes", "enquête", "enquêteur", "fraud"),
     "recouvrement": ("collections", "collection", "recovery", "crédit", "credit"),
     "credit": ("lending", "underwriting", "adjudication", "loan", "collections", "risk", "crédit", "prêt", "souscription"),
     "loan": ("lending", "credit", "underwriting", "mortgage", "adjudication", "collections", "prêt", "crédit"),
     "disputes": ("dispute", "chargeback", "chargebacks", "claims", "escalation", "resolution", "rétrofacturation", "contestation", "litiges"),
     "chargeback": ("disputes", "dispute", "claims", "fraud", "rétrofacturation", "contestation", "fraude"),
-    "risk": ("fraud", "aml", "kyc", "compliance", "credit", "trust", "risque", "fraude", "conformité"),
+    "risk": ("fraud", "aml", "kyc", "compliance", "credit", "trust", "risque", "risques", "fraude", "conformité", "loss mitigation"),
     "customer support": ("customer care", "customer experience", "customer service", "client support", "client care", "member support", "member experience", "service à la clientèle"),
     "customer service": ("customer care", "customer experience", "customer support", "client service", "client care", "service à la clientèle"),
     "customer operations": ("client operations", "member operations", "banking operations", "payment operations", "operations associate", "operations specialist", "opérations bancaires"),
@@ -312,14 +316,26 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
         or (explicit_canada and is_remote)
         or (is_ottawa_ncr and ncr_targeted)
     )
+    location_hybrid_early = any(term in norm_location or term in norm_title for term in _HYBRID_ON_SITE_TERMS)
+    desc_hybrid_early = (
+        any(term in desc_sample[:300] for term in _HYBRID_ON_SITE_TERMS)
+        and "100% remote" not in desc_sample[:300]
+        and "fully remote" not in desc_sample[:300]
+    )
+    if location_hybrid_early or desc_hybrid_early:
+        is_remote = False
+
     if excluded_location and not target_location:
         return DecisionReport(Decision.REJECT, "excluded location", 0.0, vetoes=("excluded_location",)), target_location
+
+    if is_remote and any(_normalize(i) in {"remote", "anywhere"} for i in context.target_locations):
+        return None, True
 
     explicit_foreign = bool(_FOREIGN_GEO_RE.search(location)) and not explicit_canada
     if explicit_foreign:
         return DecisionReport(
             Decision.REJECT,
-            f"non-Canadian location: {location}",
+            f"non-remote international location: {location}",
             0.0,
             vetoes=("international_non_canada",),
         ), False

@@ -266,7 +266,13 @@ def test_targeting_and_fit_score():
     assert "ottawa_ncr_priority" in prod_fraud.flags
 
     remote_unknown = classify_role("Fraud Analyst", "Payments risk", location="Germany", remote=True)
-    assert remote_unknown.priority is Priority.REVIEW_ONLY
+    assert remote_unknown.priority is Priority.A
+    assert "remote_anywhere_eligible" in remote_unknown.flags
+    assert "remote_international" in remote_unknown.flags
+
+    onsite_foreign = classify_role("Fraud Analyst", "Payments risk", location="Germany", remote=False)
+    assert onsite_foreign.priority is Priority.REVIEW_ONLY
+    assert "international_non_canada" in onsite_foreign.vetoes
 
     remote_ca = classify_role("Fraud Analyst", "Payments risk", location="Toronto, ON", remote=True)
     assert "remote_eligibility_unknown" in remote_ca.flags

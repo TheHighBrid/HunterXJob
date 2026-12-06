@@ -27,6 +27,7 @@ from app.scheduler import (
     record_success,
     retry_with_backoff,
 )
+from app.targeting import all_seed_queries
 
 logger = logging.getLogger(__name__)
 
@@ -371,6 +372,144 @@ def generic_feed_jobs(feed_url: str, timeout: float = 30.0) -> list[JobRecord]:
     return records
 
 
+WORKDAY_SPEC_RE = re.compile(r"^[A-Za-z0-9_-]+:wd\d+:[A-Za-z0-9_.-]+$")
+DEFAULT_DISCOVERY_QUERIES: tuple[str, ...] = (
+    "fraud",
+    "collections",
+    "accounts receivable",
+    "accounts payable",
+    "loss mitigation",
+    "credit",
+    "disputes",
+    "fraude",
+    "recouvrement",
+    "risques",
+)
+
+
+def workday_jobs(
+    site_spec: str,
+    queries: Iterable[str] | None = None,
+    timeout: float = 30.0,
+    limit_per_query: int = 20,
+    query_delay: float = 0.35,
+) -> list[JobRecord]:
+    """Fetch public job postings from a Workday CXS JSON endpoint."""
+    if not WORKDAY_SPEC_RE.match(site_spec or ""):
+        raise ValueError(f"invalid workday site spec {site_spec!r}")
+    tenant, cluster, site = site_spec.split(":", 2)
+    endpoint = f"https://{tenant}.{cluster}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+    validate_public_https_url(endpoint)
+    base_url = f"https://{tenant}.{cluster}.myworkdayjobs.com/{site}"
+    seen_ids: set[str] = set()
+    records: list[JobRecord] = []
+    query_list = list(queries) if queries else list(DEFAULT_DISCOVERY_QUERIES)
+    for idx, term in enumerate(query_list):
+        if idx > 0 and query_delay > 0:
+            time.sleep(query_delay)
+        resp = httpx.post(
+            endpoint,
+            json={"appliedFacets": {}, "limit": limit_per_query, "offset": 0, "searchText": term},
+            timeout=timeout,
+            follow_redirects=False,
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+        )
+        if resp.status_code == 429 and records:
+            logger.warning("Workday %s rate-limited (429) on query %r; keeping %d records", site_spec, term, len(records))
+            break
+        resp.raise_for_status()
+        payload = resp.json()
+        for item in (payload.get("jobPostings", []) if isinstance(payload, dict) else []):
+            if not isinstance(item, dict):
+                continue
+            ext_path = str(item.get("externalPath") or "").strip()
+            bullets = [str(b) for b in (item.get("bulletFields") or []) if b]
+            ext_id = bullets[0] if bullets else ext_path
+            if not ext_id or ext_id in seen_ids:
+                continue
+            seen_ids.add(ext_id)
+            title = str(item.get("title") or "").strip()
+            location = str(item.get("locationsText") or "").strip()
+            is_remote = any(
+                t in f"{location} {title} {item.get('remoteType', '')}".lower()
+                for t in ("remote", "télétravail")
+            )
+            records.append(
+                JobRecord(
+                    source="workday",
+                    external_id=ext_id,
+                    title=title,
+                    company=tenant,
+                    location=location,
+                    remote=is_remote,
+                    url=f"{base_url}{ext_path}" if ext_path.startswith("/") else base_url,
+                    description=" | ".join(x for x in [title, location, *bullets] if x),
+                    board=f"{tenant}:{site}".lower(),
+                )
+            )
+    return records
+
+
+def adzuna_jobs(
+    country: str,
+    app_id: str,
+    app_key: str,
+    queries: Iterable[str] | None = None,
+    timeout: float = 30.0,
+    results_per_page: int = 25,
+) -> list[JobRecord]:
+    """Fetch public job postings from the Adzuna search API using EN/FR seed queries."""
+    cc = _slug(country).lower()
+    if not app_id or not app_key:
+        return []
+    seen_ids: set[str] = set()
+    records: list[JobRecord] = []
+    for term in (list(queries) if queries else list(all_seed_queries())):
+        resp = _safe_httpx_get(
+            f"https://api.adzuna.com/v1/api/jobs/{cc}/search/1",
+            params={
+                "app_id": app_id,
+                "app_key": app_key,
+                "what": term,
+                "results_per_page": results_per_page,
+                "content-type": "application/json",
+            },
+            timeout=timeout,
+            headers={"Accept": "application/json"},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        for item in (payload.get("results", []) if isinstance(payload, dict) else []):
+            if not isinstance(item, dict):
+                continue
+            ext_id = str(item.get("id") or "").strip()
+            if not ext_id or ext_id in seen_ids:
+                continue
+            seen_ids.add(ext_id)
+            title = clean_html(str(item.get("title") or ""))
+            company = str((item.get("company") or {}).get("display_name") or "").strip()
+            location = str((item.get("location") or {}).get("display_name") or "").strip()
+            desc = clean_html(str(item.get("description") or ""))
+            is_remote = any(
+                t in f"{title} {location} {desc[:300]}".lower()
+                for t in ("remote", "télétravail", "work from home", "wfh")
+            )
+            records.append(
+                JobRecord(
+                    source="adzuna",
+                    external_id=ext_id,
+                    title=title,
+                    company=company or f"adzuna-{cc}",
+                    location=location,
+                    remote=is_remote,
+                    url=str(item.get("redirect_url") or ""),
+                    description=desc,
+                    board=cc,
+                )
+            )
+    return records
+
+
 #: A failing board must not stop discovery of the others.
 SOURCE_FAILURES: tuple[type[Exception], ...] = (
     httpx.HTTPError,
@@ -401,6 +540,8 @@ def configured_sources(settings: Settings) -> list[tuple[str, str]]:
     sources += [("breezy", company) for company in settings.breezy_company_list]
     sources += [("recruitee", company) for company in settings.recruitee_company_list]
     sources += [("smartrecruiters", company) for company in settings.smartrecruiters_company_list]
+    sources += [("workday", spec) for spec in settings.workday_site_list]
+    sources += [("adzuna", country) for country in settings.adzuna_country_list]
     sources += [("generic", feed_url) for feed_url in settings._csv(settings.generic_feed_urls)]
     return sources
 
@@ -440,7 +581,15 @@ def discover_run(
                 continue
         try:
             found = retry_with_backoff(
-                lambda s=source, b=board: _FETCHERS[s](b),
+                lambda s=source, b=board: (
+                    workday_jobs(b, queries=settings.workday_search_query_list or None)
+                    if s == "workday"
+                    else (
+                        adzuna_jobs(b, settings.adzuna_app_id, settings.adzuna_app_key)
+                        if s == "adzuna"
+                        else _FETCHERS[s](b)
+                    )
+                ),
                 max_retries=max_retries,
                 base_delay=base_delay,
                 max_delay=max_delay,

@@ -175,3 +175,51 @@ def test_decision_engine_shortlists_aligned_fraud_aml_and_bilingual_risk_roles()
         )
         assert report.decision is Decision.SHORTLIST, f"{title} should shortlist, got {report}"
         assert report.score >= 68.0
+
+
+def test_decision_engine_supports_ar_ap_loss_mitigation_and_remote_us():
+    from app.targeting import Priority, classify_role
+
+    ctx = DecisionContext(
+        target_locations=("Ottawa", "Gatineau", "National Capital Region", "Remote", "Remote Canada", "Canada"),
+        target_keywords=(
+            "fraud", "disputes", "AML", "KYC", "compliance", "collections", "credit",
+            "accounts receivable", "accounts payable", "loss mitigation", "risk", "investigations", "bilingual",
+        ),
+        excluded_locations=("Bengaluru", "Dublin", "Tokyo"),
+        excluded_titles=("software engineer", "legal counsel", "product manager"),
+    )
+
+    for title, loc, is_remote in (
+        ("Bilingual Inbound Fraud Specialist", "Remote - US", True),
+        ("Loss Mitigation Analysis Manager", "Remote", True),
+        ("Accounts Receivable Specialist", "Ottawa, ON (Hybrid)", False),
+        ("Analyste principale des risques ERGP", "Ottawa, ON", False),
+        ("Credit Representative", "Remote Canada", True),
+    ):
+        t = classify_role(title, "Fraud, collections, accounts receivable, and risk operations.", location=loc, remote=is_remote)
+        assert t.priority in (Priority.A, Priority.B), f"{title} should match Priority A/B, got {t}"
+        r = evaluate_job(
+            JobFacts(
+                title=title,
+                company="FinCo",
+                location=loc,
+                description="Full-time role supporting fraud operations, collections, accounts receivable, and risk mitigation.",
+                remote=is_remote,
+            ),
+            ctx,
+        )
+        assert r.decision in (Decision.SHORTLIST, Decision.REVIEW), f"{title} ({loc}) should be eligible, got {r}"
+
+    # Hybrid outside Ottawa-Gatineau must still be rejected
+    hybrid_to = evaluate_job(
+        JobFacts(
+            title="Fraud Operations Specialist",
+            company="FinCo",
+            location="Toronto, ON (Hybrid)",
+            description="Hybrid in Toronto office 3 days per week supporting fraud operations.",
+            remote=False,
+        ),
+        ctx,
+    )
+    assert hybrid_to.decision is Decision.REJECT

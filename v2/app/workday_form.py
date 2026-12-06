@@ -100,7 +100,7 @@ def parse_workday_ref(url: str) -> WorkdayJobRef | None:
     path_parts = [p for p in parsed.path.split("/") if p and p.lower() != "apply"]
     company = tenant
     for part in path_parts:
-        if part.lower() not in ("en-us", "job"):
+        if part.lower() not in ("en-us", "en-ca", "fr-ca", "fr-fr", "job"):
             company = part
             break
 

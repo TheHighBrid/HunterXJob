@@ -45,7 +45,8 @@ class TargetingDecision:
 _PRIORITY_A_TERMS = (
     # Fraud prevention / detection / investigations
     "fraud analyst", "fraud investigator", "fraud operations", "fraud prevention",
-    "fraud detection", "fraud investigations", "card fraud",
+    "fraud detection", "fraud investigations", "card fraud", "fraud specialist",
+    "fraud agent", "fraud risk", "fraud strategy", "loss mitigation",
     "fraud team", "fraud lead", "fraud manager", "fraud operations analyst",
     "financial crime", "fincrime", "trust & safety", "trust and safety",
     # Disputes and chargebacks
@@ -66,7 +67,10 @@ _PRIORITY_A_TERMS = (
 )
 
 _PRIORITY_B_TERMS = (
-    "collections", "collections supervisor", "collections manager",
+    "collection", "collections", "collection agent", "collections supervisor", "collections manager",
+    "credit representative", "accounts receivable", "account receivable", "accounts payable",
+    "account payable", "revenue integrity", "receivables", "recevables",
+    "comptes recevables", "comptes payables",
     "lending", "credit operations", "loan operations", "underwriting",
     "credit analyst", "lending operations", "credit and collections",
     "financial investigations", "risk operations", "risk analyst",
@@ -141,6 +145,30 @@ _SALARY_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _SALARY_FLOOR_CAD = 60000
+
+
+# --- Flexible title/description regexes (EN/FR) ----------------------------
+
+_PRIORITY_A_PATTERNS = (
+    re.compile(r"\bfraud(?:e|es|ster)?\b", re.IGNORECASE),
+    re.compile(r"\bloss\s+mitigation\b", re.IGNORECASE),
+    re.compile(r"\btrust\s*(?:&|and)?\s*safety\b", re.IGNORECASE),
+    re.compile(r"\b(?:chargebacks?|rétrofacturations?|disputes?|contestations?)\b", re.IGNORECASE),
+    re.compile(r"\b(?:financial\s+crime|fincrime|crime\s+financier|criminalité\s+financière)\b", re.IGNORECASE),
+)
+
+_PRIORITY_B_PATTERNS = (
+    re.compile(r"\bcollections?\b", re.IGNORECASE),
+    re.compile(r"\brecouvrement\b", re.IGNORECASE),
+    re.compile(r"\bcredit\b|\bcrédit\b", re.IGNORECASE),
+    re.compile(r"\baccounts?\s+(?:receivable|payable)s?\b", re.IGNORECASE),
+    re.compile(r"\b(?:a/r|a/p|receivables?|recevables?)\b", re.IGNORECASE),
+    re.compile(r"\brevenue\s+integrity\b", re.IGNORECASE),
+    re.compile(r"\bcomptes?\s+(?:clients?|fournisseurs?|recevables?|payables?|à\s+recevoir|à\s+payer)\b", re.IGNORECASE),
+    re.compile(r"\binvestigations?\b", re.IGNORECASE),
+    re.compile(r"\banalyste\b[^\n]{0,40}\brisques?\b|\brisques?\b[^\n]{0,40}\banalyste\b", re.IGNORECASE),
+    re.compile(r"\b(?:risk|risques?)\s+(?:analyst|specialist|operations|manager|advisor|officer|strategy)\b", re.IGNORECASE),
+)
 
 
 # --- Seed queries (EN/FR) ---------------------------------------------------
@@ -241,12 +269,12 @@ def classify_role(
             )
 
     # 2. Priority A: fraud operations
-    if any(term in combined for term in _PRIORITY_A_TERMS):
+    if any(term in combined for term in _PRIORITY_A_TERMS) or any(pat.search(combined) for pat in _PRIORITY_A_PATTERNS):
         priority = Priority.A
         reason = "Priority A: fraud operations role"
         match_score = 90.0
     # 3. Priority B: collections, lending, credit, risk
-    elif any(term in combined for term in _PRIORITY_B_TERMS):
+    elif any(term in combined for term in _PRIORITY_B_TERMS) or any(pat.search(combined) for pat in _PRIORITY_B_PATTERNS):
         priority = Priority.B
         reason = "Priority B: collections/lending/credit/risk operations"
         match_score = 70.0
@@ -275,11 +303,14 @@ def classify_role(
     )
     is_ottawa_ncr = any(term in location_lower for term in _OTTAWA_GATINEAU_TERMS)
 
-    if explicit_foreign:
-        # US / international roles: exceptional, review-only
+    if is_remote:
+        flags.append("remote_anywhere_eligible")
+        if explicit_foreign:
+            flags.append("remote_international")
+    elif explicit_foreign:
         return TargetingDecision(
             priority=Priority.REVIEW_ONLY,
-            reason=f"non-Canadian location: {location} — US roles are exceptional and review-only",
+            reason=f"non-remote international location: {location}",
             vetoes=["international_non_canada"],
             flags=["review_only_us"],
             match_score=match_score,

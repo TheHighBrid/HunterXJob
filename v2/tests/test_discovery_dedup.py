@@ -389,3 +389,72 @@ def test_scan_fingerprints_legacy_rows_and_links_oldest_first():
     assert scan(db) == {"fingerprinted": 0, "linked": 0}
     rows = {job.external_id: job for job in db.execute(select(Job)).scalars()}
     assert rows["2"].duplicate_of_id == rows["1"].id
+
+
+def test_workday_and_adzuna_discovery_fetchers(monkeypatch):
+    import httpx
+    from app.discovery import adzuna_jobs, configured_sources, workday_jobs
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+            self.status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, **kwargs):
+        assert url == "https://bmo.wd3.myworkdayjobs.com/wday/cxs/bmo/External/jobs"
+        assert kwargs.get("follow_redirects") is False
+        return _FakeResp({
+            "jobPostings": [
+                {
+                    "title": "Bilingual Fraud Specialist",
+                    "externalPath": "/job/Ottawa-ON/Bilingual-Fraud-Specialist_R26001",
+                    "locationsText": "Ottawa, ON",
+                    "bulletFields": ["R26001"],
+                }
+            ]
+        })
+
+    def fake_get(url, **kwargs):
+        assert url == "https://api.adzuna.com/v1/api/jobs/ca/search/1"
+        assert kwargs.get("follow_redirects") is False
+        return _FakeResp({
+            "results": [
+                {
+                    "id": "adz-123",
+                    "title": "Accounts Receivable Specialist",
+                    "company": {"display_name": "Ottawa FinCo"},
+                    "location": {"display_name": "Ottawa, Ontario"},
+                    "description": "Remote-friendly accounts receivable and collections role.",
+                    "redirect_url": "https://www.adzuna.ca/details/123",
+                }
+            ]
+        })
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    wd_rows = workday_jobs("bmo:wd3:External", queries=["fraud"])
+    assert len(wd_rows) == 1
+    assert wd_rows[0].source == "workday"
+    assert wd_rows[0].external_id == "R26001"
+    assert wd_rows[0].url == "https://bmo.wd3.myworkdayjobs.com/External/job/Ottawa-ON/Bilingual-Fraud-Specialist_R26001"
+
+    with pytest.raises(ValueError, match="invalid workday site spec"):
+        workday_jobs("not-a-valid-spec")
+
+    adz_rows = adzuna_jobs("ca", "app-id", "app-key", queries=["accounts receivable"])
+    assert len(adz_rows) == 1
+    assert adz_rows[0].source == "adzuna"
+    assert adz_rows[0].external_id == "adz-123"
+    assert adz_rows[0].remote is True
+
+    settings = Settings(_env_file=None, workday_sites="bmo:wd3:External", adzuna_app_id="id", adzuna_app_key="key", adzuna_countries="ca")
+    sources = configured_sources(settings)
+    assert ("workday", "bmo:wd3:External") in sources
+    assert ("adzuna", "ca") in sources

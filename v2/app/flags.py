@@ -26,15 +26,15 @@ DEFAULT_FLAGS = {
     "adapter.taleo": False,
     "adapter.government": False,
     # Per-portal disable flags (owner can disable any portal independently).
-    "adapter.td": False,
-    "adapter.rbc": False,
-    "adapter.bmo": False,
-    "adapter.scotiabank": False,
-    "adapter.gc_jobs": False,
-    "adapter.ottawa_careers": False,
-    "adapter.ops_careers": False,
-    "adapter.gatineau_careers": False,
-    "adapter.quebec_emploi": False,
+    "adapter.td": True,
+    "adapter.rbc": True,
+    "adapter.bmo": True,
+    "adapter.scotiabank": True,
+    "adapter.gc_jobs": True,
+    "adapter.ottawa_careers": True,
+    "adapter.ops_careers": True,
+    "adapter.gatineau_careers": True,
+    "adapter.quebec_emploi": True,
 }
 
 

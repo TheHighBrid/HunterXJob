@@ -69,9 +69,9 @@ class Settings(BaseSettings):
     materials_llm_api_key: str = ""
     materials_llm_timeout: float = Field(default=180.0, gt=0, le=1800)
 
-    target_locations: str = "Ottawa,Gatineau,National Capital Region,Remote Canada,Canada"
-    target_keywords: str = "fraud,disputes,AML,KYC,compliance,collections,credit,bilingual"
-    excluded_locations: str = "United States,US Remote,Bengaluru,Dublin,Tokyo"
+    target_locations: str = "Ottawa,Gatineau,National Capital Region,Remote,Remote Canada,Canada"
+    target_keywords: str = "fraud,disputes,AML,KYC,compliance,collections,credit,accounts receivable,accounts payable,loss mitigation,risk,investigations,bilingual"
+    excluded_locations: str = "Bengaluru,Dublin,Tokyo"
     excluded_titles: str = "software engineer,legal counsel,product manager"
     blacklisted_companies: str = ""
 
@@ -83,6 +83,11 @@ class Settings(BaseSettings):
     workable_companies: str = ""
     breezy_companies: str = ""
     recruitee_companies: str = ""
+    workday_sites: str = ""
+    workday_search_queries: str = ""
+    adzuna_app_id: str = ""
+    adzuna_app_key: str = ""
+    adzuna_countries: str = "ca"
     smartrecruiters_companies: str = ""
     generic_feed_urls: str = ""
 
@@ -150,6 +155,18 @@ class Settings(BaseSettings):
         return self._csv(self.recruitee_companies)
 
     @property
+    def workday_site_list(self) -> list[str]:
+        return self._csv(self.workday_sites)
+
+    @property
+    def workday_search_query_list(self) -> list[str]:
+        return self._csv(self.workday_search_queries)
+
+    @property
+    def adzuna_country_list(self) -> list[str]:
+        return self._csv(self.adzuna_countries) if (self.adzuna_app_id and self.adzuna_app_key) else []
+
+    @property
     def smartrecruiters_company_list(self) -> list[str]:
         return self._csv(self.smartrecruiters_companies)
 
@@ -182,6 +199,8 @@ class Settings(BaseSettings):
             "workable_companies": len(self._csv(self.workable_companies)),
             "breezy_companies": len(self._csv(self.breezy_companies)),
             "recruitee_companies": len(self._csv(self.recruitee_companies)),
+            "workday_sites": len(self._csv(self.workday_sites)),
+            "adzuna_countries": len(self.adzuna_country_list),
             "smartrecruiters_companies": len(self._csv(self.smartrecruiters_companies)),
             "generic_feeds": len(self._csv(self.generic_feed_urls)),
         }
