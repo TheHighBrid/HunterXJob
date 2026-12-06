@@ -1,20 +1,20 @@
 {
-  "active_task": "Resolve all remaining Ruff lint errors, Bandit security findings, and unsafe temp-file patterns across the entire v2 codebase",
+  "active_task": "Harden Workable, Breezy, Recruitee, Canadian Gov portal, and credential deletion safety guards",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/v2-full-lint-and-temp-safety",
-  "commit": "a8f6008f0ff77e18681e2aea4c93257169282fa0",
-  "description": "Eliminate all remaining 272 Ruff errors and 27 Bandit findings across v2/app, v2/scripts, v2/tests, and v2/improvement_kernel (including Medium B108 hardcoded /tmp/hunterx_dryruns in run_dryrun_units.py, Medium B306 tempfile.mktemp in test_phase1_exit_gate.py, subprocess CLI invocation in cli.py, silent try/except/pass blocks in greenhouse_browser.py and human_intervention.py, and all improvement_kernel/test lint issues) while preserving all safety invariants and passing full v2 and mobile test suites.",
-  "started_at": "2026-12-06T17:06:15-05:00",
-  "last_updated": "2026-12-06T17:16:40-05:00",
+  "branch": "fix/ats-and-gov-form-safety",
+  "commit": "6ad93dce0685f80119e5d986ea0e04c1083a9ac3",
+  "description": "Enforce SSRF redirect guards (safe_https_get), fail-closed HTTP/JSON error handling, and consistent sensitive-field/control normalization in workable_form.py, breezy_form.py, and recruitee_form.py; add strict __post_init__ ID validation, query-param validation, path-traversal-safe session lookup, and fail-closed ref resolution in canadian_gov_portals.py and real_forms.py; and validate portal/account identifiers on delete_enrolled_credential in credentials_api.py.",
+  "started_at": "2026-12-06T17:36:30-05:00",
+  "last_updated": "2026-12-06T17:42:05-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-06T17:06:15-05:00",
-      "note": "Verified baseline on fix/v2-ci-lint-and-artifact-dir-safety (b308877): v2 pytest -q passed (880 passed, 1 skipped, 8 gate1 deselected), mobile typecheck + api:check + 99/99 Jest tests passed. Created branch fix/v2-full-lint-and-temp-safety. Audited full v2/ Ruff (272 errors across v2/app, v2/scripts, v2/tests, v2/improvement_kernel) and Bandit (27 findings including 2 Medium B108 in run_dryrun_units.py and 3 Medium B306 in test_phase1_exit_gate.py)."
+      "timestamp": "2026-12-06T17:36:40-05:00",
+      "note": "Verified clean baseline on fix/v2-full-lint-and-temp-safety (e978b77): v2 pytest -q passed (880 passed, 1 skipped, 8 deselected), gate1 passed (8 passed), mobile typecheck + api:check + 99 Jest tests passed, extension JS syntax OK. Created branch fix/ats-and-gov-form-safety and started hardening Workable/Breezy/Recruitee/Canadian Gov adapters and credential deletion validation."
     },
     {
-      "timestamp": "2026-12-06T17:16:40-05:00",
-      "note": "Committed a8f6008 on fix/v2-full-lint-and-temp-safety across 52 files: replaced Path('/tmp/hunterx_dryruns') with DEFAULT_DRYRUN_DIR = Path('./data/dryruns') in v2/scripts/run_dryrun_units.py and replaced subprocess invocation in v2/app/cli.py:_cmd_dryrun_new_units with in-process importlib execution; replaced 3 tempfile.mktemp calls in v2/tests/test_phase1_exit_gate.py with pytest tmp_path and tightened exception/assertion checks; replaced silent try/except/pass blocks in greenhouse_browser.py, human_intervention.py, and improvement_kernel with structured debug logging or contextlib.suppress on JSON/type parsing; preserved RuntimeError network-guard fallback handling in ai.py, fidelis.py, and tier3.py; resolved all 272 Ruff errors and 27 Bandit findings across all of v2. Verified compileall, Ruff (0 errors across v2/), Bandit (-c ../bandit.yml and -lll, 0 findings), test_fidelis_integration.py + test_improvement_kernel.py (18 passed), full v2 pytest -q (880 passed, 1 skipped, 8 deselected), mobile typecheck + api:check + 99/99 Jest tests, and extension JS syntax (node -c)."
+      "timestamp": "2026-12-06T17:42:05-05:00",
+      "note": "Committed 6ad93dc on fix/ats-and-gov-form-safety across 9 files: enforced safe_https_get SSRF redirect protection, fail-closed HTTP/JSON parsing (no fabricated fallback forms), and sensitive-field/control normalization in workable_form.py, breezy_form.py, and recruitee_form.py; added __post_init__ ID validation to all 5 Canadian Gov JobRef classes, query-param validation in parse_ottawa_ref, canadian_gov_ref_for_job fail-closed resolution (removing 'default' fallback in real_forms.py), path-traversal guards in get_portal_storage_state/get_portal_credentials, and safe_https_get/handoff checks in fetch_canadian_gov_form; and added identifier validation on delete_enrolled_credential in credentials_api.py. Verified compileall, Ruff (0 errors), Bandit (-c ../bandit.yml and -lll), targeted tests (105 passed), full v2 pytest -q (882 passed, 1 skipped, 8 deselected), and pytest -m gate1 -q (8 passed)."
     }
   ]
 }
