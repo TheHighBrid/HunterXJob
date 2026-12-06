@@ -14,6 +14,7 @@ import httpx
 
 from app.form_engine import ControlType, FormControl, detect_handoff, parse_controls
 from app.greenhouse_form import FormFetchError, RealForm
+from app.prior_employment import tag_prior_employer
 from app.redirect_validator import (
     RedirectOriginError,
     extract_public_https_host,
@@ -24,7 +25,28 @@ from app.redirect_validator import (
 MEDIUM_ATS_PLATFORMS = frozenset({"bamboohr", "teamtailor", "rippling", "pinpoint", "jazzhr"})
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
+MAX_PAGE_BYTES = 4_000_000
 USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; read-only form check)"
+
+
+def _is_platform_host(platform: str, host: str | None) -> bool:
+    if not host:
+        return False
+    if platform == "bamboohr":
+        return host != "bamboohr.com" and host_matches_domain(host, "bamboohr.com")
+    if platform == "teamtailor":
+        return host != "teamtailor.com" and host_matches_domain(host, "teamtailor.com")
+    if platform == "rippling":
+        return host_matches_domain(host, "rippling.com")
+    if platform == "pinpoint":
+        return host != "pinpointhq.com" and host_matches_domain(host, "pinpointhq.com")
+    if platform == "jazzhr":
+        return (
+            (host != "applytojob.com" and host_matches_domain(host, "applytojob.com"))
+            or host_matches_domain(host, "jazzhr.com")
+            or host_matches_domain(host, "jazz.co")
+        )
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,8 +63,10 @@ class MediumATSJobRef:
             raise ValueError(f"invalid {self.platform} company slug: {self.company!r}")
         if not _ID_RE.match(self.posting_id or ""):
             raise ValueError(f"invalid {self.platform} posting id: {self.posting_id!r}")
-        if self.url and extract_public_https_host(self.url) is None:
-            raise ValueError(f"invalid {self.platform} URL: {self.url!r}")
+        if self.url:
+            host = extract_public_https_host(self.url)
+            if not _is_platform_host(self.platform, host):
+                raise ValueError(f"invalid {self.platform} URL: {self.url!r}")
 
     @property
     def apply_url(self) -> str:
@@ -101,13 +125,17 @@ def parse_medium_ats_ref(platform: str, url: str) -> MediumATSJobRef | None:
         or host_matches_domain(host, "jazzhr.com")
         or host_matches_domain(host, "jazz.co")
     ):
+        lowered_parts = [p.lower() for p in parts]
         if host != "applytojob.com" and host_matches_domain(host, "applytojob.com"):
             company = host.removesuffix(".applytojob.com")
-        elif parts:
-            company = parts[0]
-        if "apply" in [p.lower() for p in parts]:
-            idx = [p.lower() for p in parts].index("apply")
-            if idx + 1 < len(parts):
+            if "apply" in lowered_parts:
+                idx = lowered_parts.index("apply")
+                if idx + 1 < len(parts):
+                    posting_id = parts[idx + 1]
+        elif "apply" in lowered_parts:
+            idx = lowered_parts.index("apply")
+            if idx >= 1 and idx + 1 < len(parts):
+                company = parts[idx - 1]
                 posting_id = parts[idx + 1]
 
     if company and posting_id and _SLUG_RE.match(company) and _ID_RE.match(posting_id):
@@ -119,6 +147,8 @@ def parse_medium_ats_ref(platform: str, url: str) -> MediumATSJobRef | None:
 
 
 def medium_ats_ref_for_job(platform: str, job: Any) -> MediumATSJobRef | None:
+    if platform not in MEDIUM_ATS_PLATFORMS:
+        return None
     url = getattr(job, "url", "") or ""
     ref = parse_medium_ats_ref(platform, url)
     if ref is not None:
@@ -127,8 +157,12 @@ def medium_ats_ref_for_job(platform: str, job: Any) -> MediumATSJobRef | None:
     if source == platform or getattr(job, "platform", "") == platform:
         co = getattr(job, "board", None) or getattr(job, "company", None) or ""
         pid = getattr(job, "external_id", None) or ""
+        safe_url = url.strip() if _is_platform_host(platform, extract_public_https_host(url)) else ""
         if _SLUG_RE.match(co) and _ID_RE.match(pid):
-            return MediumATSJobRef(platform=platform, company=co, posting_id=pid, url=url)
+            try:
+                return MediumATSJobRef(platform=platform, company=co, posting_id=pid, url=safe_url)
+            except ValueError:
+                return None
     return None
 
 
@@ -151,6 +185,7 @@ def parse_medium_ats_form(platform: str, html: str, ref: MediumATSJobRef, title:
         controls = default_medium_ats_controls()
         warnings.append(f"parsed 0 HTML controls from {platform}; using standard ATS contact and resume controls")
     handoff = detect_handoff(html, ref.apply_url)
+    tag_prior_employer(controls, ref.company)
     return RealForm(
         platform=platform,
         source=platform,
@@ -188,10 +223,12 @@ def fetch_medium_ats_form(
             raise FormFetchError("blocked_by_bot_check", f"{platform} blocked request: HTTP 403")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from {platform}")
+        if len(resp.content) > MAX_PAGE_BYTES:
+            raise FormFetchError("form_fetch_failed", f"{platform} apply page is unexpectedly large")
         return parse_medium_ats_form(platform, resp.text, ref, title=job_title)
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"{platform} unsafe redirect blocked: {exc}") from exc
-    except httpx.TransportError as exc:
+    except httpx.HTTPError as exc:
         raise FormFetchError("form_fetch_failed", f"network error from {platform}: {exc}") from exc
     finally:
         if owns_client:

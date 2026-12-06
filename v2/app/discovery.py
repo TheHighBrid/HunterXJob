@@ -121,47 +121,73 @@ def clean_html(value: str) -> str:
     return value.strip()
 
 
+def _safe_public_url(candidate: Any, fallback: str) -> str:
+    """Return ``candidate`` when it is a safe public HTTPS URL, else ``fallback``."""
+    raw = str(candidate or "").strip()
+    if raw:
+        try:
+            validate_public_https_url(raw)
+            return raw
+        except RedirectOriginError:
+            pass
+    return fallback
+
+
 def greenhouse_jobs(token: str, timeout: float = 30.0) -> list[JobRecord]:
-    url = f"https://boards-api.greenhouse.io/v1/boards/{_slug(token)}/jobs?content=true"
+    slug = _slug(token)
+    url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
     response = _safe_httpx_get(url, timeout=timeout)
     response.raise_for_status()
+    payload = response.json()
+    items = payload.get("jobs", []) if isinstance(payload, dict) else []
     records: list[JobRecord] = []
-    for item in response.json().get("jobs", []):
-        location = (item.get("location") or {}).get("name", "")
+    for item in items:
+        if not isinstance(item, dict) or item.get("id") is None:
+            continue
+        ext_id = str(item["id"])
+        location = (item.get("location") or {}).get("name", "") if isinstance(item.get("location"), dict) else ""
+        fallback_url = f"https://boards.greenhouse.io/{slug}/jobs/{ext_id}"
         records.append(JobRecord(
             source="greenhouse",
-            external_id=str(item["id"]),
-            title=item.get("title", ""),
+            external_id=ext_id,
+            title=str(item.get("title") or ""),
             company=token,
             location=location,
             remote="remote" in location.lower(),
-            url=item.get("absolute_url", ""),
-            description=clean_html(item.get("content", "")),
+            url=_safe_public_url(item.get("absolute_url"), fallback_url),
+            description=clean_html(str(item.get("content") or "")),
             board=token.lower(),
         ))
     return records
 
 
 def lever_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
-    url = f"https://api.lever.co/v0/postings/{_slug(company)}?mode=json"
+    slug = _slug(company)
+    url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
     response = _safe_httpx_get(url, timeout=timeout)
     response.raise_for_status()
+    payload = response.json()
+    items = payload if isinstance(payload, list) else []
     records: list[JobRecord] = []
-    for item in response.json():
-        categories = item.get("categories") or {}
-        location = categories.get("location", "")
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ext_id = str(item.get("id", ""))
+        categories = item.get("categories") if isinstance(item.get("categories"), dict) else {}
+        location = str(categories.get("location", ""))
         description = "\n".join([
-            clean_html(item.get("description", "")),
-            clean_html(item.get("additional", "")),
+            clean_html(str(item.get("description", ""))),
+            clean_html(str(item.get("additional", ""))),
         ]).strip()
+        fallback_url = f"https://jobs.lever.co/{slug}/{ext_id}" if ext_id else f"https://jobs.lever.co/{slug}"
         records.append(JobRecord(
             source="lever",
-            external_id=str(item.get("id", "")),
-            title=item.get("text", ""),
+            external_id=ext_id,
+            title=str(item.get("text", "")),
             company=company,
             location=location,
             remote="remote" in location.lower() or str(item.get("workplaceType") or "").lower() == "remote",
-            url=item.get("hostedUrl", ""),
+            url=_safe_public_url(item.get("hostedUrl"), fallback_url),
             description=description,
             board=company.lower(),
         ))
@@ -185,17 +211,19 @@ def ashby_record(org: str, item: dict[str, Any]) -> JobRecord | None:
     """Normalize one posting from Ashby's public job-board API (None for unlisted postings)."""
     if item.get("isListed") is False or not item.get("id"):
         return None
+    ext_id = str(item["id"])
     location = _ashby_location(item)
     remote = bool(item.get("isRemote")) or str(item.get("workplaceType") or "").lower() == "remote" or "remote" in location.lower()
     description = str(item.get("descriptionPlain") or "").strip() or clean_html(str(item.get("descriptionHtml") or ""))
+    fallback_url = f"https://jobs.ashbyhq.com/{org}/{ext_id}"
     return JobRecord(
         source="ashby",
-        external_id=str(item["id"]),
+        external_id=ext_id,
         title=str(item.get("title") or "").strip(),
         company=org,
         location=location,
         remote=remote,
-        url=str(item.get("jobUrl") or f"https://jobs.ashbyhq.com/{org}/{item['id']}"),
+        url=_safe_public_url(item.get("jobUrl"), fallback_url),
         description=description,
         board=org.lower(),
     )
@@ -204,8 +232,12 @@ def ashby_record(org: str, item: dict[str, Any]) -> JobRecord | None:
 def ashby_jobs(org: str, timeout: float = 30.0) -> list[JobRecord]:
     """Read-only GET of an organization's public Ashby job board."""
     url = ASHBY_BOARD_API.format(org=_slug(org))
-    response = httpx.get(url, params={"includeCompensation": "false"}, timeout=timeout, follow_redirects=False,
-                         headers={"Accept": "application/json"})
+    response = _safe_httpx_get(
+        url,
+        params={"includeCompensation": "false"},
+        timeout=timeout,
+        headers={"Accept": "application/json"},
+    )
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
@@ -215,7 +247,8 @@ def ashby_jobs(org: str, timeout: float = 30.0) -> list[JobRecord]:
 
 
 def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
-    url = f"https://apply.workable.com/api/v1/widget/accounts/{_slug(company)}"
+    slug = _slug(company)
+    url = f"https://apply.workable.com/api/v1/widget/accounts/{slug}"
     response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
     payload = response.json()
@@ -229,6 +262,7 @@ def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
         location = f"{city}, {country}".strip(", ")
         telecommuting = bool(item.get("telecommuting") or False)
         shortcode = str(item.get("shortcode") or item.get("id") or "")
+        fallback_url = f"https://apply.workable.com/{slug}/j/{shortcode}/"
         records.append(JobRecord(
             source="workable",
             external_id=shortcode,
@@ -236,7 +270,7 @@ def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
             company=company,
             location=location,
             remote=telecommuting or "remote" in location.lower(),
-            url=str(item.get("url") or f"https://apply.workable.com/{company}/j/{shortcode}/"),
+            url=_safe_public_url(item.get("url"), fallback_url),
             description=clean_html(str(item.get("description") or "")),
             board=company.lower(),
         ))
@@ -244,7 +278,8 @@ def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
 
 
 def breezy_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
-    url = f"https://{_slug(company)}.breezy.hr/json"
+    slug = _slug(company)
+    url = f"https://{slug}.breezy.hr/json"
     response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
     payload = response.json()
@@ -253,10 +288,11 @@ def breezy_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     for item in items:
         if not isinstance(item, dict):
             continue
-        loc_obj = item.get("location") or {}
-        loc_name = loc_obj.get("name") or ""
+        loc_obj = item.get("location") if isinstance(item.get("location"), dict) else {}
+        loc_name = str(loc_obj.get("name") or "")
         is_remote = bool(loc_obj.get("is_remote") or "remote" in loc_name.lower())
         pos_id = str(item.get("id") or "")
+        fallback_url = f"https://{slug}.breezy.hr/p/{pos_id}"
         records.append(JobRecord(
             source="breezy",
             external_id=pos_id,
@@ -264,7 +300,7 @@ def breezy_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
             company=company,
             location=loc_name,
             remote=is_remote,
-            url=str(item.get("url") or f"https://{company}.breezy.hr/p/{pos_id}"),
+            url=_safe_public_url(item.get("url"), fallback_url),
             description=clean_html(str(item.get("description") or "")),
             board=company.lower(),
         ))
@@ -272,7 +308,8 @@ def breezy_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
 
 
 def recruitee_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
-    url = f"https://{_slug(company)}.recruitee.com/api/offers"
+    slug_company = _slug(company)
+    url = f"https://{slug_company}.recruitee.com/api/offers"
     response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
     payload = response.json()
@@ -284,6 +321,7 @@ def recruitee_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
         slug = str(item.get("slug") or item.get("id") or "")
         location = str(item.get("location") or item.get("city") or "")
         remote = bool(item.get("remote") or "remote" in location.lower())
+        fallback_url = f"https://{slug_company}.recruitee.com/o/{slug}"
         records.append(JobRecord(
             source="recruitee",
             external_id=slug,
@@ -291,7 +329,7 @@ def recruitee_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
             company=company,
             location=location,
             remote=remote,
-            url=str(item.get("careers_url") or f"https://{company}.recruitee.com/o/{slug}"),
+            url=_safe_public_url(item.get("careers_url"), fallback_url),
             description=clean_html(str(item.get("description") or "")),
             board=company.lower(),
         ))
@@ -302,7 +340,7 @@ def smartrecruiters_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]
     """Read-only GET of a company's public SmartRecruiters postings API."""
     slug = _slug(company)
     url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
-    response = httpx.get(url, timeout=timeout, follow_redirects=False, headers={"Accept": "application/json"})
+    response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
     payload = response.json()
     items = payload.get("content", []) if isinstance(payload, dict) else []
@@ -318,7 +356,8 @@ def smartrecruiters_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]
         location = ", ".join(loc_parts)
         is_remote = bool(loc_obj.get("remote")) or "remote" in location.lower()
         comp_name = str((item.get("company") or {}).get("name") or company) if isinstance(item.get("company"), dict) else company
-        posting_url = str(item.get("postingUrl") or f"https://jobs.smartrecruiters.com/{slug}/{ext_id}")
+        fallback_url = f"https://jobs.smartrecruiters.com/{slug}/{ext_id}"
+        posting_url = _safe_public_url(item.get("postingUrl"), fallback_url)
         job_ad = item.get("jobAd") if isinstance(item.get("jobAd"), dict) else {}
         sections = job_ad.get("sections") if isinstance(job_ad.get("sections"), dict) else {}
         desc_parts = [

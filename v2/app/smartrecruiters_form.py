@@ -23,12 +23,15 @@ from app.form_engine import (
     ControlType,
     FormControl,
     classify_legal_screening_key,
+    detect_handoff,
     is_sensitive_legal_topic,
 )
 from app.greenhouse_form import (
     FormFetchError,
     RealForm,
+    is_sensitive_field,
 )
+from app.prior_employment import tag_prior_employer
 from app.redirect_validator import (
     RedirectOriginError,
     extract_public_https_host,
@@ -39,6 +42,7 @@ from app.redirect_validator import (
 SMARTRECRUITERS_HOSTS = ("jobs.smartrecruiters.com", "careers.smartrecruiters.com", "www.smartrecruiters.com")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+MAX_PAGE_BYTES = 4_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,14 +147,15 @@ class _SmartRecruitersHTMLParser(HTMLParser):
                 ctrl_type = ControlType.TEXTAREA
 
             key = _map_key(name, label, ctrl_type)
-            is_legal = any(pat in label.lower() for pat in LEGAL_PATTERNS) or "consent" in key or "privacy" in key
-            is_sensitive = is_sensitive_legal_topic(label)
+            clean_label = label.strip()
+            is_legal = any(pat in clean_label.lower() for pat in LEGAL_PATTERNS) or "consent" in key or "privacy" in key
+            is_sensitive = is_sensitive_legal_topic(clean_label) or is_sensitive_field(clean_label, key, False)
 
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
                     FormControl(
                         key=key,
-                        label=label.strip(),
+                        label=clean_label,
                         control_type=ctrl_type,
                         required=required,
                         name=name,
@@ -158,7 +163,10 @@ class _SmartRecruitersHTMLParser(HTMLParser):
                         sensitive=is_sensitive,
                         legal=is_legal,
                         section="legal" if is_legal else "application",
+                        vault_keys=[key],
                         confidence=0.9 if key in ("first_name", "last_name", "email", "phone", "resume") else 0.7,
+                        accessible_label=clean_label or key,
+                        constraints={"required": required},
                     )
                 )
 
@@ -171,13 +179,14 @@ class _SmartRecruitersHTMLParser(HTMLParser):
             label = self._select_attrs.get("aria-label") or self._current_label or name
             required = "required" in self._select_attrs or self._select_attrs.get("aria-required") == "true"
             key = _map_key(name, label, ControlType.SELECT)
-            is_legal = any(pat in label.lower() for pat in LEGAL_PATTERNS)
-            is_sensitive = is_sensitive_legal_topic(label)
+            clean_label = label.strip()
+            is_legal = any(pat in clean_label.lower() for pat in LEGAL_PATTERNS)
+            is_sensitive = is_sensitive_legal_topic(clean_label) or is_sensitive_field(clean_label, key, False)
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
                     FormControl(
                         key=key,
-                        label=label.strip(),
+                        label=clean_label,
                         control_type=ControlType.SELECT,
                         required=required,
                         name=name,
@@ -186,6 +195,10 @@ class _SmartRecruitersHTMLParser(HTMLParser):
                         sensitive=is_sensitive,
                         legal=is_legal,
                         section="legal" if is_legal else "application",
+                        vault_keys=[key],
+                        accessible_label=clean_label or key,
+                        option_ids=dict(self._option_values),
+                        constraints={"required": required},
                     )
                 )
 
@@ -252,6 +265,8 @@ def default_smartrecruiters_controls() -> list[FormControl]:
 
 def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruitersJobRef) -> RealForm:
     """Transform SmartRecruiters public postings JSON payload into a RealForm."""
+    if not isinstance(payload, dict):
+        raise FormFetchError("form_fetch_failed", "SmartRecruiters returned an unexpected payload")
     title = str(payload.get("name") or payload.get("title") or f"{ref.company} - {ref.posting_id}").strip()
     controls = list(default_smartrecruiters_controls())
     existing_keys = {c.key for c in controls}
@@ -278,7 +293,7 @@ def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruit
         if key not in existing_keys:
             existing_keys.add(key)
             is_legal = any(pat in q_label.lower() for pat in LEGAL_PATTERNS)
-            is_sensitive = is_sensitive_legal_topic(q_label)
+            is_sensitive = is_sensitive_legal_topic(q_label) or is_sensitive_field(q_label, key, False)
             controls.append(
                 FormControl(
                     key=key,
@@ -287,12 +302,18 @@ def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruit
                     required=q_required,
                     name=str(q.get("id") or key),
                     options=options,
+                    option_values={opt: opt for opt in options},
                     sensitive=is_sensitive,
                     legal=is_legal,
                     section="legal" if is_legal else "questions",
+                    vault_keys=[key],
+                    accessible_label=q_label,
+                    option_ids={opt: opt for opt in options},
+                    constraints={"required": q_required},
                 )
             )
 
+    tag_prior_employer(controls, ref.company)
     return RealForm(
         platform="smartrecruiters",
         source="smartrecruiters",
@@ -306,8 +327,14 @@ def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruit
 
 def parse_smartrecruiters_form(html: str, ref: SmartRecruitersJobRef, title: str = "") -> RealForm:
     parser = _SmartRecruitersHTMLParser()
-    parser.feed(html)
-    controls = parser.controls or default_smartrecruiters_controls()
+    parser.feed(html or "")
+    warnings: list[str] = []
+    controls = parser.controls
+    if not controls:
+        controls = default_smartrecruiters_controls()
+        warnings.append("parsed 0 HTML controls from smartrecruiters; using standard ATS controls")
+    handoff = detect_handoff(html or "", ref.apply_url)
+    tag_prior_employer(controls, ref.company)
     return RealForm(
         platform="smartrecruiters",
         source="smartrecruiters",
@@ -315,7 +342,19 @@ def parse_smartrecruiters_form(html: str, ref: SmartRecruitersJobRef, title: str
         title=title or f"{ref.company} - {ref.posting_id}",
         controls=controls,
         vault_scopes=ref.vault_scopes,
+        warnings=warnings,
+        handoff=handoff,
     )
+
+
+def _decode_json_dict(resp: httpx.Response, source_label: str) -> dict[str, Any]:
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise FormFetchError("form_fetch_failed", f"{source_label} returned a non-JSON response") from exc
+    if not isinstance(data, dict):
+        raise FormFetchError("form_fetch_failed", f"{source_label} returned an unexpected payload")
+    return data
 
 
 def fetch_smartrecruiters_form(
@@ -335,22 +374,22 @@ def fetch_smartrecruiters_form(
         if resp.status_code == 403:
             api_resp = safe_https_get(http, ref.api_url, headers={"Accept": "application/json"})
             if api_resp.status_code == 200:
-                return parse_smartrecruiters_api_payload(api_resp.json(), ref)
+                return parse_smartrecruiters_api_payload(_decode_json_dict(api_resp, "SmartRecruiters"), ref)
             if api_resp.status_code in (404, 410):
                 raise FormFetchError("form_unavailable", f"posting not found: HTTP {api_resp.status_code}")
             raise FormFetchError("blocked_by_bot_check", f"HTTP {resp.status_code} from SmartRecruiters")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from SmartRecruiters")
+        if len(resp.content) > MAX_PAGE_BYTES:
+            raise FormFetchError("form_fetch_failed", "SmartRecruiters apply page is unexpectedly large")
         content_type = (resp.headers.get("content-type") or "").lower()
-        if "application/json" in content_type or resp.text.lstrip().startswith("{"):
-            try:
-                return parse_smartrecruiters_api_payload(resp.json(), ref)
-            except ValueError:
-                pass
+        stripped = resp.text.lstrip()
+        if "application/json" in content_type or stripped.startswith("{") or stripped.startswith("["):
+            return parse_smartrecruiters_api_payload(_decode_json_dict(resp, "SmartRecruiters"), ref)
         return parse_smartrecruiters_form(resp.text, ref)
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"SmartRecruiters unsafe redirect blocked: {exc}") from exc
-    except httpx.TransportError as exc:
+    except httpx.HTTPError as exc:
         raise FormFetchError("form_fetch_failed", f"network error: {exc}") from exc
     finally:
         if owns_client:

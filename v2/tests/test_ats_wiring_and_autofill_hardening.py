@@ -547,3 +547,77 @@ def test_workday_board_ref_platform_spoofing_and_settings_wiring(api_env):
     assert body["sources"]["adzuna_countries"] == 0
     assert client.patch("/api/settings", headers=HEADERS, json={"workday_sites": ["https://bad"]}).status_code == 422
     assert client.patch("/api/settings", headers=HEADERS, json={"workday_sites": ["rbc:wd3"]}).status_code == 422
+
+
+def test_medium_ats_ref_domain_guards_and_discovery_ssrf_url_sanitization(monkeypatch):
+    from app.discovery import (
+        ashby_jobs,
+        breezy_jobs,
+        greenhouse_jobs,
+        lever_jobs,
+        recruitee_jobs,
+        smartrecruiters_jobs,
+        workable_jobs,
+    )
+    from app.medium_ats_forms import MediumATSJobRef, medium_ats_ref_for_job, parse_medium_ats_ref
+    from app.redirect_validator import RedirectOriginError
+
+    # JazzHR path without company segment before /apply/ must not treat "apply" as company
+    assert parse_medium_ats_ref("jazzhr", "https://jazzhr.com/apply/xyz123") is None
+    j_ref = parse_medium_ats_ref("jazzhr", "https://jazzhr.com/acme/apply/xyz123")
+    assert j_ref is not None
+    assert j_ref.company == "acme"
+    assert j_ref.posting_id == "xyz123"
+
+    # MediumATSJobRef rejects off-domain URLs
+    with pytest.raises(ValueError, match="invalid bamboohr URL"):
+        MediumATSJobRef(platform="bamboohr", company="acme", posting_id="55", url="https://evil.example/careers/55")
+
+    # medium_ats_ref_for_job ignores malicious job.url and falls back to canonical platform URL
+    spoofed = types.SimpleNamespace(source="bamboohr", board="acme", external_id="55", url="http://127.0.0.1:8000/secret")
+    safe_ref = medium_ats_ref_for_job("bamboohr", spoofed)
+    assert safe_ref is not None
+    assert safe_ref.apply_url == "https://acme.bamboohr.com/careers/55"
+
+    # ashby_jobs and smartrecruiters_jobs block SSRF redirects via _safe_httpx_get
+    monkeypatch.setattr(
+        discovery.httpx,
+        "get",
+        lambda url, **kwargs: httpx.Response(
+            302,
+            headers={"Location": "http://127.0.0.1:8000/api/health"},
+            request=httpx.Request("GET", url),
+        ),
+    )
+    for fn in (ashby_jobs, smartrecruiters_jobs):
+        with pytest.raises(RedirectOriginError):
+            fn("acme")
+
+    # Discovery adapters sanitize malicious item URLs back to canonical https:// ATS URLs
+    responses = {
+        "boards-api.greenhouse.io": {"jobs": [{"id": 101, "title": "Analyst", "absolute_url": "http://127.0.0.1:8000/bad"}]},
+        "api.lever.co": [{"id": "uuid-1", "text": "Analyst", "hostedUrl": "javascript:alert(1)"}],
+        "api.ashbyhq.com": {"jobs": [{"id": "uuid-2", "title": "Analyst", "jobUrl": "https://169.254.169.254/steal"}]},
+        "apply.workable.com": {"jobs": [{"shortcode": "SC1", "title": "Analyst", "url": "http://localhost/evil"}]},
+        "acme.breezy.hr": [{"id": "pos1", "name": "Analyst", "url": "https://10.0.0.1/bad"}],
+        "acme.recruitee.com": {"offers": [{"slug": "off1", "title": "Analyst", "careers_url": "http://evil.local/bad"}]},
+        "api.smartrecruiters.com": {"content": [{"id": "sr1", "name": "Analyst", "postingUrl": "https://user:pass@evil.example/bad"}]},
+    }
+
+    def mock_discovery_get(url, **kwargs):
+        host = httpx.URL(url).host
+        return httpx.Response(200, json=responses[host], request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(discovery.httpx, "get", mock_discovery_get)
+    for fn, expected_prefix in (
+        (greenhouse_jobs, "https://boards.greenhouse.io/acme/jobs/101"),
+        (lever_jobs, "https://jobs.lever.co/acme/uuid-1"),
+        (ashby_jobs, "https://jobs.ashbyhq.com/acme/uuid-2"),
+        (workable_jobs, "https://apply.workable.com/acme/j/SC1/"),
+        (breezy_jobs, "https://acme.breezy.hr/p/pos1"),
+        (recruitee_jobs, "https://acme.recruitee.com/o/off1"),
+        (smartrecruiters_jobs, "https://jobs.smartrecruiters.com/acme/sr1"),
+    ):
+        recs = fn("acme")
+        assert len(recs) == 1
+        assert recs[0].url == expected_prefix

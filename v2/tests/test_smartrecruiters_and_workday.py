@@ -287,3 +287,100 @@ def test_smartrecruiters_and_workday_separate_screening_questions_from_terms_con
     assert wd_plan["terms_agreement"].status == "fill"
     for k in ("criminal_record", "background_check_consent", "non_compete", "authorized_to_work", "require_sponsorship"):
         assert wd_plan[k].status == "review"
+
+
+def test_smartrecruiters_and_workday_fail_closed_and_sanitize():
+    import httpx
+
+    from app.greenhouse_form import FormFetchError
+    from app.smartrecruiters_form import (
+        fetch_smartrecruiters_form,
+        parse_smartrecruiters_api_payload,
+    )
+    from app.workday_form import (
+        fetch_workday_form,
+        parse_workday_cxs_payload,
+    )
+
+    sr_ref = SmartRecruitersJobRef("AcmeCorp", "12345")
+    wd_ref = WorkdayJobRef("acme", "AcmeExt", "R99")
+
+    # Non-dict payloads fail closed
+    with pytest.raises(FormFetchError) as exc_sr:
+        parse_smartrecruiters_api_payload(["bad"], sr_ref)  # type: ignore[arg-type]
+    assert exc_sr.value.reason_code == "form_fetch_failed"
+
+    with pytest.raises(FormFetchError) as exc_wd:
+        parse_workday_cxs_payload(["bad"], wd_ref)  # type: ignore[arg-type]
+    assert exc_wd.value.reason_code == "form_fetch_failed"
+
+    # 403 -> API fallback returning invalid JSON fails closed
+    def sr_bad_api(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "jobs.smartrecruiters.com":
+            return httpx.Response(403, text="blocked")
+        return httpx.Response(200, text="<html>not json</html>")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(sr_bad_api)) as client,
+        pytest.raises(FormFetchError) as sr_json_exc,
+    ):
+        fetch_smartrecruiters_form(sr_ref, client=client)
+    assert sr_json_exc.value.reason_code == "form_fetch_failed"
+    assert "non-JSON" in sr_json_exc.value.detail
+
+    # 200 application/json with list or malformed JSON fails closed (does not fall back to default controls)
+    for bad_resp in (
+        httpx.Response(200, headers={"content-type": "application/json"}, text="{broken"),
+        httpx.Response(200, json=["unexpected"]),
+    ):
+        with (
+            httpx.Client(transport=httpx.MockTransport(lambda req, r=bad_resp: r)) as client,
+            pytest.raises(FormFetchError) as sr_err,
+        ):
+            fetch_smartrecruiters_form(sr_ref, client=client)
+        assert sr_err.value.reason_code == "form_fetch_failed"
+
+        with (
+            httpx.Client(transport=httpx.MockTransport(lambda req, r=bad_resp: r)) as client,
+            pytest.raises(FormFetchError) as wd_err,
+        ):
+            fetch_workday_form(wd_ref, client=client)
+        assert wd_err.value.reason_code == "form_fetch_failed"
+
+    # Unsafe externalUrl in Workday CXS payload is ignored in favor of ref.apply_url
+    wd_form = parse_workday_cxs_payload(
+        {"jobPostingInfo": {"title": "Analyst", "externalUrl": "http://127.0.0.1:8000/admin"}},
+        wd_ref,
+    )
+    assert wd_form.url == wd_ref.apply_url
+
+    # HTML parser marks sensitive controls, detects handoff, and tags prior employer
+    sr_html = """
+    <form>
+      <div class="g-recaptcha"></div>
+      <label for="auth">Are you legally authorized to work in Canada?</label>
+      <select id="auth" name="auth" required><option value="Yes">Yes</option></select>
+      <label for="prior">Have you worked for AcmeCorp before?</label>
+      <input id="prior" name="prior_emp" type="text" />
+    </form>
+    """
+    parsed_sr = parse_smartrecruiters_form(sr_html, sr_ref)
+    assert parsed_sr.handoff == "captcha_detected"
+    auth_ctrl = next(c for c in parsed_sr.controls if c.key == "work_authorization")
+    assert auth_ctrl.sensitive is True
+    assert auth_ctrl.accessible_label == "Are you legally authorized to work in Canada?"
+    assert auth_ctrl.constraints == {"required": True}
+    prior_ctrl = next(c for c in parsed_sr.controls if "prior_emp" in c.key or "worked_for" in c.key)
+    assert prior_ctrl.employer == "acmecorp"
+
+    wd_html = """
+    <form>
+      <input type="password" name="pw" /> Sign in to continue
+      <input type="text" data-automation-id="workAuth_visa" name="visa" aria-label="Do you require sponsorship?" required />
+    </form>
+    """
+    parsed_wd = parse_workday_form(wd_html, wd_ref)
+    assert parsed_wd.handoff == "login_required"
+    spon_ctrl = next(c for c in parsed_wd.controls if c.key == "require_sponsorship")
+    assert spon_ctrl.sensitive is True
+    assert spon_ctrl.constraints == {"required": True}

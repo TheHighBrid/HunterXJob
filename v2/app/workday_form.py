@@ -23,12 +23,15 @@ from app.form_engine import (
     ControlType,
     FormControl,
     classify_legal_screening_key,
+    detect_handoff,
     is_sensitive_legal_topic,
 )
 from app.greenhouse_form import (
     FormFetchError,
     RealForm,
+    is_sensitive_field,
 )
+from app.prior_employment import tag_prior_employer
 from app.redirect_validator import (
     RedirectOriginError,
     extract_public_https_host,
@@ -39,6 +42,7 @@ from app.redirect_validator import (
 WORKDAY_DOMAINS = ("myworkdayjobs.com",)
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+MAX_PAGE_BYTES = 4_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,15 +206,16 @@ class _WorkdayHTMLParser(HTMLParser):
                 ctrl_type = ControlType.TEXTAREA
 
             key = _map_workday_key(data_auto, name, label, ctrl_type)
-            is_legal = any(p in label.lower() for p in LEGAL_PATTERNS) or "agreement" in data_auto
-            is_auth = any(p in label.lower() for p in AUTH_PATTERNS) or "workauth" in data_auto.lower()
-            is_sensitive = is_auth or is_sensitive_legal_topic(label)
+            clean_label = label.strip()
+            is_legal = any(p in clean_label.lower() for p in LEGAL_PATTERNS) or "agreement" in data_auto
+            is_auth = any(p in clean_label.lower() for p in AUTH_PATTERNS) or "workauth" in data_auto.lower()
+            is_sensitive = is_auth or is_sensitive_legal_topic(clean_label) or is_sensitive_field(clean_label, key, False)
 
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
                     FormControl(
                         key=key,
-                        label=label.strip(),
+                        label=clean_label,
                         control_type=ctrl_type,
                         required=required,
                         name=name,
@@ -218,7 +223,10 @@ class _WorkdayHTMLParser(HTMLParser):
                         sensitive=is_sensitive,
                         legal=is_legal,
                         section="authorization" if is_auth else ("legal" if is_legal else "application"),
+                        vault_keys=[key],
                         confidence=0.9 if key in ("first_name", "last_name", "email", "phone", "resume") else 0.7,
+                        accessible_label=clean_label or key,
+                        constraints={"required": required},
                     )
                 )
 
@@ -232,21 +240,28 @@ class _WorkdayHTMLParser(HTMLParser):
             label = self._select_attrs.get("aria-label") or self._current_label or name
             required = "required" in self._select_attrs or self._select_attrs.get("aria-required") == "true"
             key = _map_workday_key(data_auto, name, label, ControlType.SELECT)
-            is_legal = any(p in label.lower() for p in LEGAL_PATTERNS) or "agreement" in data_auto
-            is_auth = any(p in label.lower() for p in AUTH_PATTERNS) or "workauth" in data_auto.lower()
-            is_sensitive = is_auth or is_sensitive_legal_topic(label)
+            clean_label = label.strip()
+            is_legal = any(p in clean_label.lower() for p in LEGAL_PATTERNS) or "agreement" in data_auto
+            is_auth = any(p in clean_label.lower() for p in AUTH_PATTERNS) or "workauth" in data_auto.lower()
+            is_sensitive = is_auth or is_sensitive_legal_topic(clean_label) or is_sensitive_field(clean_label, key, False)
+            options = list(self._options)
             if key and not any(c.key == key for c in self.controls):
                 self.controls.append(
                     FormControl(
                         key=key,
-                        label=label.strip(),
+                        label=clean_label,
                         control_type=ControlType.SELECT,
                         required=required,
                         name=name,
-                        options=list(self._options),
+                        options=options,
+                        option_values={opt: opt for opt in options},
                         sensitive=is_sensitive,
                         legal=is_legal,
                         section="authorization" if is_auth else ("legal" if is_legal else "application"),
+                        vault_keys=[key],
+                        accessible_label=clean_label or key,
+                        option_ids={opt: opt for opt in options},
+                        constraints={"required": required},
                     )
                 )
 
@@ -316,9 +331,12 @@ def default_workday_controls() -> list[FormControl]:
 
 def parse_workday_cxs_payload(payload: dict[str, Any], ref: WorkdayJobRef) -> RealForm:
     """Transform a Workday CXS job detail JSON payload into a RealForm."""
+    if not isinstance(payload, dict):
+        raise FormFetchError("form_fetch_failed", "Workday returned an unexpected payload")
     info = payload.get("jobPostingInfo") if isinstance(payload.get("jobPostingInfo"), dict) else payload
     title = str(info.get("title") or f"{ref.company} - {ref.posting_id}").strip()
-    apply_url = str(info.get("externalUrl") or ref.apply_url)
+    raw_external_url = str(info.get("externalUrl") or "").strip()
+    apply_url = raw_external_url if extract_public_https_host(raw_external_url) else ref.apply_url
     controls = list(default_workday_controls())
     existing_keys = {c.key for c in controls}
 
@@ -345,7 +363,7 @@ def parse_workday_cxs_payload(payload: dict[str, Any], ref: WorkdayJobRef) -> Re
             existing_keys.add(key)
             is_legal = any(p in q_label.lower() for p in LEGAL_PATTERNS)
             is_auth = any(p in q_label.lower() for p in AUTH_PATTERNS)
-            is_sensitive = is_auth or is_sensitive_legal_topic(q_label)
+            is_sensitive = is_auth or is_sensitive_legal_topic(q_label) or is_sensitive_field(q_label, key, False)
             controls.append(
                 FormControl(
                     key=key,
@@ -354,12 +372,18 @@ def parse_workday_cxs_payload(payload: dict[str, Any], ref: WorkdayJobRef) -> Re
                     required=q_required,
                     name=str(q.get("id") or key),
                     options=options,
+                    option_values={opt: opt for opt in options},
                     sensitive=is_sensitive,
                     legal=is_legal,
                     section="authorization" if is_auth else ("legal" if is_legal else "questions"),
+                    vault_keys=[key],
+                    accessible_label=q_label,
+                    option_ids={opt: opt for opt in options},
+                    constraints={"required": q_required},
                 )
             )
 
+    tag_prior_employer(controls, ref.company)
     return RealForm(
         platform="workday",
         source="workday",
@@ -373,8 +397,14 @@ def parse_workday_cxs_payload(payload: dict[str, Any], ref: WorkdayJobRef) -> Re
 
 def parse_workday_form(html: str, ref: WorkdayJobRef, title: str = "") -> RealForm:
     parser = _WorkdayHTMLParser()
-    parser.feed(html)
-    controls = parser.controls or default_workday_controls()
+    parser.feed(html or "")
+    warnings: list[str] = []
+    controls = parser.controls
+    if not controls:
+        controls = default_workday_controls()
+        warnings.append("parsed 0 HTML controls from workday; using standard ATS controls")
+    handoff = detect_handoff(html or "", ref.apply_url)
+    tag_prior_employer(controls, ref.company)
     return RealForm(
         platform="workday",
         source="workday",
@@ -382,7 +412,19 @@ def parse_workday_form(html: str, ref: WorkdayJobRef, title: str = "") -> RealFo
         title=title or f"{ref.company} - {ref.posting_id}",
         controls=controls,
         vault_scopes=ref.vault_scopes,
+        warnings=warnings,
+        handoff=handoff,
     )
+
+
+def _decode_json_dict(resp: httpx.Response, source_label: str) -> dict[str, Any]:
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise FormFetchError("form_fetch_failed", f"{source_label} returned a non-JSON response") from exc
+    if not isinstance(data, dict):
+        raise FormFetchError("form_fetch_failed", f"{source_label} returned an unexpected payload")
+    return data
 
 
 def fetch_workday_form(
@@ -403,16 +445,16 @@ def fetch_workday_form(
             raise FormFetchError("blocked_by_bot_check", f"HTTP {resp.status_code} from Workday")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from Workday")
+        if len(resp.content) > MAX_PAGE_BYTES:
+            raise FormFetchError("form_fetch_failed", "Workday apply page is unexpectedly large")
         content_type = (resp.headers.get("content-type") or "").lower()
-        if "application/json" in content_type or resp.text.lstrip().startswith("{"):
-            try:
-                return parse_workday_cxs_payload(resp.json(), ref)
-            except ValueError:
-                pass
+        stripped = resp.text.lstrip()
+        if "application/json" in content_type or stripped.startswith("{") or stripped.startswith("["):
+            return parse_workday_cxs_payload(_decode_json_dict(resp, "Workday"), ref)
         return parse_workday_form(resp.text, ref)
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"Workday unsafe redirect blocked: {exc}") from exc
-    except httpx.TransportError as exc:
+    except httpx.HTTPError as exc:
         raise FormFetchError("form_fetch_failed", f"network error: {exc}") from exc
     finally:
         if owns_client:
