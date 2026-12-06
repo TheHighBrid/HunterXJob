@@ -115,6 +115,19 @@ _EXCLUDED_TITLE_PATTERNS = (
         r"(?:logiciel|full.?stack|front.?end|back.?end|web|mobile|infonuagique|cloud)\b",
         re.IGNORECASE,
     ),
+    # General developer / engineering management / data science / ML / QA roles
+    re.compile(
+        r"\b(?:senior|sr\.?|staff|lead|principal|junior)?\s*"
+        r"(?:developer|engineering\s+manager|data\s+scientist|machine\s+learning|ml\s+engineer|"
+        r"qa\s+engineer|quality\s+engineer|développeur|scientifique\s+des\s+données)\b",
+        re.IGNORECASE,
+    ),
+    # Sales / business development / account executive roles (never target sales)
+    re.compile(
+        r"\b(?:sales|account\s+executive|account\s+manager|business\s+development|bdr|sdr|"
+        r"ventes?|représentant(?:e)?\s+(?:des\s+)?ventes|développement\s+des\s+affaires)\b",
+        re.IGNORECASE,
+    ),
 )
 
 # "Product Fraud" analyst roles ARE relevant if fraud operations are the actual job

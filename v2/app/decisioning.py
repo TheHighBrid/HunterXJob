@@ -154,9 +154,16 @@ _NON_TARGET_ROLE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:account\s+executive|business\s+development|sales\s+development|sales\s+engineer|"
+        r"\b(?:account\s+executive|account\s+manager|business\s+development|sales|sales\s+development|sales\s+engineer|"
         r"sales\s+representative|shopping\s+centre|solutions\s+architect|solutions\s+engineer|"
-        r"revenue\s+enablement|sales\s+enablement|operations\s+enablement|bdr|sdr)\b",
+        r"revenue\s+enablement|sales\s+enablement|operations\s+enablement|bdr|sdr|"
+        r"ventes?|représentant(?:e)?\s+(?:des\s+)?ventes|développement\s+des\s+affaires)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:senior|sr\.?|staff|lead|principal|junior)?\s*"
+        r"(?:developer|engineering\s+manager|data\s+scientist|machine\s+learning|ml\s+engineer|"
+        r"qa\s+engineer|quality\s+engineer|développeur|scientifique\s+des\s+données)\b",
         re.IGNORECASE,
     ),
     re.compile(

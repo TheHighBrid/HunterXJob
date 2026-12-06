@@ -223,3 +223,28 @@ def test_decision_engine_supports_ar_ap_loss_mitigation_and_remote_us():
         ctx,
     )
     assert hybrid_to.decision is Decision.REJECT
+
+    # Sales, software developer, engineering manager, and data scientist roles must be excluded
+    for excluded_title in (
+        "Platform Sales Consultant (Bilingual)",
+        "Account Manager, Enterprise Risk",
+        "Senior Developer, Billing Platform",
+        "Engineering Manager, Infrastructure (Device Trust)",
+        "Sr Data Scientist, Finance, Brokerage & Market Risk",
+        "QA Engineer, Fraud Systems",
+        "Représentante des ventes, Services financiers",
+        "Développeur logiciel senior",
+    ):
+        t_ex = classify_role(excluded_title, "Supporting bilingual risk, billing, and fraud teams.", location="Remote (Canada)", remote=True)
+        assert t_ex.priority is Priority.EXCLUDED, f"{excluded_title} should be EXCLUDED, got {t_ex}"
+        r_ex = evaluate_job(
+            JobFacts(
+                title=excluded_title,
+                company="FinCo",
+                location="Remote (Canada)",
+                description="Supporting bilingual risk, billing, and fraud teams.",
+                remote=True,
+            ),
+            ctx,
+        )
+        assert r_ex.decision is Decision.REJECT, f"{excluded_title} should be REJECTED, got {r_ex}"

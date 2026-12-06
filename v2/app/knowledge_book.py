@@ -1157,6 +1157,9 @@ class KnowledgeBook:
         # Standard ATS system fields mapping (Ashby, Greenhouse, etc.)
         raw_loc = str(answers.get("location") or "").strip()
         raw_city = str(answers.get("city") or "").strip()
+        city_only = (raw_city.split(",")[0].strip() if "," in raw_city else raw_city) or (
+            raw_loc.split(",")[0].strip() if "," in raw_loc else raw_loc
+        )
         resolved_loc = raw_loc or raw_city or None
         if raw_loc and raw_loc.lower().rstrip(".") in ("ottawa", "ottawa, on", "ottawa, on, canada"):
             resolved_loc = "Ottawa, Ontario, Canada"
@@ -1220,7 +1223,13 @@ class KnowledgeBook:
                 elif re.search(r"portfolio|personal\s+website", label_lower):
                     val = answers.get("portfolio_url")
                 elif re.search(
-                    r"^location$|current\s+city|city\s+of\s+residence|location\s+where\s+you.*reside|"
+                    r"(?:^|\b)(?:which|what)\s+city\b|\bcity\s+(?:do\s+you\s+(?:live|reside)|of\s+residence)\b|"
+                    r"\bcurrent\s+city\b|^city\s*\??$|\bdans\s+quelle\s+ville\b|^ville\s*\??$",
+                    label_lower,
+                ) and not re.search(r"province|state|country|postal|zip", label_lower):
+                    val = city_only or answers.get("city") or answers.get("location")
+                elif re.search(
+                    r"^location$|location\s+where\s+you.*reside|"
                     r"where\s+do\s+you\s+(?:currently\s+|permanently\s+)?reside|current\s+location|"
                     r"where\s+are\s+you\s+(?:based|located)|location\s*\(city\)",
                     label_lower,
@@ -1232,7 +1241,7 @@ class KnowledgeBook:
                         elif loc_str:
                             val = loc_str
                     else:
-                        val = answers.get("city") or answers.get("location")
+                        val = city_only or answers.get("city") or answers.get("location")
 
             # 3. Screening question resolver (for optional free-text/unknown prompts, only answer if mandatory or options exist)
             if val is None and (is_required or options):

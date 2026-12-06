@@ -121,6 +121,30 @@ def clean_html(value: str) -> str:
     return value.strip()
 
 
+MAX_DISCOVERY_BYTES = 4_000_000
+
+_REMOTE_TERM_RE = re.compile(r"\b(?:remote|télétravail|work from home|wfh)\b", re.IGNORECASE)
+_NEGATED_REMOTE_RE = re.compile(
+    r"\b(?:not|non|no|pas\s+de|aucun)\s+(?:a\s+)?(?:remote|télétravail|work\s+from\s+home|wfh)\b",
+    re.IGNORECASE,
+)
+
+
+def _decode_json_payload(response: Any, *, source: str) -> Any:
+    """Decode JSON response with an upper payload-size bound."""
+    content = getattr(response, "content", None)
+    if isinstance(content, (bytes, bytearray)) and len(content) > MAX_DISCOVERY_BYTES:
+        raise ValueError(f"{source} response exceeded {MAX_DISCOVERY_BYTES} bytes")
+    return response.json()
+
+
+def _is_remote_text(header_text: str, desc_head: str = "") -> bool:
+    """Return True when title/location/remoteType or unnegated description head signals remote work."""
+    if _REMOTE_TERM_RE.search(header_text or ""):
+        return True
+    return bool(desc_head and _REMOTE_TERM_RE.search(desc_head) and not _NEGATED_REMOTE_RE.search(desc_head))
+
+
 def _safe_public_url(candidate: Any, fallback: str) -> str:
     """Return ``candidate`` when it is a safe public HTTPS URL, else ``fallback``."""
     raw = str(candidate or "").strip()
@@ -446,12 +470,46 @@ DEFAULT_DISCOVERY_QUERIES: tuple[str, ...] = (
 )
 
 
+_WORKDAY_HEADERS = {
+    "Accept": "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def _fetch_workday_detail(
+    tenant: str,
+    cluster: str,
+    site: str,
+    ext_path: str,
+    timeout: float,
+) -> tuple[dict[str, Any], bool]:
+    """Best-effort fetch of Workday CXS job detail. Returns ``(info_dict, rate_limited)``."""
+    if not ext_path.startswith("/") or ext_path.startswith("//"):
+        return {}, False
+    detail_url = f"https://{tenant}.{cluster}.myworkdayjobs.com/wday/cxs/{tenant}/{site}{ext_path}"
+    try:
+        validate_public_https_url(detail_url)
+        resp = _safe_httpx_get(detail_url, timeout=timeout, headers=_WORKDAY_HEADERS, max_redirects=0)
+        if resp.status_code == 429:
+            return {}, True
+        if resp.status_code != 200:
+            return {}, False
+        payload = _decode_json_payload(resp, source="workday-detail")
+        info = payload.get("jobPostingInfo") if isinstance(payload, dict) else None
+        return (info if isinstance(info, dict) else {}), False
+    except (httpx.HTTPError, RedirectOriginError, ValueError, TypeError):
+        return {}, False
+
+
 def workday_jobs(
     site_spec: str,
     queries: Iterable[str] | None = None,
     timeout: float = 30.0,
     limit_per_query: int = 20,
     query_delay: float = 0.35,
+    fetch_details: bool = True,
 ) -> list[JobRecord]:
     """Fetch public job postings from a Workday CXS JSON endpoint."""
     if not WORKDAY_SPEC_RE.match(site_spec or ""):
@@ -462,6 +520,7 @@ def workday_jobs(
     base_url = f"https://{tenant}.{cluster}.myworkdayjobs.com/{site}"
     seen_ids: set[str] = set()
     records: list[JobRecord] = []
+    detail_rate_limited = False
     query_list = list(queries) if queries else list(DEFAULT_DISCOVERY_QUERIES)
     for idx, term in enumerate(query_list):
         if idx > 0 and query_delay > 0:
@@ -470,18 +529,22 @@ def workday_jobs(
             endpoint,
             json={"appliedFacets": {}, "limit": limit_per_query, "offset": 0, "searchText": term},
             timeout=timeout,
-            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            headers=_WORKDAY_HEADERS,
         )
         if resp.status_code == 429 and records:
             logger.warning("Workday %s rate-limited (429) on query %r; keeping %d records", site_spec, term, len(records))
             break
         resp.raise_for_status()
-        payload = resp.json()
-        for item in (payload.get("jobPostings", []) if isinstance(payload, dict) else []):
+        payload = _decode_json_payload(resp, source="workday")
+        raw_postings = payload.get("jobPostings", []) if isinstance(payload, dict) else []
+        if not isinstance(raw_postings, list):
+            continue
+        for item in raw_postings:
             if not isinstance(item, dict):
                 continue
             ext_path = str(item.get("externalPath") or "").strip()
-            bullets = [str(b) for b in (item.get("bulletFields") or []) if b]
+            raw_bullets = item.get("bulletFields")
+            bullets = [str(b) for b in raw_bullets if b] if isinstance(raw_bullets, list) else []
             ext_id = bullets[0] if bullets else ext_path
             if not ext_id or ext_id in seen_ids:
                 continue
@@ -496,10 +559,34 @@ def workday_jobs(
             seen_ids.add(ext_id)
             title = str(item.get("title") or "").strip()
             location = str(item.get("locationsText") or "").strip()
-            is_remote = any(
-                t in f"{location} {title} {item.get('remoteType', '')}".lower()
-                for t in ("remote", "télétravail")
-            )
+            remote_type = str(item.get("remoteType") or "").strip()
+            description = " | ".join(x for x in [title, location, *bullets] if x)
+
+            if fetch_details and not detail_rate_limited and ext_path.startswith("/") and not ext_path.startswith("//"):
+                if query_delay > 0:
+                    time.sleep(min(0.15, query_delay))
+                info, detail_rate_limited = _fetch_workday_detail(tenant, cluster, site, ext_path, timeout)
+                if detail_rate_limited:
+                    logger.warning("Workday %s detail endpoint rate-limited (429); skipping further detail fetches", site_spec)
+                if info:
+                    full_desc = clean_html(str(info.get("jobDescription") or ""))
+                    if full_desc:
+                        description = full_desc
+                    locs: list[str] = []
+                    primary_loc = str(info.get("location") or "").strip()
+                    if primary_loc:
+                        locs.append(primary_loc)
+                    raw_extras = info.get("additionalLocations")
+                    if isinstance(raw_extras, list):
+                        for extra in raw_extras:
+                            extra_s = str(extra or "").strip()
+                            if extra_s and extra_s not in locs:
+                                locs.append(extra_s)
+                    if locs:
+                        location = "; ".join(locs)
+                    remote_type = str(info.get("remoteType") or remote_type).strip()
+
+            is_remote = _is_remote_text(f"{location} {title} {remote_type}", description[:300])
             records.append(
                 JobRecord(
                     source="workday",
@@ -509,7 +596,7 @@ def workday_jobs(
                     location=location,
                     remote=is_remote,
                     url=job_url,
-                    description=" | ".join(x for x in [title, location, *bullets] if x),
+                    description=description,
                     board=f"{tenant}:{site}".lower(),
                 )
             )
@@ -553,8 +640,11 @@ def adzuna_jobs(
             logger.warning("Adzuna %s rate-limited (429) on query %r; keeping %d records", cc, term, len(records))
             break
         resp.raise_for_status()
-        payload = resp.json()
-        for item in (payload.get("results", []) if isinstance(payload, dict) else []):
+        payload = _decode_json_payload(resp, source="adzuna")
+        raw_results = payload.get("results", []) if isinstance(payload, dict) else []
+        if not isinstance(raw_results, list):
+            continue
+        for item in raw_results:
             if not isinstance(item, dict):
                 continue
             ext_id = str(item.get("id") or "").strip()
@@ -570,10 +660,7 @@ def adzuna_jobs(
             company = str((item.get("company") or {}).get("display_name") or "").strip()
             location = str((item.get("location") or {}).get("display_name") or "").strip()
             desc = clean_html(str(item.get("description") or ""))
-            is_remote = any(
-                t in f"{title} {location} {desc[:300]}".lower()
-                for t in ("remote", "télétravail", "work from home", "wfh")
-            )
+            is_remote = _is_remote_text(f"{title} {location}", desc[:300])
             records.append(
                 JobRecord(
                     source="adzuna",

@@ -436,13 +436,33 @@ def fetch_workday_form(
 ) -> RealForm:
     """Fetch and parse Workday application form."""
     owns_client = client is None
-    http = client or httpx.Client(timeout=timeout, follow_redirects=False)
+    http = client or httpx.Client(
+        timeout=timeout,
+        follow_redirects=False,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
     try:
         resp = safe_https_get(http, ref.apply_url)
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"posting not found: HTTP {resp.status_code}")
         if resp.status_code == 403:
             raise FormFetchError("blocked_by_bot_check", f"HTTP {resp.status_code} from Workday")
+        if resp.status_code == 429:
+            controls = default_workday_controls()
+            tag_prior_employer(controls, ref.company)
+            return RealForm(
+                platform="workday",
+                source="workday",
+                url=ref.apply_url,
+                title=f"{ref.company} - {ref.posting_id}",
+                controls=controls,
+                vault_scopes=ref.vault_scopes,
+                warnings=["HTTP 429 from Workday pre-fetch; using standard Workday controls for browser fill"],
+                metadata={"tenant": ref.tenant, "company": ref.company, "posting_id": ref.posting_id, "fallback": "429"},
+            )
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from Workday")
         if len(resp.content) > MAX_PAGE_BYTES:

@@ -274,6 +274,16 @@ def test_targeting_and_fit_score():
     assert onsite_foreign.priority is Priority.REVIEW_ONLY
     assert "international_non_canada" in onsite_foreign.vetoes
 
+    # City-only questions must resolve to just the city name (never "Ottawa, Ontario, Canada")
+    from types import SimpleNamespace
+
+    from app.knowledge_book import KnowledgeBook
+    kb_db = _db()
+    kb = KnowledgeBook(_verified_profile(kb_db), custom_answers={"location": "Ottawa, Ontario, Canada", "city": "Ottawa, Ontario, Canada"})
+    for city_q in ("Which city?", "What city do you live in?", "Which city are you located in?", "City"):
+        c = SimpleNamespace(key="q_city", label=city_q, control_type="text", required=True, options=[], vault_keys=[])
+        assert kb.resolve_answers([c])["q_city"] == "Ottawa"
+
     remote_ca = classify_role("Fraud Analyst", "Payments risk", location="Toronto, ON", remote=True)
     assert "remote_eligibility_unknown" in remote_ca.flags
 
