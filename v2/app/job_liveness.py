@@ -44,13 +44,15 @@ from app.lever_form import LEVER_API_HOST, USER_AGENT, lever_ref_for_job
 from app.liveness import Liveness, classify_liveness
 from app.models import Job, LivenessCheck, PipelineStage, ReviewTask
 from app.recruitee_form import RECRUITEE_HOST_SUFFIX, recruitee_ref_for_job
-from app.redirect_validator import RedirectOriginError, safe_https_get
+from app.redirect_validator import RedirectOriginError, safe_https_get, validate_public_https_url
 from app.review_queue import open_task
 from app.smartrecruiters_form import smartrecruiters_ref_for_job
 from app.workable_form import WORKABLE_HOST, workable_ref_for_job
+from app.workday_form import WorkdayJobRef, workday_ref_for_job
 
 LIVE, GONE, UNKNOWN = "live", "gone", "unknown"
 SUSPECT, CLOSED = "suspect", "closed"
+MAX_LIVENESS_BYTES = 4_000_000
 
 #: Stages whose postings are checked on a schedule (queued, not yet applied).
 QUEUED_STAGES = (
@@ -100,13 +102,21 @@ def _transient(status: int) -> Observation:
 
 def _json_probe(http: httpx.Client, url: str, host: str) -> Observation:
     request = http.build_request("GET", url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
-    if request.method != "GET" or request.url.host != host:
+    if (
+        request.method != "GET"
+        or request.url.host != host
+        or (request.url.scheme != "https" and host not in {"127.0.0.1", "localhost", "::1"})
+    ):
         return Observation(UNKNOWN, "refused", None, "refusing non-GET or off-host liveness request")
     response = http.send(request)
     if response.status_code in {404, 410}:
         return Observation(GONE, "ats_api_not_found", response.status_code, f"{host} reports the posting does not exist")
+    if response.is_redirect:
+        return _transient(response.status_code)
     if response.status_code != 200:
         return _transient(response.status_code)
+    if len(response.content) > MAX_LIVENESS_BYTES:
+        return Observation(UNKNOWN, "oversized_payload", 200, "API response exceeded size limit")
     try:
         data = response.json()
     except ValueError:
@@ -121,6 +131,35 @@ def _json_probe(http: httpx.Client, url: str, host: str) -> Observation:
     return Observation(UNKNOWN, "unexpected_payload", 200, "API answered without the posting id")
 
 
+def _workday_probe(http: httpx.Client, ref: WorkdayJobRef) -> Observation:
+    cxs_url = ref.cxs_job_url
+    try:
+        validate_public_https_url(cxs_url)
+    except RedirectOriginError as exc:
+        return Observation(UNKNOWN, "refused", None, str(exc)[:300])
+    host = ref.effective_host.lower()
+    request = http.build_request("GET", cxs_url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+    if request.method != "GET" or request.url.scheme != "https" or (request.url.host or "").lower() != host:
+        return Observation(UNKNOWN, "refused", None, "refusing non-GET or off-host Workday liveness request")
+    response = http.send(request)
+    if response.status_code in {404, 410}:
+        return Observation(GONE, "ats_api_not_found", response.status_code, f"{host} reports the posting does not exist")
+    if response.is_redirect:
+        return _transient(response.status_code)
+    if response.status_code != 200:
+        return _transient(response.status_code)
+    if len(response.content) > MAX_LIVENESS_BYTES:
+        return Observation(UNKNOWN, "oversized_payload", 200, "Workday response exceeded size limit")
+    try:
+        data = response.json()
+    except ValueError:
+        return Observation(UNKNOWN, "non_json", 200, "unexpected non-JSON response")
+    info = data.get("jobPostingInfo") if isinstance(data, dict) else None
+    if isinstance(info, dict) and bool(info.get("id") or info.get("jobReqId") or info.get("title")):
+        return Observation(LIVE, "ats_api_ok", 200, "posting returned by Workday CXS API")
+    return Observation(UNKNOWN, "unexpected_payload", 200, "Workday CXS answered without jobPostingInfo")
+
+
 def _ashby_probe(http: httpx.Client, job: Job) -> Observation:
     ref = ashby_ref_for_job(job)
     if ref is None:
@@ -129,8 +168,12 @@ def _ashby_probe(http: httpx.Client, job: Job) -> Observation:
         response = graphql_get(ref, LIVENESS_QUERY, client=http)
     except FormFetchError as exc:
         return Observation(UNKNOWN, "refused", None, exc.detail)
+    if response.is_redirect:
+        return _transient(response.status_code)
     if response.status_code != 200:
         return _transient(response.status_code)
+    if len(response.content) > MAX_LIVENESS_BYTES:
+        return Observation(UNKNOWN, "oversized_payload", 200, "Ashby response exceeded size limit")
     try:
         data = response.json()
     except ValueError:
@@ -152,6 +195,8 @@ def _page_probe(http: httpx.Client, job: Job) -> Observation:
         response = safe_https_get(http, url, headers={"Accept": "text/html", "User-Agent": USER_AGENT})
     except RedirectOriginError as exc:
         return Observation(UNKNOWN, "unsafe_redirect", None, str(exc)[:300])
+    if len(response.content) > MAX_LIVENESS_BYTES:
+        return Observation(UNKNOWN, "oversized_payload", response.status_code, "page response exceeded size limit")
     result = classify_liveness(response.status_code, str(response.url), response.text[:200_000])
     if result.status is Liveness.EXPIRED:
         return Observation(GONE, "page_closed_signal", response.status_code, result.reason)
@@ -185,6 +230,9 @@ def probe_posting(job: Job, *, client: httpx.Client | None = None, timeout: floa
         smartrecruiters = smartrecruiters_ref_for_job(job)
         if smartrecruiters is not None:
             return _json_probe(http, smartrecruiters.api_url, "api.smartrecruiters.com")
+        workday = workday_ref_for_job(job)
+        if workday is not None and workday.posting_id != "job":
+            return _workday_probe(http, workday)
         return _page_probe(http, job)
     except httpx.HTTPError as exc:
         return Observation(UNKNOWN, "network_error", None, f"{exc.__class__.__name__}: {exc}"[:300])

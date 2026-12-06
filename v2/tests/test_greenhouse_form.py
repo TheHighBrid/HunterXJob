@@ -334,10 +334,12 @@ def test_fetch_uses_read_only_get_against_the_public_boards_api():
 
 @pytest.mark.parametrize("response, reason", [
     (httpx.Response(404, json={"status": 404}), "form_unavailable"),
+    (httpx.Response(410, json={"status": 410}), "form_unavailable"),
     (httpx.Response(500, text="boom"), "form_fetch_failed"),
     (httpx.Response(301, headers={"Location": "https://example.test"}), "form_fetch_failed"),
     (httpx.Response(200, text="<html>not json</html>"), "form_fetch_failed"),
     (httpx.Response(200, json={"title": "no questions"}), "form_fetch_failed"),
+    (httpx.Response(200, content=b"{" + b" " * 4_000_001 + b"}"), "form_fetch_failed"),
 ])
 def test_fetch_failures_are_flagged_not_faked(response, reason):
     with pytest.raises(FormFetchError) as exc:

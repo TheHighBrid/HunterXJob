@@ -218,9 +218,13 @@ def test_ashby_fetch_is_one_read_only_graphql_get():
 
 
 @pytest.mark.parametrize("response, reason", [
+    (httpx.Response(404, text="not found"), "form_unavailable"),
+    (httpx.Response(410, text="gone"), "form_unavailable"),
+    (httpx.Response(302, headers={"Location": "https://evil.example/"}), "form_fetch_failed"),
     (httpx.Response(200, json={"errors": [{"message": "bad"}], "data": None}), "form_fetch_failed"),
     (httpx.Response(500, text="boom"), "form_fetch_failed"),
     (httpx.Response(200, text="<html>"), "form_fetch_failed"),
+    (httpx.Response(200, content=b"{" + b" " * 4_000_001 + b"}"), "form_fetch_failed"),
     (httpx.Response(200, json={"data": {"jobPosting": None}}), "form_unavailable"),
 ])
 def test_ashby_fetch_failures_are_classified(response, reason):

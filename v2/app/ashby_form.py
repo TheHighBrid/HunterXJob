@@ -40,6 +40,7 @@ from app.redirect_validator import extract_public_https_host
 ASHBY_JOBS_HOST = "jobs.ashbyhq.com"
 ASHBY_GRAPHQL_PATH = "/api/non-user-graphql"
 ASHBY_GRAPHQL_URL = f"https://{ASHBY_JOBS_HOST}{ASHBY_GRAPHQL_PATH}"
+MAX_JSON_BYTES = 4_000_000
 #: Operations the read-only browser verifier may convert from POST to GET.
 ASHBY_READ_OPS = frozenset({"ApiJobPosting", "ApiOrganizationFromHostedJobsPageName"})
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -120,7 +121,12 @@ def graphql_get(ref: AshbyJobRef, query: str, *, client: httpx.Client | None = N
             "GET", ASHBY_GRAPHQL_URL, params=ref.graphql_params(query),
             headers={"Accept": "application/json", "apollo-require-preflight": "true"},
         )
-        if request.method != "GET" or request.url.host != ASHBY_JOBS_HOST or request.url.path != ASHBY_GRAPHQL_PATH:
+        if (
+            request.method != "GET"
+            or request.url.scheme != "https"
+            or request.url.host != ASHBY_JOBS_HOST
+            or request.url.path != ASHBY_GRAPHQL_PATH
+        ):
             raise FormFetchError("form_fetch_failed", "refusing non-GET or off-host form request")
         return http.send(request)
     finally:
@@ -133,8 +139,14 @@ def fetch_ashby_payload(ref: AshbyJobRef, *, client: httpx.Client | None = None,
         response = graphql_get(ref, FORM_QUERY, client=client, timeout=timeout)
     except httpx.HTTPError as exc:
         raise FormFetchError("form_fetch_failed", f"could not reach Ashby: {exc.__class__.__name__}: {exc}") from exc
+    if response.status_code in {404, 410}:
+        raise FormFetchError("form_unavailable", "posting not found on Ashby (closed or removed)")
+    if response.is_redirect:
+        raise FormFetchError("form_fetch_failed", f"Ashby redirected the GraphQL request (HTTP {response.status_code})")
     if response.status_code != 200:
         raise FormFetchError("form_fetch_failed", f"Ashby returned HTTP {response.status_code}")
+    if len(response.content) > MAX_JSON_BYTES:
+        raise FormFetchError("form_fetch_failed", "Ashby GraphQL payload is unexpectedly large")
     try:
         data = response.json()
     except ValueError as exc:

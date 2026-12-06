@@ -226,13 +226,19 @@ def test_knowledge_book_does_not_leak_hardcoded_pii_or_employers(monkeypatch):
     ans_bi, _ = kb.resolve_screening_question("Are you bilingual in English and French?", options=["Yes", "No"])
     assert ans_bi == "No"
 
-    # Location must reflect Vancouver, BC rather than hardcoded Ottawa/Ontario
+    # Location must reflect Vancouver, BC rather than hardcoded Ottawa/Ontario, and city-only prompts extract city
     answers = kb.resolve_answers([
         FormControl(key="_systemfield_location", label="Location", control_type=ControlType.TEXT, required=True),
         FormControl(key="province", label="Province and Country", control_type=ControlType.TEXT, required=True),
+        FormControl(key="city_en", label="Which city do you reside in?", control_type=ControlType.TEXT, required=True),
+        FormControl(key="city_fr", label="Dans quelle ville habitez-vous?", control_type=ControlType.TEXT, required=True),
+        FormControl(key="city_prov", label="Current location (City, Province)", control_type=ControlType.TEXT, required=True),
     ])
     assert answers["_systemfield_location"] == "Vancouver, BC"
     assert answers["province"] == "BC"
+    assert answers["city_en"] == "Vancouver"
+    assert answers["city_fr"] == "Vancouver"
+    assert answers["city_prov"] == "BC"
 
     # Fallback narrative and Ollama prompt must reference Pacific Tech Corp / Jane Doe, never hardcoded PII
     captured_prompts: list[str] = []

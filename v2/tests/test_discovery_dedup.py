@@ -422,8 +422,17 @@ def test_workday_and_adzuna_discovery_fetchers(monkeypatch):
         })
 
     def fake_get(url, **kwargs):
-        assert url == "https://api.adzuna.com/v1/api/jobs/ca/search/1"
         assert kwargs.get("follow_redirects") is False
+        if url == "https://bmo.wd3.myworkdayjobs.com/wday/cxs/bmo/External/job/Ottawa-ON/Bilingual-Fraud-Specialist_R26001":
+            return _FakeResp({
+                "jobPostingInfo": {
+                    "jobDescription": "<p>Investigate card fraud and AML alerts.</p>",
+                    "location": "Ottawa, ON",
+                    "additionalLocations": ["Gatineau, QC"],
+                    "remoteType": "Hybrid",
+                }
+            })
+        assert url == "https://api.adzuna.com/v1/api/jobs/ca/search/1"
         return _FakeResp({
             "results": [
                 {
@@ -553,3 +562,104 @@ def test_workday_and_adzuna_ssrf_url_validation_and_rate_limit_resilience(monkey
     adz_rows = adzuna_jobs("ca", "app-id", "app-key", queries=["fraud", "disputes"], query_delay=0.0)
     assert [r.external_id for r in adz_rows] == ["safe-1"]
     assert adz_rows[0].url == "https://www.adzuna.ca/details/safe-1"
+
+
+def test_workday_detail_enrichment_rate_limit_and_negated_remote(monkeypatch):
+    import httpx
+
+    from app.discovery import MAX_DISCOVERY_BYTES, workday_jobs
+
+    class _DetailResp:
+        def __init__(self, payload, status_code=200, content=b"{}"):
+            self._payload = payload
+            self.status_code = status_code
+            self.headers = {}
+            self.content = content
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("GET", "https://bmo.wd3.myworkdayjobs.com")
+                raise httpx.HTTPStatusError(f"HTTP {self.status_code}", request=req, response=httpx.Response(self.status_code, request=req))
+
+        def json(self):
+            if isinstance(self._payload, Exception):
+                raise self._payload
+            return self._payload
+
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: _DetailResp({
+            "jobPostings": [
+                {
+                    "title": "Fraud Analyst",
+                    "externalPath": "/job/Ottawa/Fraud_R1",
+                    "locationsText": "Ottawa, ON",
+                    "bulletFields": ["R1"],
+                },
+                {
+                    "title": "Collections Officer",
+                    "externalPath": "/job/Ottawa/Collections_R2",
+                    "locationsText": "Ottawa, ON",
+                    "bulletFields": ["R2"],
+                },
+                {
+                    "title": "Risk Specialist",
+                    "externalPath": "/job/Ottawa/Risk_R3",
+                    "locationsText": "Ottawa, ON",
+                    "bulletFields": ["R3"],
+                },
+            ]
+        }),
+    )
+
+    detail_calls = []
+
+    def fake_detail_get(url, **kwargs):
+        detail_calls.append(url)
+        if url.endswith("Fraud_R1"):
+            return _DetailResp({
+                "jobPostingInfo": {
+                    "jobDescription": "<p>This position is not a remote role. In-office fraud reviews.</p>",
+                    "location": "Ottawa, ON",
+                    "additionalLocations": ["Kanata, ON", "Ottawa, ON"],
+                    "remoteType": "On-site",
+                }
+            })
+        if url.endswith("Collections_R2"):
+            return _DetailResp({}, status_code=429)
+        return _DetailResp({}, status_code=200)
+
+    monkeypatch.setattr(httpx, "get", fake_detail_get)
+    rows = workday_jobs("bmo:wd3:External", queries=["fraud"], query_delay=0.0)
+    assert len(rows) == 3
+    # R1 got detail enrichment, deduplicated additionalLocations, and negated remote phrasing stayed False
+    assert rows[0].location == "Ottawa, ON; Kanata, ON"
+    assert rows[0].remote is False
+    assert "In-office fraud reviews." in rows[0].description
+    # R2 returned 429, so R3 must NOT issue a detail GET
+    assert len(detail_calls) == 2
+
+    # Oversized detail payload fails closed without crashing discovery
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: _DetailResp({
+            "jobPostings": [
+                {
+                    "title": "AML Analyst",
+                    "externalPath": "/job/Ottawa/AML_R4",
+                    "locationsText": "Ottawa, ON",
+                    "bulletFields": ["R4"],
+                }
+            ]
+        }),
+    )
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, **kwargs: _DetailResp({"jobPostingInfo": {}}, content=b"x" * (MAX_DISCOVERY_BYTES + 1)),
+    )
+    oversized_rows = workday_jobs("bmo:wd3:External", queries=["aml"], query_delay=0.0)
+    assert len(oversized_rows) == 1
+    assert oversized_rows[0].title == "AML Analyst"

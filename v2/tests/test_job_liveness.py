@@ -127,6 +127,42 @@ def test_ashby_probe_uses_a_read_only_graphql_get(payload, outcome, signal):
     assert seen[0].method == "GET" and "mutation" not in seen[0].url.params["query"]
 
 
+@pytest.mark.parametrize("status, payload, outcome, signal", [
+    (200, {"jobPostingInfo": {"id": "R26001", "title": "Fraud Specialist"}}, LIVE, "ats_api_ok"),
+    (404, {"status": 404}, GONE, "ats_api_not_found"),
+    (410, {}, GONE, "ats_api_not_found"),
+    (301, {}, UNKNOWN, "http_301"),
+    (429, {}, UNKNOWN, "http_429"),
+    (500, {}, UNKNOWN, "http_500"),
+    (200, {"unexpected": True}, UNKNOWN, "unexpected_payload"),
+])
+def test_workday_probe_reads_cxs_posting_endpoint(status, payload, outcome, signal):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(status, json=payload)
+
+    job = _job(
+        _db(),
+        source="workday",
+        board="bmo:External",
+        external_id="R26001",
+        url="https://bmo.wd3.myworkdayjobs.com/en-US/External/job/Ottawa-ON/Fraud-Specialist_R26001",
+    )
+    observation = probe_posting(job, client=_client(handler))
+    assert (observation.outcome, observation.signal) == (outcome, signal)
+    assert [(r.method, r.url.host, r.url.path) for r in seen] == [
+        ("GET", "bmo.wd3.myworkdayjobs.com", "/wday/cxs/bmo/External/job/R26001")
+    ]
+
+
+def test_oversized_liveness_payload_is_unknown():
+    big_body = b'{"id": 101, "pad": "' + b"a" * 4_000_050 + b'"}'
+    obs = probe_posting(_job(_db()), client=_client(lambda r: httpx.Response(200, content=big_body)))
+    assert (obs.outcome, obs.signal) == (UNKNOWN, "oversized_payload")
+
+
 @pytest.mark.parametrize("status, body, outcome", [
     (200, "<h1>Analyst</h1><button>Apply now</button>", LIVE),
     (200, "<p>This role is no longer accepting applications.</p>", GONE),

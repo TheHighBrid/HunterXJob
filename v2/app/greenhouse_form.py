@@ -41,6 +41,7 @@ from app.redirect_validator import extract_public_https_host, host_matches_domai
 
 GREENHOUSE_API_HOST = "boards-api.greenhouse.io"
 GREENHOUSE_EMBED_HOST = "job-boards.greenhouse.io"
+MAX_JSON_BYTES = 4_000_000
 
 
 def api_base() -> str:
@@ -698,10 +699,14 @@ def fetch_greenhouse_payload(ref: GreenhouseJobRef, *, client: httpx.Client | No
             response = http.send(request)
         except httpx.HTTPError as exc:
             raise FormFetchError("form_fetch_failed", f"could not reach Greenhouse: {exc.__class__.__name__}: {exc}") from exc
-        if response.status_code == 404:
+        if response.status_code in {404, 410}:
             raise FormFetchError("form_unavailable", "posting not found on the Greenhouse board (closed or removed)")
+        if response.is_redirect:
+            raise FormFetchError("form_fetch_failed", f"Greenhouse redirected the board request (HTTP {response.status_code})")
         if response.status_code != 200:
             raise FormFetchError("form_fetch_failed", f"Greenhouse returned HTTP {response.status_code}")
+        if len(response.content) > MAX_JSON_BYTES:
+            raise FormFetchError("form_fetch_failed", "Greenhouse payload is unexpectedly large")
         try:
             data = response.json()
         except ValueError as exc:
