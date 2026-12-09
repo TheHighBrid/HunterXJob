@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden AutonomousRunner CAPTCHA solver defaults, CloudCaptchaSolver URL/redirect safety, Greenhouse absolute_url validation, and greenhouse_browser SSRF guards",
+  "active_task": "Harden browser_filler SSRF/navigation-origin/upload-origin guards and LLM client URL/redirect safety",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/autonomous-captcha-and-greenhouse-safety",
-  "commit": "eb5ff9136b929ff1a90653cbf5668376d3c9f415",
-  "description": "Remove unsafe MockCaptchaSolver default from AutonomousRunner (wire optional CloudCaptchaSolver from config or None to fail closed to manual review), route pre-submit live blocks (e.g. unresolved CAPTCHA) to needs_review instead of submission_uncertain, enforce HTTPS/SSRF validation and no-redirect policy in CloudCaptchaSolver, replace substring greenhouse.io check on Greenhouse absolute_url with host_matches_domain, and add SSRF/origin validation to greenhouse_browser.inspect_page and _ReadOnlyRouter.",
-  "started_at": "2026-12-08T20:42:00-05:00",
-  "last_updated": "2026-12-08T20:49:00-05:00",
+  "branch": "fix/browser-filler-and-llm-ssrf-safety",
+  "commit": "9f7ae63301700280984834002037a832d7a8fcfb",
+  "description": "Enforce validate_public_https_url, Playwright service_workers='block', and fail-closed context.route SSRF/origin guards in browser_filler.fill_application_form; align upload origin validation with portal/tenant allowlists; and enforce public HTTPS/loopback-HTTP SSRF validation and follow_redirects=False in material_llm, ai.LocalAI, and knowledge_book._ollama_generate_url.",
+  "started_at": "2026-12-08T21:06:00-05:00",
+  "last_updated": "2026-12-08T21:14:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-08T20:42:00-05:00",
-      "note": "Verified baseline: mobile (99/99 passed, tsc clean), dashboard JS (node -c clean), remote/openapi tests (35/35 passed), and full v2 suite (900 passed, 1 skipped, 8 gate1 deselected; ruff & bandit clean). Created branch fix/autonomous-captcha-and-greenhouse-safety and began implementation."
+      "timestamp": "2026-12-08T21:06:00-05:00",
+      "note": "Baseline targeted pytest (test_remote_api, test_browser_filler, test_captcha_and_submission, test_autonomous_loop) passed (64 passed). Created branch fix/browser-filler-and-llm-ssrf-safety and began implementation."
     },
     {
-      "timestamp": "2026-12-08T20:49:00-05:00",
-      "note": "Landed eb5ff91 on fix/autonomous-captcha-and-greenhouse-safety: removed MockCaptchaSolver default from AutonomousRunner (added optional Settings.captcha_provider/captcha_api_key wiring for CloudCaptchaSolver, defaulting to None), routed pre-submit live blocks (unresolved CAPTCHA, blocked live submit, navigation origin block) to needs_review with captcha_detected/appropriate ReviewTask, wrapped pre-submit browser_filler CAPTCHA solve in fail-closed try/except, enforced public HTTPS/SSRF and follow_redirects=False in CloudCaptchaSolver, replaced substring greenhouse.io check on absolute_url with _safe_greenhouse_url + host_matches_domain, and added SSRF validation to greenhouse_browser.inspect_page and _ReadOnlyRouter. Verified full v2 pytest -q (905 passed, 1 skipped, 8 deselected), ruff check app tests scripts (0 errors), bandit -c ../bandit.yml -r app scripts tests (0 issues), and compileall."
+      "timestamp": "2026-12-08T21:14:00-05:00",
+      "note": "Landed 9f7ae63 on fix/browser-filler-and-llm-ssrf-safety: replaced normalize_origin with validate_public_https_url at browser_filler entry, added service_workers='block' and fail-closed context.route SSRF/redirect-chain guard (with route.fetch max_redirects=0 hop validation for GET/HEAD), extracted shared _trusted_origins_for_target to align upload origin checks with portal/tenant allowlists, and enforced validate_public_https_url(..., allow_loopback_http=True) + follow_redirects=False across material_llm, ai.LocalAI, and knowledge_book._ollama_generate_url. Added 6 regression tests. Verified full v2 pytest -q (911 passed, 1 skipped, 8 deselected), ruff check app tests scripts (0 errors), bandit -c ../bandit.yml -r app scripts tests (0 issues), and compileall."
     }
   ]
 }
