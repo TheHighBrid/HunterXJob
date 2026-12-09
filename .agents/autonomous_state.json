@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden Workday detail enrichment, role-exclusion targeting, city resolution, and Greenhouse/Ashby/liveness fail-closed guards",
+  "active_task": "Harden Workday CXS external-path URL resolution, liveness probing, and Lever HTTPS scheme guard",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/workday-detail-targeting-and-core-ats-safety",
-  "commit": "70389e803ba4ce15abb0d61d9ff99ba78670ea70",
-  "description": "Hardened Workday detail enrichment (429 rate-limit short-circuit, MAX_DISCOVERY_BYTES size guard, narrow exception handling, and negative-remote phrasing guard in discovery.py, committed in 390c405), and added fail-closed size/410/redirect/scheme guards in greenhouse_form.py and ashby_form.py plus Workday CXS liveness probing and payload-size caps in job_liveness.py with comprehensive unit tests (70389e8).",
-  "started_at": "2026-12-06T18:36:25-05:00",
-  "last_updated": "2026-12-06T18:42:20-05:00",
+  "branch": "fix/workday-cxs-url-and-liveness-safety",
+  "commit": "7ad74febb112216d0fb208f05d383bcf081e4f8a",
+  "description": "Complete and harden the in-progress Workday CXS external-path resolution in workday_form.py (path-traversal/dot-segment/incomplete-path guards, trailing-slash apply_url handling, 3-part tenant:cluster:site board parsing), align job_liveness.py and lever_form.py HTTPS scheme checks, and update/expand unit tests.",
+  "started_at": "2026-12-08T20:03:26-05:00",
+  "last_updated": "2026-12-08T20:11:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-06T18:36:25-05:00",
-      "note": "Verified clean baseline on fix/smartrecruiters-workday-medium-discovery-safety (28de157): v2 pytest -q passed (884 passed, 1 skipped, 8 deselected), ruff check passed, bandit passed. Created branch fix/workday-detail-targeting-and-core-ats-safety and began hardening discovery.py, greenhouse_form.py, ashby_form.py, and job_liveness.py."
+      "timestamp": "2026-12-08T20:08:00-05:00",
+      "note": "Checked out fix/workday-cxs-url-and-liveness-safety from cb94da4. Baseline pytest on v2/tests showed 891 passed and 8 failures in test_ats_wiring_and_autofill_hardening.py and test_job_liveness.py caused by the uncommitted WorkdayJobRef.cxs_job_url external-path update in v2/app/workday_form.py."
     },
     {
-      "timestamp": "2026-12-06T18:42:20-05:00",
-      "note": "Hardening landed across 390c405 and 70389e8 on fix/workday-detail-targeting-and-core-ats-safety: discovery.py enforces MAX_DISCOVERY_BYTES, detail 429 short-circuiting, list validation for bulletFields/additionalLocations, and negated-remote guards; greenhouse_form.py and ashby_form.py enforce MAX_JSON_BYTES, 404/410 form_unavailable, 3xx redirect failure, and strict HTTPS scheme checks; job_liveness.py adds MAX_LIVENESS_BYTES, redirect/scheme checks, and Workday CXS _workday_probe. Verified Ruff (0 errors), Bandit (-c ../bandit.yml and -lll), compileall, targeted pytest (262 passed), full v2 pytest -q (899 passed, 1 skipped, 8 deselected), and .venv/bin/pytest -m gate1 -q (8 passed)."
+      "timestamp": "2026-12-08T20:11:00-05:00",
+      "note": "Landed 7ad74fe on fix/workday-cxs-url-and-liveness-safety: added _safe_cxs_external_path (rejects traversal/dot segments, encoded slashes/backslashes, control chars, and incomplete /job paths), normalized WorkdayJobRef.apply_url trailing slashes and query params, added 3-part tenant:cluster:site board parsing in workday_ref_for_job, enforced HTTPS scheme check in lever_form.fetch_lever_page and case-insensitive trimmed https check in job_liveness._page_probe, and updated/expanded tests. Verified targeted tests (94 passed), full v2 pytest -q (900 passed, 1 skipped, 8 deselected), ruff check app tests (0 errors), and bandit -c ../bandit.yml -r app (0 issues)."
     }
   ]
 }
