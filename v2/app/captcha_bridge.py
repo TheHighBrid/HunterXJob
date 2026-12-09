@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -131,21 +132,27 @@ async def detect_captcha(page: Any) -> CaptchaChallenge:
         return CaptchaChallenge(detected=False)
 
 
+_SAFE_CAPTCHA_SELECTOR_RE = re.compile(r'^(\[name="[a-zA-Z0-9_-]+"\]|[#.][a-zA-Z0-9_-]+)$')
+
+
 async def inject_captcha_token(page: Any, challenge: CaptchaChallenge, token: str) -> bool:
     """Inject a resolved token into the page DOM and trigger relevant callbacks."""
     if not token or not str(token).strip():
         logger.warning("Refusing to inject empty CAPTCHA token")
         return False
-    if not challenge.selector:
-        challenge.selector = '[name="g-recaptcha-response"]'
+    selector = (challenge.selector or '[name="g-recaptcha-response"]').strip()
+    if not _SAFE_CAPTCHA_SELECTOR_RE.match(selector):
+        logger.warning("Refusing to inject CAPTCHA token into unsafe selector %r", selector)
+        return False
+    challenge.selector = selector
 
     injection_js = r"""
     ([selector, token, captchaType]) => {
-      // 1. Set the hidden textarea response
+      // 1. Set the hidden textarea response without HTML parsing
       const elements = document.querySelectorAll(selector);
       for (const el of elements) {
         el.value = token;
-        el.innerHTML = token;
+        el.textContent = token;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
@@ -154,7 +161,14 @@ async def inject_captcha_token(page: Any, challenge: CaptchaChallenge, token: st
       const widget = document.querySelector('[data-callback]');
       if (widget) {
         const fnName = widget.getAttribute('data-callback');
-        if (fnName && typeof window[fnName] === 'function') {
+        if (
+          fnName &&
+          fnName !== '__proto__' &&
+          fnName !== 'constructor' &&
+          fnName !== 'prototype' &&
+          Object.prototype.hasOwnProperty.call(window, fnName) &&
+          typeof window[fnName] === 'function'
+        ) {
           try { window[fnName](token); } catch(e) {}
         }
       }
@@ -294,11 +308,11 @@ class CloudCaptchaSolver:
             logger.warning("CloudCaptchaSolver called without API key, sitekey, or page URL")
             return None
 
-        from app.redirect_validator import RedirectOriginError, normalize_origin
+        from app.redirect_validator import RedirectOriginError, validate_public_https_url
 
         if target_url.strip().lower() != "about:blank":
             try:
-                normalize_origin(target_url, allow_loopback_http=True)
+                validate_public_https_url(target_url, allow_loopback_http=True)
             except RedirectOriginError as exc:
                 logger.warning("CloudCaptchaSolver refused invalid page URL %r: %s", target_url, exc)
                 return None
@@ -334,7 +348,7 @@ class CloudCaptchaSolver:
                 res = await client.post(f"{self.base_url}/createTask", json=create_payload)
                 res.raise_for_status()
                 data = res.json()
-                if data.get("errorId", 0) != 0 or not data.get("taskId"):
+                if not isinstance(data, dict) or data.get("errorId", 0) != 0 or not data.get("taskId"):
                     logger.error("CloudCaptchaSolver task creation failed: %s", data)
                     return None
 
@@ -355,6 +369,9 @@ class CloudCaptchaSolver:
                     )
                     poll_res.raise_for_status()
                     poll_data = poll_res.json()
+                    if not isinstance(poll_data, dict):
+                        logger.error("CloudCaptchaSolver polling returned non-object payload: %s", poll_data)
+                        return None
                     if poll_data.get("errorId", 0) != 0:
                         logger.error("CloudCaptchaSolver polling errorId: %s", poll_data)
                         return None

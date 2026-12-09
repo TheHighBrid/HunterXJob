@@ -885,7 +885,7 @@ def get_dashboard_html() -> str:
           </div>
           <div class="flex items-center gap-2 mt-0.5">
             <p id="modal-company" class="text-xs text-slate-400"></p>
-            <a id="modal-source-link" href="#" target="_blank" class="text-[10px] text-brand-400 hover:underline">View Source ↗</a>
+            <a id="modal-source-link" href="#" target="_blank" rel="noopener noreferrer" class="text-[10px] text-brand-400 hover:underline">View Source ↗</a>
           </div>
         </div>
         <button onclick="closeModal()" class="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition-colors">✕</button>
@@ -979,7 +979,7 @@ def get_dashboard_html() -> str:
           <p id="artifact-modal-subtitle" class="text-xs text-slate-400 font-mono"></p>
         </div>
         <div class="flex items-center gap-2">
-          <a id="artifact-modal-raw-link" href="#" target="_blank" class="text-xs text-brand-400 hover:underline px-2.5 py-1 rounded bg-slate-800 border border-slate-700">Open Full Size ↗</a>
+          <a id="artifact-modal-raw-link" href="#" target="_blank" rel="noopener noreferrer" class="text-xs text-brand-400 hover:underline px-2.5 py-1 rounded bg-slate-800 border border-slate-700">Open Full Size ↗</a>
           <button onclick="closeArtifactModal()" class="text-slate-400 hover:text-white p-1 rounded-lg">✕</button>
         </div>
       </div>
@@ -1278,6 +1278,7 @@ def get_dashboard_html() -> str:
                            j.stage === 'ready_to_apply' ? 'text-amber-300 bg-amber-950/60 border-amber-500/40' :
                            j.stage === 'review' ? 'text-purple-300 bg-purple-950/60 border-purple-500/40' :
                            'text-slate-300 bg-slate-800 border-slate-700';
+        const safeJobUrl = safeHttpUrl(j.url);
         return `
           <tr class="hover:bg-slate-850/60 transition-colors">
             <td class="px-4 py-3">
@@ -1293,12 +1294,12 @@ def get_dashboard_html() -> str:
               <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${stageColor}">${escapeHtml(j.stage)}</span>
             </td>
             <td class="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-              ${j.stage === 'submission_uncertain' ? `<button onclick="clearUncertainHold('${j.id}', 'requeue')" class="px-2 py-1 rounded bg-amber-600/25 hover:bg-amber-600/45 text-amber-300 text-[11px] font-semibold border border-amber-500/40">Clear Hold</button>` : ''}
-              ${j.stage === 'duplicate' ? `<button onclick="unlinkDuplicateJob('${j.id}')" class="px-2 py-1 rounded bg-sky-600/20 hover:bg-sky-600/40 text-sky-300 text-[11px] font-semibold border border-sky-500/30">Unlink Dup</button>` : ''}
-              <button onclick="inspectTruthGuard('${j.id}')" class="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 text-[11px] font-semibold border border-indigo-500/30">Truth Guard</button>
-              <button onclick="inspectForm('${j.id}')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700/60">Form</button>
-              <button onclick="applyDirect('${j.id}')" class="px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-500 text-white text-[11px] font-semibold">Apply Live</button>
-              <a href="${j.url}" target="_blank" class="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-400 text-[11px]">↗</a>
+              ${j.stage === 'submission_uncertain' ? `<button onclick="clearUncertainHold(${escapeJsAttr(j.id)}, 'requeue')" class="px-2 py-1 rounded bg-amber-600/25 hover:bg-amber-600/45 text-amber-300 text-[11px] font-semibold border border-amber-500/40">Clear Hold</button>` : ''}
+              ${j.stage === 'duplicate' ? `<button onclick="unlinkDuplicateJob(${escapeJsAttr(j.id)})" class="px-2 py-1 rounded bg-sky-600/20 hover:bg-sky-600/40 text-sky-300 text-[11px] font-semibold border border-sky-500/30">Unlink Dup</button>` : ''}
+              <button onclick="inspectTruthGuard(${escapeJsAttr(j.id)})" class="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 text-[11px] font-semibold border border-indigo-500/30">Truth Guard</button>
+              <button onclick="inspectForm(${escapeJsAttr(j.id)})" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700/60">Form</button>
+              <button onclick="applyDirect(${escapeJsAttr(j.id)})" class="px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-500 text-white text-[11px] font-semibold">Apply Live</button>
+              ${safeJobUrl ? `<a href="${escapeHtml(safeJobUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-400 text-[11px]">↗</a>` : ''}
             </td>
           </tr>
         `;
@@ -1317,7 +1318,7 @@ def get_dashboard_html() -> str:
       body.innerHTML = '<div class="text-slate-400 flex items-center gap-2"><div class="w-4 h-4 border-2 border-brand-500 border-t-transparent rounded-full animate-spin"></div> Fetching form fields and matching against candidate vault...</div>';
 
       try {
-        const res = await fetch(`/api/jobs/${jobId}/form`, { headers: authHeaders() });
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/form`, { headers: authHeaders() });
         if (!res.ok) throw new Error('Form not available for inspection');
         const data = await res.json();
 
@@ -1326,10 +1327,12 @@ def get_dashboard_html() -> str:
         document.getElementById('modal-company').textContent = `${formMeta.company_name || formMeta.metadata?.company_name || 'Employer'} · ${formMeta.platform || 'Custom ATS'}`;
 
         const sourceLink = document.getElementById('modal-source-link');
-        if (formMeta.url) {
-          sourceLink.href = formMeta.url;
+        const safeSourceUrl = safeHttpUrl(formMeta.url);
+        if (safeSourceUrl) {
+          sourceLink.href = safeSourceUrl;
           sourceLink.classList.remove('hidden');
         } else {
+          sourceLink.removeAttribute('href');
           sourceLink.classList.add('hidden');
         }
 
@@ -1359,7 +1362,7 @@ def get_dashboard_html() -> str:
             <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 mb-3">
               <div class="font-bold flex items-center gap-1.5 text-xs">
                 <span>⚠️ Form is Blocked</span>
-                <span class="text-[10px] font-mono px-1.5 py-0.5 bg-amber-500/20 rounded">${(data.blockers || []).join(', ')}</span>
+                <span class="text-[10px] font-mono px-1.5 py-0.5 bg-amber-500/20 rounded">${escapeHtml((data.blockers || []).join(', '))}</span>
               </div>
               <p class="text-[11px] text-amber-200/80 mt-1">Answer the highlighted questions below and click <strong>"Save to Vault & Recheck"</strong> to unblock this application.</p>
             </div>
@@ -1384,10 +1387,11 @@ def get_dashboard_html() -> str:
           return 0;
         });
 
-        body.innerHTML = blockerBanner + sortedFields.map(f => {
+        body.innerHTML = blockerBanner + sortedFields.map((f, idx) => {
           const isReview = f.status === 'review';
           const isFill = f.status === 'fill';
           const vaultKey = (f.vault_keys && f.vault_keys.length > 0) ? f.vault_keys[0] : f.key;
+          const inputId = `field-input-${idx}`;
 
           let cardBorder = isReview ? 'border-amber-500/50 bg-amber-950/15 ring-1 ring-amber-500/20' :
                            isFill ? 'border-emerald-500/30 bg-slate-950' : 'border-slate-800 bg-slate-950/40 opacity-75';
@@ -1398,7 +1402,7 @@ def get_dashboard_html() -> str:
               inputWidget = `
                 <div class="mt-2 space-y-1.5">
                   <label class="block text-[11px] font-semibold text-slate-300">Choose Option:</label>
-                  <select id="field-input-${f.key}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500">
+                  <select id="${inputId}" data-field-key="${escapeHtml(f.key)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500">
                     <option value="">-- Select an option --</option>
                     ${f.choices.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
                   </select>
@@ -1408,21 +1412,21 @@ def get_dashboard_html() -> str:
               inputWidget = `
                 <div class="mt-2 space-y-1.5">
                   <label class="block text-[11px] font-semibold text-slate-300">Answer Description:</label>
-                  <textarea id="field-input-${f.key}" rows="2" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500" placeholder="Type candidate answer..."></textarea>
+                  <textarea id="${inputId}" data-field-key="${escapeHtml(f.key)}" rows="2" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500" placeholder="Type candidate answer..."></textarea>
                 </div>
               `;
             } else if (f.type === 'checkbox') {
               inputWidget = `
                 <div class="mt-2 flex items-center gap-2">
-                  <input type="checkbox" id="field-input-${f.key}" class="rounded border-slate-700 bg-slate-800 text-brand-500">
-                  <label for="field-input-${f.key}" class="text-xs text-slate-300">Acknowledge / Agree / Yes</label>
+                  <input type="checkbox" id="${inputId}" data-field-key="${escapeHtml(f.key)}" class="rounded border-slate-700 bg-slate-800 text-brand-500">
+                  <label for="${inputId}" class="text-xs text-slate-300">Acknowledge / Agree / Yes</label>
                 </div>
               `;
             } else {
               inputWidget = `
                 <div class="mt-2 space-y-1.5">
                   <label class="block text-[11px] font-semibold text-slate-300">Enter Value:</label>
-                  <input type="${f.type === 'email' ? 'email' : 'text'}" id="field-input-${f.key}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500" placeholder="Type candidate answer...">
+                  <input type="${f.type === 'email' ? 'email' : 'text'}" id="${inputId}" data-field-key="${escapeHtml(f.key)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500" placeholder="Type candidate answer...">
                 </div>
               `;
             }
@@ -1430,7 +1434,7 @@ def get_dashboard_html() -> str:
             inputWidget += `
               <div class="flex items-center justify-between pt-2">
                 <span class="text-[10px] text-slate-500 font-mono">Vault Key: ${escapeHtml(vaultKey)}</span>
-                <button onclick="saveFieldAnswer('${jobId}', '${escapeHtml(vaultKey)}', '${escapeHtml(f.key)}', ${Boolean(f.sensitive)})" class="px-3 py-1 rounded-lg bg-brand-600 hover:bg-brand-500 text-white font-semibold text-xs transition-colors flex items-center gap-1 shadow-sm">
+                <button onclick="saveFieldAnswer(${escapeJsAttr(jobId)}, ${escapeJsAttr(vaultKey)}, ${escapeJsAttr(f.key)}, ${Boolean(f.sensitive)})" class="px-3 py-1 rounded-lg bg-brand-600 hover:bg-brand-500 text-white font-semibold text-xs transition-colors flex items-center gap-1 shadow-sm">
                   <span>💾 Save to Vault & Recheck</span>
                 </button>
               </div>
@@ -1473,7 +1477,7 @@ def get_dashboard_html() -> str:
     }
 
     async function saveFieldAnswer(jobId, vaultKey, fieldKey, sensitive = false) {
-      const inputEl = document.getElementById(`field-input-${fieldKey}`);
+      const inputEl = Array.from(document.querySelectorAll('[data-field-key]')).find(el => el.dataset.fieldKey === String(fieldKey));
       if (!inputEl) return;
       let val = '';
       if (inputEl.type === 'checkbox') {
@@ -1525,7 +1529,7 @@ def get_dashboard_html() -> str:
       footerActions.innerHTML = '';
 
       try {
-        const res = await fetch(`/api/review-tasks/${taskId}`, { headers: authHeaders() });
+        const res = await fetch(`/api/review-tasks/${encodeURIComponent(taskId)}`, { headers: authHeaders() });
         if (!res.ok) throw new Error('Failed to load review task details');
         const task = await res.json();
 
@@ -1560,6 +1564,7 @@ def get_dashboard_html() -> str:
           `;
         }
 
+        const safeTaskUrl = safeHttpUrl(task.url);
         body.innerHTML = `
           <!-- Task Header Details -->
           <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
@@ -1568,7 +1573,7 @@ def get_dashboard_html() -> str:
               <span class="text-[10px] text-slate-500">${task.created_at ? new Date(task.created_at).toLocaleString() : ''}</span>
             </div>
             <div class="text-xs text-slate-200 font-medium">${escapeHtml(task.detail || 'Review needed')}</div>
-            ${task.url ? `<a href="${escapeHtml(task.url)}" target="_blank" class="inline-flex items-center gap-1 text-xs text-brand-400 hover:underline">Open Official Job Posting &rarr;</a>` : ''}
+            ${safeTaskUrl ? `<a href="${escapeHtml(safeTaskUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-xs text-brand-400 hover:underline">Open Official Job Posting &rarr;</a>` : ''}
           </div>
 
           <!-- Approve Effect Banner -->
@@ -1599,10 +1604,10 @@ def get_dashboard_html() -> str:
 
         // Footer buttons
         footerActions.innerHTML = `
-          ${task.job_id ? `<button onclick="closeTaskDetailModal(); inspectForm('${task.job_id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition-colors">Inspect Form</button>` : ''}
-          ${task.actions && task.actions.includes('reject') ? `<button onclick="rejectReviewTask('${task.id}'); closeTaskDetailModal();" class="px-2.5 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/40 text-red-300 border border-red-500/30 text-xs font-semibold transition-colors">Reject</button>` : ''}
-          ${task.actions && task.actions.includes('resolve') ? `<button onclick="resolveReviewTask('${task.id}'); closeTaskDetailModal();" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors">Resolve</button>` : ''}
-          ${task.actions && task.actions.includes('approve') ? `<button onclick="approveReviewTask('${task.id}'); closeTaskDetailModal();" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors shadow-sm">Approve</button>` : ''}
+          ${task.job_id ? `<button onclick="closeTaskDetailModal(); inspectForm(${escapeJsAttr(task.job_id)})" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition-colors">Inspect Form</button>` : ''}
+          ${task.actions && task.actions.includes('reject') ? `<button onclick="rejectReviewTask(${escapeJsAttr(task.id)}); closeTaskDetailModal();" class="px-2.5 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/40 text-red-300 border border-red-500/30 text-xs font-semibold transition-colors">Reject</button>` : ''}
+          ${task.actions && task.actions.includes('resolve') ? `<button onclick="resolveReviewTask(${escapeJsAttr(task.id)}); closeTaskDetailModal();" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors">Resolve</button>` : ''}
+          ${task.actions && task.actions.includes('approve') ? `<button onclick="approveReviewTask(${escapeJsAttr(task.id)}); closeTaskDetailModal();" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors shadow-sm">Approve</button>` : ''}
         `;
 
       } catch (err) {
@@ -1621,7 +1626,7 @@ def get_dashboard_html() -> str:
       logConsole(`Starting single-job autonomous run for ID ${jobId}...`);
       toast('Autonomous run triggered', 'info');
       try {
-        const res = await fetch(`/api/jobs/${jobId}/run-autonomous`, { method: 'POST', headers: authHeaders() });
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/run-autonomous`, { method: 'POST', headers: authHeaders() });
         const data = await res.json();
         if (data.submitted) {
           logConsole(`✓ Application submitted successfully! Receipt: ${data.confirmation_receipt}`, 'success');
@@ -1675,7 +1680,9 @@ def get_dashboard_html() -> str:
         const listEl = document.getElementById('dossier-ledger-list');
         const items = (dossier.evidence_ledger && dossier.evidence_ledger.records) ? dossier.evidence_ledger.records : (dossier.evidence_ledger || []);
 
-        listEl.innerHTML = items.map((rec, idx) => `
+        listEl.innerHTML = items.map((rec, idx) => {
+          const safeRecUrl = safeHttpUrl(rec.url);
+          return `
           <div class="p-4 rounded-xl bg-slate-950 border border-slate-800/90 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:border-slate-700 transition-colors">
             <div class="space-y-1">
               <div class="flex items-center gap-2">
@@ -1692,26 +1699,25 @@ def get_dashboard_html() -> str:
               </div>
             </div>
             <div class="flex items-center gap-1.5 self-end md:self-center flex-wrap justify-end">
-              <button onclick="viewArtifactModal('${rec.job_id}', 'post_submit.png', '${escapeHtml(rec.company)} — Confirmation Receipt')" class="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition-colors flex items-center gap-1">
+              <button onclick="viewArtifactModal(${escapeJsAttr(rec.job_id)}, 'post_submit.png', ${escapeJsAttr((rec.company || '') + ' — Confirmation Receipt')})" class="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition-colors flex items-center gap-1">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
                 Receipt 🔍
               </button>
-              <button onclick="viewArtifactModal('${rec.job_id}', 'pre_submit.png', '${escapeHtml(rec.company)} — Form Fill Snapshot')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700 transition-colors">
+              <button onclick="viewArtifactModal(${escapeJsAttr(rec.job_id)}, 'pre_submit.png', ${escapeJsAttr((rec.company || '') + ' — Form Fill Snapshot')})" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700 transition-colors">
                 Form
               </button>
-              <a href="/api/jobs/${rec.job_id}/artifacts/tailored_resume.pdf" target="_blank" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700 transition-colors flex items-center gap-1">
+              <a href="/api/jobs/${encodeURIComponent(rec.job_id)}/artifacts/tailored_resume.pdf" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700 transition-colors flex items-center gap-1">
                 <svg class="w-3 h-3 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
                 PDF
               </a>
-              <button onclick="copyHash('${rec.receipt_sha256}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-[11px] font-mono border border-slate-700 transition-colors">
+              <button onclick="copyHash(${escapeJsAttr(rec.receipt_sha256 || '')})" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-[11px] font-mono border border-slate-700 transition-colors">
                 SHA
               </button>
-              <a href="${rec.url}" target="_blank" class="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-[11px] transition-colors">
-                ↗
-              </a>
+              ${safeRecUrl ? `<a href="${escapeHtml(safeRecUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-[11px] transition-colors">↗</a>` : ''}
             </div>
           </div>
-        `).join('');
+        `;
+        }).join('');
 
         // Also render top 3 in command center preview
         const previewEl = document.getElementById('recent-submissions-list');
@@ -1751,7 +1757,7 @@ def get_dashboard_html() -> str:
 
     async function loadReviewTasks() {
       try {
-        const res = await fetch(`/api/review-tasks?status=${currentReviewFilter}`, { headers: authHeaders() });
+        const res = await fetch(`/api/review-tasks?status=${encodeURIComponent(currentReviewFilter)}`, { headers: authHeaders() });
         if (!res.ok) return;
         cachedReviewTasks = await res.json();
         const badge = document.getElementById('badge-review-count');
@@ -1772,18 +1778,20 @@ def get_dashboard_html() -> str:
         tbody.innerHTML = `<tr><td colspan="6" class="px-4 py-8 text-center text-slate-500">No review tasks found for this filter.</td></tr>`;
         return;
       }
-      tbody.innerHTML = cachedReviewTasks.map(t => `
+      tbody.innerHTML = cachedReviewTasks.map(t => {
+        const safeRowUrl = safeHttpUrl(t.url);
+        return `
         <tr class="hover:bg-slate-800/40 transition-colors">
           <td class="px-3 py-3 text-center">
-            <input type="checkbox" value="${t.id}" onchange="updateTaskSelection()" class="task-checkbox rounded border-slate-700 bg-slate-850 text-brand-500 focus:ring-0 cursor-pointer">
+            <input type="checkbox" value="${escapeHtml(t.id)}" onchange="updateTaskSelection()" class="task-checkbox rounded border-slate-700 bg-slate-850 text-brand-500 focus:ring-0 cursor-pointer">
           </td>
-          <td class="px-4 py-3 cursor-pointer" onclick="openTaskDetail('${t.id}')">
+          <td class="px-4 py-3 cursor-pointer" onclick="openTaskDetail(${escapeJsAttr(t.id)})">
             <div class="font-bold text-slate-200 text-xs hover:text-brand-400 transition-colors flex items-center gap-1.5">
               <span>${escapeHtml(t.company || 'Unknown')}</span>
               <span class="text-[9px] px-1 py-0.2 rounded bg-slate-800 text-slate-400 font-mono">inspect</span>
             </div>
             <div class="text-[11px] text-slate-400">${escapeHtml(t.job_title || t.title || 'Role')}</div>
-            ${t.url ? `<a href="${escapeHtml(t.url)}" target="_blank" onclick="event.stopPropagation()" class="text-[10px] text-brand-400 hover:underline inline-flex items-center gap-1 mt-0.5">External Posting &rarr;</a>` : ''}
+            ${safeRowUrl ? `<a href="${escapeHtml(safeRowUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="text-[10px] text-brand-400 hover:underline inline-flex items-center gap-1 mt-0.5">External Posting &rarr;</a>` : ''}
           </td>
           <td class="px-3 py-3 font-mono">
             <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -1792,21 +1800,22 @@ def get_dashboard_html() -> str:
               'bg-slate-800 text-slate-300'
             }">${escapeHtml(t.reason_code || 'review')}</span>
           </td>
-          <td class="px-3 py-3 text-slate-300 text-[11px] max-w-xs truncate cursor-pointer" onclick="openTaskDetail('${t.id}')" title="${escapeHtml(t.detail || '')}">
+          <td class="px-3 py-3 text-slate-300 text-[11px] max-w-xs truncate cursor-pointer" onclick="openTaskDetail(${escapeJsAttr(t.id)})" title="${escapeHtml(t.detail || '')}">
             ${escapeHtml(t.detail || 'Review needed')}
           </td>
           <td class="px-3 py-3 text-slate-500 text-[10px] whitespace-nowrap">
             ${t.created_at ? new Date(t.created_at).toLocaleDateString() : 'Recent'}
           </td>
           <td class="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-            <button onclick="openTaskDetail('${t.id}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold transition-colors">Details</button>
-            ${t.job_id ? `<button onclick="inspectTruthGuard('${t.job_id}')" class="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold transition-colors">Truth Guard</button>` : ''}
-            <button onclick="approveReviewTask('${t.id}')" class="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition-colors">Approve</button>
-            <button onclick="rejectReviewTask('${t.id}')" class="px-2.5 py-1 rounded bg-red-600/20 hover:bg-red-600/40 text-red-300 border border-red-500/30 text-[11px] font-semibold transition-colors">Reject</button>
-            <button onclick="resolveReviewTask('${t.id}')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold transition-colors">Resolve</button>
+            <button onclick="openTaskDetail(${escapeJsAttr(t.id)})" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold transition-colors">Details</button>
+            ${t.job_id ? `<button onclick="inspectTruthGuard(${escapeJsAttr(t.job_id)})" class="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold transition-colors">Truth Guard</button>` : ''}
+            <button onclick="approveReviewTask(${escapeJsAttr(t.id)})" class="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition-colors">Approve</button>
+            <button onclick="rejectReviewTask(${escapeJsAttr(t.id)})" class="px-2.5 py-1 rounded bg-red-600/20 hover:bg-red-600/40 text-red-300 border border-red-500/30 text-[11px] font-semibold transition-colors">Reject</button>
+            <button onclick="resolveReviewTask(${escapeJsAttr(t.id)})" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold transition-colors">Resolve</button>
           </td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
     }
 
     function toggleSelectAllTasks(master) {
@@ -1956,7 +1965,7 @@ def get_dashboard_html() -> str:
       body.innerHTML = '<div class="text-slate-400">Verifying materials claims against candidate facts...</div>';
 
       try {
-        const res = await fetch(`/api/jobs/${jobId}/claims-verification`, { headers: authHeaders() });
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/claims-verification`, { headers: authHeaders() });
         if (!res.ok) throw new Error('Failed loading claims verification');
         const data = await res.json();
 
@@ -2032,7 +2041,7 @@ def get_dashboard_html() -> str:
     async function approveReviewTask(taskId) {
       try {
         toast('Approving review task...', 'info');
-        const res = await fetch(`/api/review-tasks/${taskId}/approve`, { method: 'POST', headers: authHeaders() });
+        const res = await fetch(`/api/review-tasks/${encodeURIComponent(taskId)}/approve`, { method: 'POST', headers: authHeaders() });
         if (res.ok) {
           toast('Task approved successfully', 'success');
           loadReviewTasks();
@@ -2049,7 +2058,7 @@ def get_dashboard_html() -> str:
     async function rejectReviewTask(taskId) {
       try {
         toast('Rejecting review task...', 'info');
-        const res = await fetch(`/api/review-tasks/${taskId}/reject`, { method: 'POST', headers: authHeaders() });
+        const res = await fetch(`/api/review-tasks/${encodeURIComponent(taskId)}/reject`, { method: 'POST', headers: authHeaders() });
         if (res.ok) {
           toast('Task rejected', 'info');
           loadReviewTasks();
@@ -2066,7 +2075,7 @@ def get_dashboard_html() -> str:
     async function resolveReviewTask(taskId) {
       try {
         toast('Resolving review task...', 'info');
-        const res = await fetch(`/api/review-tasks/${taskId}/resolve`, { method: 'POST', headers: authHeaders() });
+        const res = await fetch(`/api/review-tasks/${encodeURIComponent(taskId)}/resolve`, { method: 'POST', headers: authHeaders() });
         if (res.ok) {
           toast('Task marked resolved', 'success');
           loadReviewTasks();
@@ -2083,7 +2092,7 @@ def get_dashboard_html() -> str:
     async function clearUncertainHold(jobId, action = 'requeue') {
       try {
         toast('Clearing unconfirmed submission hold...', 'info');
-        const res = await fetch(`/api/jobs/${jobId}/clear-uncertain-hold`, {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/clear-uncertain-hold`, {
           method: 'POST',
           headers: authHeaders(),
           body: JSON.stringify({ action }),
@@ -2104,7 +2113,7 @@ def get_dashboard_html() -> str:
     async function unlinkDuplicateJob(jobId) {
       try {
         toast('Unlinking duplicate role...', 'info');
-        const res = await fetch(`/api/jobs/${jobId}/unlink-duplicate`, { method: 'POST', headers: authHeaders() });
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/unlink-duplicate`, { method: 'POST', headers: authHeaders() });
         if (res.ok) {
           toast('Unlinked duplicate; re-gated for evaluation', 'success');
           loadJobs();
@@ -2178,7 +2187,7 @@ def get_dashboard_html() -> str:
               <span class="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-mono">${escapeHtml(data.intent)}</span>
             </div>
             <div class="text-slate-300 text-[11px]">${escapeHtml(data.summary)}</div>
-            ${data.extracted_links && data.extracted_links.length ? `<div class="text-[10px] text-brand-400 mt-1">Extracted Links: ${data.extracted_links.join(', ')}</div>` : ''}
+            ${data.extracted_links && data.extracted_links.length ? `<div class="text-[10px] text-brand-400 mt-1">Extracted Links: ${escapeHtml(data.extracted_links.join(', '))}</div>` : ''}
           `;
           toast('Email matched and audit logged', 'success');
           loadReviewTasks();
@@ -2205,7 +2214,7 @@ def get_dashboard_html() -> str:
       const modalTitle = document.getElementById('artifact-modal-title');
       const modalSubtitle = document.getElementById('artifact-modal-subtitle');
 
-      const url = `/api/jobs/${jobId}/artifacts/${filename}`;
+      const url = `/api/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(filename)}`;
       img.src = url;
       rawLink.href = url;
       modalTitle.textContent = title || 'Cryptographic Submission Receipt';
@@ -2344,7 +2353,7 @@ def get_dashboard_html() -> str:
             <div class="text-[11px] text-emerald-400 font-medium">Value: ${escapeHtml(a.value)}</div>
             ${a.note ? `<div class="text-[10px] text-slate-500 font-mono italic">${escapeHtml(a.note)}</div>` : ''}
           </div>
-          <button onclick="deleteAnswerPolicy('${a.id}', '${escapeHtml(a.key)}')" class="p-1 rounded text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition-colors" title="Delete policy">
+          <button onclick="deleteAnswerPolicy(${escapeJsAttr(a.id)}, ${escapeJsAttr(a.key)})" class="p-1 rounded text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition-colors" title="Delete policy">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
           </button>
         </div>
@@ -2393,7 +2402,7 @@ def get_dashboard_html() -> str:
     async function deleteAnswerPolicy(id, key) {
       if (!confirm(`Delete answer policy for '${key}'?`)) return;
       try {
-        const res = await fetch(`/api/answers/${id}`, { method: 'DELETE', headers: authHeaders() });
+        const res = await fetch(`/api/answers/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() });
         if (!res.ok) throw new Error('Failed to delete answer policy');
         toast(`Deleted policy for ${key}`, 'info');
         loadAnswersVault();
@@ -2601,7 +2610,7 @@ def get_dashboard_html() -> str:
                   </div>
                   <div class="text-[10px] text-slate-500 truncate mt-0.5">${escapeHtml(c.sign_in_origin || '')} · ${c.has_session_state ? 'Session active' : 'Keychain ready'}</div>
                 </div>
-                <button onclick="deletePortalCredential(${JSON.stringify(c.portal)}, ${JSON.stringify(c.account)})" class="px-2 py-1 rounded text-[10px] font-semibold bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 shrink-0">Remove</button>
+                <button onclick="deletePortalCredential(${escapeJsAttr(c.portal)}, ${escapeJsAttr(c.account)})" class="px-2 py-1 rounded text-[10px] font-semibold bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 shrink-0">Remove</button>
               </div>
             `).join('') || '<div class="text-slate-500">No portal credentials enrolled yet.</div>';
           }
@@ -2783,8 +2792,34 @@ def get_dashboard_html() -> str:
     }
 
     function escapeHtml(str) {
-      if (!str) return '';
-      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function escapeJsAttr(val) {
+      return escapeHtml(JSON.stringify(val === null || val === undefined ? '' : String(val)));
+    }
+
+    function safeHttpUrl(rawUrl, allowRelativeApi = false) {
+      if (!rawUrl) return '';
+      const trimmed = String(rawUrl).trim();
+      if (!trimmed) return '';
+      if (allowRelativeApi && trimmed.startsWith('/api/') && !trimmed.startsWith('//')) {
+        return trimmed;
+      }
+      if (!/^https?:\/\//i.test(trimmed)) return '';
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.href;
+        }
+      } catch (e) {}
+      return '';
     }
 
     if (document.readyState === 'loading') {

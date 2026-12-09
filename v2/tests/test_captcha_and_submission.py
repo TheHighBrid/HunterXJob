@@ -390,3 +390,40 @@ def test_cloud_captcha_solver_rejects_unsafe_base_url_and_page_url():
     assert asyncio.run(solver.solve("recaptcha", "sitekey", "file:///etc/passwd")) is None
     assert asyncio.run(solver.solve("recaptcha", "sitekey", "javascript:alert(1)")) is None
     assert asyncio.run(solver.solve("recaptcha", "sitekey", "https://user:pass@example.com/apply")) is None
+    assert asyncio.run(solver.solve("recaptcha", "sitekey", "http://169.254.169.254/latest/meta-data")) is None
+    assert asyncio.run(solver.solve("recaptcha", "sitekey", "https://10.0.0.1/apply")) is None
+    assert asyncio.run(solver.solve("recaptcha", "sitekey", "https://192.168.1.50/apply")) is None
+
+
+def test_inject_captcha_token_rejects_unsafe_selector_and_avoids_html_execution():
+    from app.captcha_bridge import CaptchaChallenge
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("<div id='captcha-box'></div><textarea name='g-recaptcha-response'></textarea>")
+
+            bad_challenge = CaptchaChallenge(
+                detected=True,
+                captcha_type="recaptcha",
+                sitekey="k",
+                selector='div, [name="g-recaptcha-response"]',
+            )
+            assert await inject_captcha_token(page, bad_challenge, "tok-123") is False
+            assert bad_challenge.resolved is False
+
+            div_challenge = CaptchaChallenge(
+                detected=True,
+                captcha_type="recaptcha",
+                sitekey="k",
+                selector="#captcha-box",
+            )
+            payload = '<img src=x onerror="window.__xss=1">'
+            assert await inject_captcha_token(page, div_challenge, payload) is True
+            assert await page.evaluate("() => window.__xss || null") is None
+            assert await page.evaluate("() => document.getElementById('captcha-box').childElementCount") == 0
+            assert await page.evaluate("() => document.getElementById('captcha-box').textContent") == payload
+            await browser.close()
+
+    asyncio.run(_run())

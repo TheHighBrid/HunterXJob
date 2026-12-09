@@ -180,3 +180,50 @@ def test_answers_crud_endpoints(client_env):
     res_del2 = client_env.delete(f"/api/answers/{ans_id}", headers=HEADERS)
     assert res_del2.status_code == 404
 
+
+def test_dashboard_inline_script_syntax_and_xss_hardening(client_env, tmp_path):
+    import re
+    import shutil
+    import subprocess  # nosec B404
+
+    html = client_env.get("/").text
+    assert 'href="${j.url}"' not in html
+    assert 'href="${rec.url}"' not in html
+    assert 'href="${escapeHtml(task.url)}"' not in html
+    assert 'href="${escapeHtml(t.url)}"' not in html
+    assert "sourceLink.href = formMeta.url;" not in html
+    assert "onclick=\"deleteAnswerPolicy('${a.id}'" not in html
+    assert "onclick=\"deletePortalCredential(${JSON.stringify" not in html
+    assert 'rel="noopener noreferrer"' in html
+
+    scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.DOTALL)
+    assert scripts
+    js_path = tmp_path / "dashboard_inline.js"
+    js_path.write_text(scripts[-1], encoding="utf-8")
+
+    node = shutil.which("node")
+    if node:
+        syntax = subprocess.run([node, "-c", str(js_path)], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+        assert syntax.returncode == 0, syntax.stderr
+
+        # Extract the three pure helper functions and verify runtime escaping/URL filtering
+        helpers = []
+        for fn_name in ("escapeHtml", "escapeJsAttr", "safeHttpUrl"):
+            match = re.search(rf"function {fn_name}\(.*?\n    \}}", scripts[-1], flags=re.DOTALL)
+            assert match, f"missing helper {fn_name}"
+            helpers.append(match.group(0))
+        probe_js = "\n".join(helpers) + """
+const assert = require('assert');
+assert.strictEqual(escapeHtml("<script>'\\"&"), "&lt;script&gt;&#39;&quot;&amp;");
+const attr = escapeJsAttr("O'Reilly\\" <x>");
+assert.ok(!attr.includes("'") && !attr.includes("<") && attr.startsWith("&quot;"));
+assert.strictEqual(safeHttpUrl("javascript:alert(1)"), "");
+assert.strictEqual(safeHttpUrl("data:text/html,<script>1</script>"), "");
+assert.strictEqual(safeHttpUrl("//evil.example/path"), "");
+assert.strictEqual(safeHttpUrl("https://boards.greenhouse.io/acme/jobs/1"), "https://boards.greenhouse.io/acme/jobs/1");
+assert.strictEqual(safeHttpUrl("/api/jobs/1/artifacts/post_submit.png", true), "/api/jobs/1/artifacts/post_submit.png");
+"""
+        probe_res = subprocess.run([node, "-e", probe_js], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+        assert probe_res.returncode == 0, probe_res.stderr
+
+
