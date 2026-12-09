@@ -37,7 +37,12 @@ from app.form_engine import (
     FormControl,
 )
 from app.prior_employment import PRIOR_EMPLOYMENT_RE, tag_prior_employer
-from app.redirect_validator import extract_public_https_host, host_matches_domain
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    normalize_origin,
+)
 
 GREENHOUSE_API_HOST = "boards-api.greenhouse.io"
 GREENHOUSE_EMBED_HOST = "job-boards.greenhouse.io"
@@ -58,6 +63,17 @@ def is_api_request(url: httpx.URL) -> bool:
     """True only for a request to the boards API origin (exact scheme, host, and port)."""
     base = httpx.URL(api_base())
     return url.scheme == base.scheme and url.host == base.host and url.port == base.port
+
+
+def is_active_fixture_url(url: str) -> bool:
+    """True only when a Gate 1 loopback fixture origin is active and ``url`` matches its origin."""
+    active = fixture_origin.active_origin()
+    if not active:
+        return False
+    try:
+        return normalize_origin(url, allow_loopback_http=True) == active
+    except RedirectOriginError:
+        return False
 
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
@@ -635,6 +651,19 @@ def _data_compliance_controls(entries: Iterable[dict[str, Any]] | None, has_demo
     return controls
 
 
+def _safe_greenhouse_url(candidate: str, fallback: str) -> str:
+    """Return ``candidate`` only if it is a safe Greenhouse HTTPS URL (or active Gate 1 loopback origin)."""
+    raw = (candidate or "").strip()
+    if not raw:
+        return fallback
+    if is_active_fixture_url(raw):
+        return raw
+    host = extract_public_https_host(raw)
+    if host and host_matches_domain(host, "greenhouse.io"):
+        return raw
+    return fallback
+
+
 def parse_greenhouse_payload(payload: dict[str, Any], ref: GreenhouseJobRef) -> RealForm:
     """Convert a ``?questions=true`` job payload into a :class:`RealForm`."""
     if not isinstance(payload, dict) or not isinstance(payload.get("questions"), list):
@@ -666,7 +695,7 @@ def parse_greenhouse_payload(payload: dict[str, Any], ref: GreenhouseJobRef) -> 
 
     tag_prior_employer(controls, ref.board)
     abs_url = str(payload.get("absolute_url") or "").strip()
-    target_url = abs_url if abs_url and "greenhouse.io" in abs_url else ref.embed_url
+    target_url = _safe_greenhouse_url(abs_url, ref.embed_url)
     return RealForm(
         platform="greenhouse",
         source="greenhouse_api",

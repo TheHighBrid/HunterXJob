@@ -44,11 +44,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 from app.form_engine import ControlType, FormControl
-from app.greenhouse_form import FormFetchError, GreenhouseJobRef, RealForm
+from app.greenhouse_form import FormFetchError, GreenhouseJobRef, RealForm, is_active_fixture_url
 from app.profile_vault import history_key
+from app.redirect_validator import RedirectOriginError, validate_public_https_url
 
 logger = logging.getLogger(__name__)
 
@@ -512,18 +513,55 @@ def untrusted_session_reasons(network: dict[str, Any], submit_events: list[Any],
     return reasons
 
 
-class _ReadOnlyRouter:
-    """Route handler: GET continues, allowlisted GraphQL reads become GETs, everything else is aborted."""
+_NON_NETWORK_GET_SCHEMES = frozenset({"about", "blob", "data"})
 
-    def __init__(self, network: _NetworkLog, graphql_ops: Collection[str]) -> None:
+
+def _is_safe_inspection_url(url: str, *, allow_loopback_http: bool = False) -> bool:
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    if is_active_fixture_url(raw):
+        return True
+    try:
+        validate_public_https_url(raw, allow_loopback_http=allow_loopback_http)
+        return True
+    except RedirectOriginError:
+        return False
+
+
+def _validate_inspection_url(url: str) -> None:
+    if not _is_safe_inspection_url(url, allow_loopback_http=False):
+        raise FormFetchError("form_fetch_failed", f"refusing unsafe inspection URL: {(url or '')[:120]}")
+
+
+class _ReadOnlyRouter:
+    """Route handler: safe GET continues, allowlisted GraphQL reads become GETs, everything else is aborted."""
+
+    def __init__(
+        self,
+        network: _NetworkLog,
+        graphql_ops: Collection[str],
+        *,
+        strict_ssrf: bool = False,
+    ) -> None:
         self.network = network
         self.graphql_ops = graphql_ops
+        self.strict_ssrf = strict_ssrf
         self.blocked: list[str] = []
         self.rewritten: list[str] = []
 
     async def __call__(self, route: Any) -> None:
         request = route.request
         if request.method in READ_ONLY_METHODS:
+            scheme = urlsplit((request.url or "").strip()).scheme.lower()
+            if scheme not in _NON_NETWORK_GET_SCHEMES and not _is_safe_inspection_url(
+                request.url,
+                allow_loopback_http=not self.strict_ssrf,
+            ):
+                self.network.record(request, "aborted")
+                self.blocked.append(f"{request.method} {request.url[:120]}")
+                await route.abort()
+                return
             self.network.record(request, "continued")
             await route.continue_()
             return
@@ -614,7 +652,7 @@ async def _inspect(url: str, timeout_ms: int, graphql_ops: Collection[str] = (),
         raise BrowserUnavailable("Playwright is not installed (pip install -e '.[browser]')") from exc
 
     network = _NetworkLog()
-    router = _ReadOnlyRouter(network, graphql_ops)
+    router = _ReadOnlyRouter(network, graphql_ops, strict_ssrf=True)
     trace_path = _trace_path(trace_dir)
     evidence: dict[str, Any] = {"launcher": "playwright.chromium.launch", "headless": True, "service_workers": "block"}
 
@@ -652,6 +690,7 @@ async def _inspect(url: str, timeout_ms: int, graphql_ops: Collection[str] = (),
 def inspect_page(url: str, *, timeout_ms: int = 45000, graphql_ops: Collection[str] = (),
                  trace_dir: str | None = None) -> DomSnapshot:
     """Load a hosted application page read-only and return its field structure."""
+    _validate_inspection_url(url)
     try:
         try:
             loop = asyncio.get_running_loop()

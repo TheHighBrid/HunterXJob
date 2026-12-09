@@ -369,3 +369,24 @@ def test_locate_final_submit_button_skips_empty_workday_next_and_apply_with_butt
             await browser.close()
 
     asyncio.run(_run())
+
+
+def test_cloud_captcha_solver_rejects_unsafe_base_url_and_page_url():
+    import pytest
+
+    from app.captcha_bridge import CloudCaptchaSolver
+    from app.redirect_validator import RedirectOriginError
+
+    for bad_base in (
+        "http://169.254.169.254/latest",
+        "http://api.2captcha.com",
+        "https://user:pass@api.2captcha.com",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(RedirectOriginError):
+            CloudCaptchaSolver(api_key="test-key", base_url=bad_base)
+
+    solver = CloudCaptchaSolver(api_key="test-key", provider="2captcha")
+    assert asyncio.run(solver.solve("recaptcha", "sitekey", "file:///etc/passwd")) is None
+    assert asyncio.run(solver.solve("recaptcha", "sitekey", "javascript:alert(1)")) is None
+    assert asyncio.run(solver.solve("recaptcha", "sitekey", "https://user:pass@example.com/apply")) is None

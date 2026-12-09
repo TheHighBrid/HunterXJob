@@ -899,3 +899,90 @@ def test_autonomous_unconfirmed_submit_with_success_slug_stays_submission_uncert
     assert job.stage == PipelineStage.ready_to_apply.value
     assert app.stage == PipelineStage.ready_to_apply.value
     assert app.last_error is None
+
+
+def test_autonomous_runner_never_defaults_to_mock_captcha_solver(test_db):
+    from app.captcha_bridge import CloudCaptchaSolver
+
+    default_runner = AutonomousRunner(db=test_db, settings=Settings(_env_file=None))
+    assert default_runner.captcha_solver is None
+
+    configured_runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None, captcha_provider="capsolver", captcha_api_key="test-key"),
+    )
+    assert isinstance(configured_runner.captcha_solver, CloudCaptchaSolver)
+    assert configured_runner.captcha_solver.base_url == "https://api.capsolver.com"
+
+
+def test_autonomous_live_unresolved_captcha_routes_to_needs_review(test_db, tmp_path, candidate_profile):
+    from app.models import ApplicationAttempt, SubmissionEvidence
+
+    html_file = tmp_path / "captcha_form.html"
+    html_file.write_text(
+        """
+        <html><body>
+          <form>
+            <input name="first_name" id="first_name" required>
+            <div class="g-recaptcha" data-sitekey="sitekey-real-check"></div>
+            <textarea name="g-recaptcha-response"></textarea>
+            <button type="submit">Submit Application</button>
+          </form>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    job = Job(
+        id="job-captcha-block-1",
+        source="greenhouse",
+        external_id="req-captcha-1",
+        url=f"file://{html_file}",
+        company="CaptchaCo",
+        title="Fraud Operations Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=91.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    mock_provider = MagicMock()
+    mock_provider.fetch.return_value = RealForm(
+        platform="greenhouse",
+        source="greenhouse",
+        url=f"file://{html_file}",
+        title=job.title,
+        controls=[
+            FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True, name="first_name"),
+        ],
+    )
+
+    set_flag(test_db, "allow_live_submission", True, "test")
+    set_flag(test_db, "adapter.greenhouse", True, "enable")
+    settings = Settings(_env_file=None, allow_live_submission=True, application_mode="autonomous", max_applications_per_day=5)
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=settings,
+        config=AutonomousConfig(allow_live_submission=True, min_score_threshold=70.0, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+    assert runner.captcha_solver is None
+
+    rec = runner.run_job(job)
+    assert rec.submitted is False
+    assert rec.status == "captcha_blocked"
+    assert "Unresolved CAPTCHA" in (rec.error or "")
+
+    test_db.refresh(job)
+    app = test_db.execute(select(Application).where(Application.job_id == job.id)).scalar_one()
+    assert job.stage == PipelineStage.needs_review.value
+    assert app.stage == PipelineStage.needs_review.value
+
+    task = test_db.execute(select(ReviewTask).where(ReviewTask.job_id == job.id, ReviewTask.status == "open")).scalar_one()
+    assert task.reason_code == "captcha_detected"
+
+    attempt = test_db.execute(select(ApplicationAttempt).where(ApplicationAttempt.job_id == job.id)).scalar_one()
+    assert attempt.claim_state == "needs_review"
+
+    ev = test_db.execute(select(SubmissionEvidence).where(SubmissionEvidence.application_id == app.id)).scalar_one()
+    assert ev.sufficient is False
+    assert ev.kind == "dry_run_review"

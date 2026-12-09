@@ -1549,11 +1549,14 @@ async def fill_application_form(
 
                 challenge = await detect_captcha(page)
                 if challenge.detected and not challenge.resolved and challenge.sitekey and captcha_solver:
-                    token = await captcha_solver.solve(
-                        challenge.captcha_type or "recaptcha", challenge.sitekey, page.url
-                    )
-                    if token:
-                        await inject_captcha_token(page, challenge, token)
+                    try:
+                        token = await captcha_solver.solve(
+                            challenge.captcha_type or "recaptcha", challenge.sitekey, page.url
+                        )
+                        if token:
+                            await inject_captcha_token(page, challenge, token)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Pre-submit CAPTCHA solver failed; falling back to submission gate: %s", exc)
 
                 submit_fn = live_submit_fn or _default_submit
                 sub_res = await submit_fn(

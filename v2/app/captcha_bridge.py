@@ -224,8 +224,9 @@ async def wait_for_user_captcha_resolution(
     timeout_seconds: float = 60.0,
 ) -> CaptchaChallenge:
     """Poll page until user interactively solves the CAPTCHA in supervised mode."""
-    start = asyncio.get_event_loop().time()
-    while asyncio.get_event_loop().time() - start < timeout_seconds:
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    while loop.time() - start < timeout_seconds:
         status = await detect_captcha(page)
         if status.detected and status.resolved and status.response_token:
             return status
@@ -249,7 +250,11 @@ class CloudCaptchaSolver:
         base_url: str | None = None,
         poll_interval_seconds: float = 3.0,
         timeout_seconds: float = 90.0,
+        *,
+        allow_loopback_http: bool = False,
     ) -> None:
+        from app.redirect_validator import validate_public_https_url
+
         self.api_key = api_key or ""
         self.provider = (provider or "2captcha").lower()
         if base_url:
@@ -260,6 +265,7 @@ class CloudCaptchaSolver:
             self.base_url = "https://api.anti-captcha.com"
         else:
             self.base_url = "https://api.2captcha.com"
+        validate_public_https_url(self.base_url, allow_loopback_http=allow_loopback_http)
         self.poll_interval_seconds = max(0.0, float(poll_interval_seconds))
         self.timeout_seconds = max(1.0, float(timeout_seconds))
 
@@ -288,6 +294,15 @@ class CloudCaptchaSolver:
             logger.warning("CloudCaptchaSolver called without API key, sitekey, or page URL")
             return None
 
+        from app.redirect_validator import RedirectOriginError, normalize_origin
+
+        if target_url.strip().lower() != "about:blank":
+            try:
+                normalize_origin(target_url, allow_loopback_http=True)
+            except RedirectOriginError as exc:
+                logger.warning("CloudCaptchaSolver refused invalid page URL %r: %s", target_url, exc)
+                return None
+
         import httpx
 
         turnstile_task = (
@@ -305,7 +320,7 @@ class CloudCaptchaSolver:
         task_type = task_type_map.get(captcha_type.lower(), "ReCaptchaV2TaskProxyLess")
         effective_timeout = self.timeout_seconds if timeout_seconds is None else max(1.0, float(timeout_seconds))
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
             try:
                 # 1. Create Task
                 create_payload = {

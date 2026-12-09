@@ -115,6 +115,10 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from_email: str = ""
 
+    # Optional external CAPTCHA solver configuration (never defaults to a mock solver).
+    captcha_provider: str = ""
+    captcha_api_key: str = ""
+
     # Liveness / closed-listing detection. A posting is closed only after two
     # definitive "gone" answers at least ``liveness_confirm_minutes`` apart;
     # transient errors back off exponentially and never close anything.

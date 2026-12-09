@@ -569,3 +569,56 @@ def test_gate_uses_existing_fixtures_and_fake_identity_only():
     assert gate.FAKE_ANSWERS["email"].endswith("@example.test")
     for snippet in filter(None, gate.VARIANTS.values()):
         assert (gate.NEGATIVE_DIR / snippet).is_file()
+
+
+def test_inspect_page_and_readonly_router_block_ssrf_targets():
+    for bad_url in (
+        "file:///etc/passwd",
+        "http://169.254.169.254/latest/meta-data",
+        "http://127.0.0.1:8011/api/jobs",
+        "http://boards.greenhouse.io/d2l/jobs/1",
+    ):
+        with pytest.raises(greenhouse_browser.FormFetchError) as exc:
+            greenhouse_browser.inspect_page(bad_url)
+        assert exc.value.reason_code == "form_fetch_failed"
+
+    network = greenhouse_browser._NetworkLog()
+    router = greenhouse_browser._ReadOnlyRouter(network, (), strict_ssrf=True)
+    calls = []
+
+    class _Req:
+        def __init__(self, url):
+            self.method, self.url, self.post_data, self.resource_type = "GET", url, None, "fetch"
+            self.frame = types.SimpleNamespace(parent_frame=object())
+
+        def is_navigation_request(self):
+            return False
+
+    class _Route:
+        def __init__(self, url):
+            self.request = _Req(url)
+
+        async def continue_(self):
+            calls.append(("continue", self.request.url))
+
+        async def abort(self):
+            calls.append(("abort", self.request.url))
+
+    for target in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://127.0.0.1:8011/api/jobs",
+        "file:///etc/passwd",
+        "http://insecure.example/x",
+        "https://boards.greenhouse.io/embed/job_app",
+        "about:blank",
+    ):
+        asyncio.run(router(_Route(target)))
+
+    assert calls == [
+        ("abort", "http://169.254.169.254/latest/meta-data"),
+        ("abort", "http://127.0.0.1:8011/api/jobs"),
+        ("abort", "file:///etc/passwd"),
+        ("abort", "http://insecure.example/x"),
+        ("continue", "https://boards.greenhouse.io/embed/job_app"),
+        ("continue", "about:blank"),
+    ]

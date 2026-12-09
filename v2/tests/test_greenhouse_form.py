@@ -656,3 +656,20 @@ def test_greenhouse_export_control_and_post_employment_never_use_terms_consent()
     auth_ctrl = _by_key(d2l)["question_64283527"]
     assert auth_ctrl.option_ids == auth_ctrl.option_values
     assert set(auth_ctrl.option_ids.keys()) == set(auth_ctrl.options)
+
+
+def test_parse_greenhouse_payload_rejects_spoofed_absolute_url():
+    base_payload = load_fixture_json("gitlab_8556658002.json")
+
+    for bad_url in (
+        "https://evil.example/greenhouse.io/jobs/1",
+        "https://boards.greenhouse.io.attacker.tld/jobs/1",
+        "http://boards.greenhouse.io/gitlab/jobs/8556658002",
+        "javascript:alert(1)//greenhouse.io",
+    ):
+        payload = {**base_payload, "absolute_url": bad_url}
+        form = parse_greenhouse_payload(payload, GITLAB)
+        assert form.url == GITLAB.embed_url
+
+    valid_payload = {**base_payload, "absolute_url": "https://job-boards.greenhouse.io/gitlab/jobs/8556658002"}
+    assert parse_greenhouse_payload(valid_payload, GITLAB).url == "https://job-boards.greenhouse.io/gitlab/jobs/8556658002"

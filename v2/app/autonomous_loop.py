@@ -33,7 +33,7 @@ from app.browser_filler import (
     fill_application_form,
     launch_playwright_browser,
 )
-from app.captcha_bridge import MockCaptchaSolver
+from app.captcha_bridge import CloudCaptchaSolver
 from app.config import DEFAULT_ARTIFACT_DIR, Settings, get_settings
 from app.dedup import duplicate_guard
 from app.flags import DEFAULT_FLAGS, is_enabled, kill_switch_engaged, submit_kill_switch_engaged
@@ -109,6 +109,15 @@ class AutonomousRunSummary:
     records: list[AutonomousApplicationRecord] = field(default_factory=list)
 
 
+def _configured_captcha_solver(settings: Settings) -> CloudCaptchaSolver | None:
+    """Return a CloudCaptchaSolver only when explicitly configured; never default to a mock solver."""
+    api_key = (getattr(settings, "captcha_api_key", "") or "").strip()
+    provider = (getattr(settings, "captcha_provider", "") or "").strip()
+    if api_key and provider:
+        return CloudCaptchaSolver(api_key=api_key, provider=provider)
+    return None
+
+
 class AutonomousRunner:
     def __init__(
         self,
@@ -121,7 +130,7 @@ class AutonomousRunner:
         self.db = db
         self.settings = settings or get_settings()
         self.config = config or AutonomousConfig()
-        self.captcha_solver = captcha_solver or MockCaptchaSolver()
+        self.captcha_solver = captcha_solver if captcha_solver is not None else _configured_captcha_solver(self.settings)
         self.form_provider = form_provider or LiveFormProvider(self.settings)
         self._browser_stack: Any | None = None
         self._shared_playwright: Any | None = None
@@ -859,16 +868,57 @@ class AutonomousRunner:
                     )
                 else:
                     err = fill_res.error or "Submission not confirmed"
+                    err_lower = err.lower()
+                    is_pre_submit_block = (
+                        "Blocked live submit" in err
+                        or "Could not locate" in err
+                        or "Unresolved CAPTCHA" in err
+                        or "Live submission is locked" in err
+                        or "navigation_origin_blocked" in err
+                    )
+                    if is_pre_submit_block:
+                        target_stage = PipelineStage.needs_review.value
+                        if "unresolved captcha" in err_lower or "captcha" in err_lower:
+                            review_reason = "captcha_detected"
+                        elif "navigation_origin_blocked" in err_lower:
+                            review_reason = "form_fetch_failed"
+                        elif "blocked live submit" in err_lower or "could not locate" in err_lower:
+                            review_reason = "ambiguous_question"
+                        else:
+                            review_reason = "decision_review"
+                        evidence_kind = "dry_run_review"
+                        task_hold = True
+                        attempt_state = "needs_review"
+                        failure_code = review_reason
+                        failure_stage = "pre_submit"
+                        task_title = f"Live submission blocked for {job.title} at {job.company}"
+                        task_detail = f"Pre-submit gate held application for review ({review_reason}): {err}"
+                        event_msg = f"Live submission blocked before submit ({review_reason}): {err[:200]}"
+                    else:
+                        target_stage = PipelineStage.submission_uncertain.value
+                        review_reason = "submission_confirmation_uncertain"
+                        evidence_kind = "submission"
+                        task_hold = False
+                        attempt_state = "unknown"
+                        failure_code = "submission_uncertain"
+                        failure_stage = "submit"
+                        task_title = f"Unconfirmed submission for {job.title} at {job.company}"
+                        task_detail = (
+                            f"Live submission outcome was not confirmed ({err}). "
+                            "Inspect post-submit screenshot evidence before retrying to avoid duplicate applications."
+                        )
+                        event_msg = f"Live submission held for review: {err[:200]}"
+
                     prev_stage = job.stage
-                    job.stage = PipelineStage.submission_uncertain.value
-                    application.stage = PipelineStage.submission_uncertain.value
+                    job.stage = target_stage
+                    application.stage = target_stage
                     application.last_error = err
                     application.answers_json = json.dumps(answers, default=str)
                     application.validation_json = json.dumps(
                         {
                             "ok": False,
                             "form": form_summary,
-                            "blockers": ["submission_confirmation_uncertain"],
+                            "blockers": [review_reason],
                             "blocked_fields": [],
                             "planned": answers,
                             "last_error": err,
@@ -879,20 +929,21 @@ class AutonomousRunner:
                         PipelineEvent(
                             job_id=job.id,
                             from_stage=prev_stage,
-                            to_stage=PipelineStage.submission_uncertain.value,
-                            message=f"Live submission held for review: {err[:200]}",
+                            to_stage=target_stage,
+                            message=event_msg,
                         )
                     )
                     record_evidence(
                         self.db,
                         application,
-                        kind="submission",
+                        kind=evidence_kind,
                         confirmation_text=err,
                         final_url=getattr(fill_res, "final_url", None) or job.url,
                         screenshot_path=str(post_sc_path) if post_sc_path.exists() else (str(sc_path) if sc_path.exists() else None),
-                        payload={"answers": answers, "error": err},
+                        payload={"answers": answers, "error": err, "reason_code": review_reason},
                         adapter_name=real_form.platform,
                         allow_sufficient=False,
+                        update_application=not is_pre_submit_block,
                     )
                     existing_open = self.db.execute(
                         select(ReviewTask).where(ReviewTask.job_id == job.id, ReviewTask.status == "open")
@@ -900,35 +951,22 @@ class AutonomousRunner:
                     if existing_open is None:
                         open_task(
                             self.db,
-                            reason_code="submission_confirmation_uncertain",
-                            title=f"Unconfirmed submission for {job.title} at {job.company}",
-                            detail=(
-                                f"Live submission outcome was not confirmed ({err}). "
-                                "Inspect post-submit screenshot evidence before retrying to avoid duplicate applications."
-                            ),
+                            reason_code=review_reason,
+                            title=task_title,
+                            detail=task_detail,
                             application=application,
                             job=job,
                             url=job.url,
-                            hold=False,
+                            hold=task_hold,
                         )
                     self.db.commit()
                     if attempt is not None:
-                        attempt_state = (
-                            "needs_review"
-                            if (
-                                "Blocked live submit" in err
-                                or "Could not locate" in err
-                                or "Unresolved CAPTCHA" in err
-                                or "Live submission is locked" in err
-                            )
-                            else "unknown"
-                        )
                         _finalize_attempt(self.db, attempt, state=attempt_state, error=err)
                     record_failure(
                         self.db,
                         real_form.platform,
-                        "submission_uncertain",
-                        "submit",
+                        failure_code,
+                        failure_stage,
                         retryable=False,
                         normalized_error=err,
                     )
@@ -947,7 +985,7 @@ class AutonomousRunner:
                         platform=real_form.platform,
                         score=float(job.final_score or 0.0),
                         stage=job.stage,
-                        status="submission_failed",
+                        status="captcha_blocked" if review_reason == "captcha_detected" else ("submission_blocked" if is_pre_submit_block else "submission_failed"),
                         submitted=False,
                         error=err,
                     )
