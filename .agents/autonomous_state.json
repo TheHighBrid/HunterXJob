@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden browser_filler SSRF/navigation-origin/upload-origin guards and LLM client URL/redirect safety",
+  "active_task": "Harden dashboard_template XSS/URL safety and captcha_bridge DOM/SSRF guards",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/browser-filler-and-llm-ssrf-safety",
-  "commit": "9f7ae63301700280984834002037a832d7a8fcfb",
-  "description": "Enforce validate_public_https_url, Playwright service_workers='block', and fail-closed context.route SSRF/origin guards in browser_filler.fill_application_form; align upload origin validation with portal/tenant allowlists; and enforce public HTTPS/loopback-HTTP SSRF validation and follow_redirects=False in material_llm, ai.LocalAI, and knowledge_book._ollama_generate_url.",
-  "started_at": "2026-12-08T21:06:00-05:00",
-  "last_updated": "2026-12-08T21:14:00-05:00",
+  "branch": "fix/dashboard-xss-and-captcha-safety",
+  "commit": "366e56e47fed97e09bba4bcc8deabedb3cab8483",
+  "description": "Eliminate inline onclick/href/HTML XSS and javascript:-URL injection in dashboard_template.py (escapeHtml single-quote escaping, JSON+HTML escapeJsAttr encoding, safeHttpUrl scheme validation, rel=noopener noreferrer, safe DOM lookup for field inputs), and harden captcha_bridge.py against DOM XSS (textContent instead of innerHTML, selector validation, safe window callback check) and external CAPTCHA solver SSRF (validate_public_https_url on target_url).",
+  "started_at": "2026-12-08T22:08:00-05:00",
+  "last_updated": "2026-12-08T22:13:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-08T21:06:00-05:00",
-      "note": "Baseline targeted pytest (test_remote_api, test_browser_filler, test_captcha_and_submission, test_autonomous_loop) passed (64 passed). Created branch fix/browser-filler-and-llm-ssrf-safety and began implementation."
+      "timestamp": "2026-12-08T22:08:00-05:00",
+      "note": "Created branch fix/dashboard-xss-and-captcha-safety and started baseline tests (test_dashboard_api, test_captcha_and_submission, test_remote_api)."
     },
     {
-      "timestamp": "2026-12-08T21:14:00-05:00",
-      "note": "Landed 9f7ae63 on fix/browser-filler-and-llm-ssrf-safety: replaced normalize_origin with validate_public_https_url at browser_filler entry, added service_workers='block' and fail-closed context.route SSRF/redirect-chain guard (with route.fetch max_redirects=0 hop validation for GET/HEAD), extracted shared _trusted_origins_for_target to align upload origin checks with portal/tenant allowlists, and enforced validate_public_https_url(..., allow_loopback_http=True) + follow_redirects=False across material_llm, ai.LocalAI, and knowledge_book._ollama_generate_url. Added 6 regression tests. Verified full v2 pytest -q (911 passed, 1 skipped, 8 deselected), ruff check app tests scripts (0 errors), bandit -c ../bandit.yml -r app scripts tests (0 issues), and compileall."
+      "timestamp": "2026-12-08T22:13:00-05:00",
+      "note": "Landed 366e56e on fix/dashboard-xss-and-captcha-safety: hardened dashboard_template.py (single-quote escaping in escapeHtml, escapeJsAttr JSON+HTML encoding for inline onclick handlers, safeHttpUrl http(s) scheme filter, rel='noopener noreferrer', encodeURIComponent on dynamic API path params, safe data-field-key lookup) and captcha_bridge.py (el.textContent instead of el.innerHTML, _SAFE_CAPTCHA_SELECTOR_RE validation, Object.prototype.hasOwnProperty window callback check, validate_public_https_url SSRF check and dict response validation in CloudCaptchaSolver.solve). Added regression tests in test_dashboard_api.py (including node -c and helper runtime assertions) and test_captcha_and_submission.py. Verified full v2 pytest -q (913 passed, 1 skipped, 8 deselected), ruff check app tests scripts (0 errors), bandit -c ../bandit.yml -r app scripts tests (0 issues), and compileall."
     }
   ]
 }
