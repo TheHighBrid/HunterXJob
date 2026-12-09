@@ -280,3 +280,60 @@ def test_knowledge_book_does_not_leak_hardcoded_pii_or_employers(monkeypatch):
     )
     assert clr_ans == "No"
     assert clr_rule != "ollama_option_choice"
+
+
+def test_knowledge_book_ollama_url_blocks_ssrf_and_plaintext_remote(monkeypatch):
+    for bad in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://remote-ollama.example.com:11434",
+        "https://10.0.0.5:11434",
+        "https://metadata.google.internal",
+        "ftp://127.0.0.1:11434",
+    ):
+        monkeypatch.setenv("OLLAMA_BASE_URL", bad)
+        assert KnowledgeBook._ollama_generate_url() == "http://127.0.0.1:11434/api/generate"
+
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11435/")
+    assert KnowledgeBook._ollama_generate_url() == "http://127.0.0.1:11435/api/generate"
+
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://ollama.example.com")
+    assert KnowledgeBook._ollama_generate_url() == "https://ollama.example.com/api/generate"
+
+
+def test_local_ai_rejects_unsafe_ollama_base_url_and_disables_redirects(monkeypatch):
+    import httpx
+
+    from app.ai import AIError, LocalAI
+    from app.config import Settings
+
+    for bad in ("http://169.254.169.254", "http://remote.example:11434", "https://10.0.0.2"):
+        ai = LocalAI(Settings(_env_file=None, ollama_base_url=bad, ai_max_retries=2))
+        health = ai.health()
+        assert health["ok"] is False
+        try:
+            ai.generate("hello")
+        except AIError as exc:
+            assert "Unsafe Ollama base URL" in str(exc)
+        else:
+            raise AssertionError(f"Expected AIError for {bad}")
+
+    seen: list[tuple[str, str, bool | None]] = []
+
+    def fake_post(url, **kwargs):
+        seen.append(("POST", url, kwargs.get("follow_redirects")))
+        return httpx.Response(200, json={"response": "ok"}, request=httpx.Request("POST", url))
+
+    def fake_get(url, **kwargs):
+        seen.append(("GET", url, kwargs.get("follow_redirects")))
+        return httpx.Response(200, json={"models": [{"name": "llama3.2:3b"}]}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    good_ai = LocalAI(Settings(_env_file=None, ollama_base_url="http://127.0.0.1:11434"))
+    assert good_ai.generate("hello") == "ok"
+    assert good_ai.health() == {"ok": True, "models": ["llama3.2:3b"]}
+    assert seen == [
+        ("POST", "http://127.0.0.1:11434/api/generate", False),
+        ("GET", "http://127.0.0.1:11434/api/tags", False),
+    ]

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import httpx
 
 from app.config import Settings
+from app.redirect_validator import RedirectOriginError, validate_public_https_url
 
 
 class AIError(RuntimeError):
@@ -22,7 +23,16 @@ AI_FAILURES: tuple[type[Exception], ...] = (AIError, httpx.HTTPError, ValueError
 class LocalAI:
     settings: Settings
 
+    def _validated_base_url(self) -> str:
+        base_url = self.settings.ollama_base_url.strip().rstrip("/")
+        validate_public_https_url(base_url, allow_loopback_http=True)
+        return base_url
+
     def generate(self, prompt: str, *, quality: bool = False, json_mode: bool = False) -> str:
+        try:
+            base_url = self._validated_base_url()
+        except RedirectOriginError as exc:
+            raise AIError(f"Unsafe Ollama base URL: {exc}") from exc
         model = self.settings.ollama_quality_model if quality else self.settings.ollama_fast_model
         payload = {
             "model": model,
@@ -44,9 +54,10 @@ class LocalAI:
         for attempt in range(self.settings.ai_max_retries + 1):
             try:
                 response = httpx.post(
-                    f"{self.settings.ollama_base_url.rstrip('/')}/api/generate",
+                    f"{base_url}/api/generate",
                     json=payload,
                     timeout=timeout,
+                    follow_redirects=False,
                 )
                 response.raise_for_status()
                 return response.json().get("response", "").strip()
@@ -58,9 +69,11 @@ class LocalAI:
 
     def health(self) -> dict[str, object]:
         try:
+            base_url = self._validated_base_url()
             response = httpx.get(
-                f"{self.settings.ollama_base_url.rstrip('/')}/api/tags",
+                f"{base_url}/api/tags",
                 timeout=self.settings.ai_connect_timeout,
+                follow_redirects=False,
             )
             response.raise_for_status()
             models = [item.get("name") for item in response.json().get("models", [])]

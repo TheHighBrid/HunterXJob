@@ -16,13 +16,17 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from typing import Any, Protocol
 
 import httpx
 
 from app.config import Settings
 from app.profile import VerifiedProfile
+from app.redirect_validator import RedirectOriginError, validate_public_https_url
 from app.truth_guard import check_cover_letter, check_resume
+
+logger = logging.getLogger(__name__)
 
 _RULES = (
     "Rewrite each item for clarity and concision. Hard rules: keep the same meaning; do not add any fact, "
@@ -40,7 +44,9 @@ class LLMClient(Protocol):
 
 class OllamaClient:
     def __init__(self, base_url: str, model: str, timeout: float) -> None:
-        self.base_url, self.model, self.timeout = base_url.rstrip("/"), model, timeout
+        cleaned = base_url.strip().rstrip("/")
+        validate_public_https_url(cleaned, allow_loopback_http=True)
+        self.base_url, self.model, self.timeout = cleaned, model, timeout
         self.name = f"ollama:{model}"
 
     def complete(self, prompt: str) -> str:
@@ -49,6 +55,7 @@ class OllamaClient:
             json={"model": self.model, "prompt": prompt, "stream": False, "format": "json",
                   "options": {"temperature": 0.2}},
             timeout=self.timeout,
+            follow_redirects=False,
         )
         response.raise_for_status()
         return str(response.json().get("response", ""))
@@ -56,7 +63,9 @@ class OllamaClient:
 
 class OpenAICompatibleClient:
     def __init__(self, base_url: str, model: str, api_key: str, timeout: float) -> None:
-        self.base_url, self.model, self.api_key, self.timeout = base_url.rstrip("/"), model, api_key, timeout
+        cleaned = base_url.strip().rstrip("/")
+        validate_public_https_url(cleaned, allow_loopback_http=True)
+        self.base_url, self.model, self.api_key, self.timeout = cleaned, model, api_key, timeout
         self.name = f"openai:{model}"
 
     def complete(self, prompt: str) -> str:
@@ -67,6 +76,7 @@ class OpenAICompatibleClient:
             json={"model": self.model, "temperature": 0.2, "response_format": {"type": "json_object"},
                   "messages": [{"role": "user", "content": prompt}]},
             timeout=self.timeout,
+            follow_redirects=False,
         )
         response.raise_for_status()
         return str(response.json()["choices"][0]["message"]["content"])
@@ -77,13 +87,17 @@ def llm_client(settings: Settings) -> LLMClient | None:
     if not settings.materials_llm_enabled:
         return None
     timeout = settings.materials_llm_timeout
-    if settings.materials_llm_provider == "openai":
-        if not (settings.materials_llm_base_url and settings.materials_llm_model):
-            return None
-        return OpenAICompatibleClient(settings.materials_llm_base_url, settings.materials_llm_model,
-                                      settings.materials_llm_api_key, timeout)
-    return OllamaClient(settings.materials_llm_base_url or settings.ollama_base_url,
-                        settings.materials_llm_model or settings.ollama_quality_model, timeout)
+    try:
+        if settings.materials_llm_provider == "openai":
+            if not (settings.materials_llm_base_url and settings.materials_llm_model):
+                return None
+            return OpenAICompatibleClient(settings.materials_llm_base_url, settings.materials_llm_model,
+                                          settings.materials_llm_api_key, timeout)
+        return OllamaClient(settings.materials_llm_base_url or settings.ollama_base_url,
+                            settings.materials_llm_model or settings.ollama_quality_model, timeout)
+    except RedirectOriginError as exc:
+        logger.warning("Refusing unsafe materials LLM base URL: %s", exc)
+        return None
 
 
 def _ask(client: LLMClient, items: dict[str, str]) -> dict[str, str]:

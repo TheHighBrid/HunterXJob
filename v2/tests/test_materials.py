@@ -272,6 +272,53 @@ def test_llm_is_off_by_default_and_needs_explicit_config():
     assert client is not None and client.name.startswith("ollama:")
 
 
+def test_material_llm_rejects_unsafe_base_urls_and_disables_redirects(monkeypatch):
+    import httpx
+
+    from app.material_llm import OllamaClient, OpenAICompatibleClient
+    from app.redirect_validator import RedirectOriginError
+
+    for unsafe_url in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://api.openai.com/v1",
+        "https://10.0.0.1/v1",
+        "https://metadata.google.internal/v1",
+    ):
+        with pytest.raises(RedirectOriginError):
+            OllamaClient(unsafe_url, "llama3.2:3b", 5.0)
+        with pytest.raises(RedirectOriginError):
+            OpenAICompatibleClient(unsafe_url, "gpt-4o-mini", "sk-test", 5.0)
+        assert llm_client(
+            Settings(
+                _env_file=None,
+                materials_llm_enabled=True,
+                materials_llm_provider="openai",
+                materials_llm_base_url=unsafe_url,
+                materials_llm_model="gpt-4o-mini",
+            )
+        ) is None
+
+    seen: list[tuple[str, bool | None]] = []
+
+    def fake_post(url, **kwargs):
+        seen.append((url, kwargs.get("follow_redirects")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"summary": "ok"}'}}], "response": '{"summary": "ok"}'},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    openai_cli = OpenAICompatibleClient("https://api.openai.com/v1", "gpt-4o-mini", "sk-test", 5.0)
+    ollama_cli = OllamaClient("http://127.0.0.1:11434", "llama3.2:3b", 5.0)
+    assert openai_cli.complete("hi") == '{"summary": "ok"}'
+    assert ollama_cli.complete("hi") == '{"summary": "ok"}'
+    assert seen == [
+        ("https://api.openai.com/v1/chat/completions", False),
+        ("http://127.0.0.1:11434/api/generate", False),
+    ]
+
+
 def test_faithful_llm_rewording_is_accepted(profile):
     doc = _resume(profile)
     llm = FakeLLM(lambda key, text: text.rstrip(".") + ".")

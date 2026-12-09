@@ -325,3 +325,130 @@ def test_fill_input_by_heuristics_returns_report_for_file_input(tmp_path):
             await browser.close()
 
     asyncio.run(run_test())
+
+
+def test_browser_filler_blocks_private_and_metadata_ssrf_urls():
+    """Initial private/reserved/metadata/plaintext-remote URLs fail closed before browser launch."""
+    for bad_url in (
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.1/apply",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "http://192.168.1.10/apply",
+        "https://[::ffff:127.0.0.1]/apply",
+    ):
+        res = asyncio.run(
+            fill_application_form(
+                url=bad_url,
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+                headed_pause_ms=0,
+            )
+        )
+        assert res.success is False
+        assert res.error and res.error.startswith("navigation_origin_blocked:")
+
+
+def test_browser_filler_route_guard_blocks_cross_loopback_subresources_and_navigations():
+    """Playwright context.route aborts cross-origin loopback/private subresources and redirects."""
+    forbidden_hits: list[str] = []
+
+    class ForbiddenHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            forbidden_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"secret")
+
+    forbidden_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ForbiddenHandler)
+    forbidden_port = forbidden_srv.server_address[1]
+    threading.Thread(target=forbidden_srv.serve_forever, daemon=True).start()
+
+    class FixtureHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/form":
+                body = f"""<!doctype html><html><body>
+                  <img src="http://127.0.0.1:{forbidden_port}/beacon.png" />
+                  <form>
+                    <input name="first_name" type="text" />
+                  </form>
+                  <script>
+                    fetch("http://127.0.0.1:{forbidden_port}/exfil").catch(() => {{}});
+                  </script>
+                </body></html>""".encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/redirect-secret":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{forbidden_port}/steal")
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    try:
+        res_form = asyncio.run(
+            fill_application_form(
+                url=f"{base}/form",
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+                headed_pause_ms=0,
+            )
+        )
+        assert res_form.success is True
+        assert forbidden_hits == []
+
+        res_redir = asyncio.run(
+            fill_application_form(
+                url=f"{base}/redirect-secret",
+                answers={"first_name": "Jane"},
+                required_fields={"first_name"},
+                headless=True,
+                headed_pause_ms=0,
+            )
+        )
+        assert res_redir.success is False
+        assert res_redir.error and res_redir.error.startswith("navigation_origin_blocked:")
+        assert forbidden_hits == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        forbidden_srv.shutdown()
+        forbidden_srv.server_close()
+
+
+def test_trusted_origins_for_target_includes_portal_origins_and_isolates_loopback():
+    from app.browser_filler import _trusted_origins_for_target
+
+    is_loopback, expected, allowed = _trusted_origins_for_target(
+        "https://jobs.rbc.com/ca/en/job/R-123",
+        portal_key="rbc",
+    )
+    assert is_loopback is False
+    assert expected == "https://jobs.rbc.com"
+    assert "https://jobs.rbc.com" in allowed
+    assert "https://rbc.wd3.myworkdayjobs.com" in allowed
+    assert "https://evil.example" not in allowed
+
+    is_lb, lb_expected, lb_allowed = _trusted_origins_for_target(
+        "http://127.0.0.1:8123/apply",
+        portal_key="rbc",
+    )
+    assert is_lb is True
+    assert lb_expected == "http://127.0.0.1:8123"
+    assert lb_allowed == ["http://127.0.0.1:8123"]

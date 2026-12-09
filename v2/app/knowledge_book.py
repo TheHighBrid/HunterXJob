@@ -18,7 +18,6 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
@@ -875,9 +874,12 @@ class KnowledgeBook:
 
     @staticmethod
     def _ollama_generate_url() -> str:
+        from app.redirect_validator import RedirectOriginError, validate_public_https_url
+
         base = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
-        parsed = urlparse(base)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        try:
+            validate_public_https_url(base, allow_loopback_http=True)
+        except RedirectOriginError:
             return "http://127.0.0.1:11434/api/generate"
         return f"{base}/api/generate"
 

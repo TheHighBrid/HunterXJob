@@ -1041,16 +1041,13 @@ async def _wizard_dom_signature(page: Any) -> str:
         return getattr(page, "url", "") or ""
 
 
-def _verify_page_origin(
-    current_page_url: str,
+def _trusted_origins_for_target(
     verified_nav_url: str,
     *,
     verified_iframe_tenant: str | None = None,
     portal_key: str | None = None,
-) -> None:
-    """Ensure ``current_page_url`` remains on a trusted origin (fail-closed)."""
-    if not (verified_nav_url or "").startswith(("http://", "https://")):
-        return
+) -> tuple[bool, str, list[str]]:
+    """Return ``(is_loopback_target, expected_origin, allowed_origins)`` for ``verified_nav_url``."""
     from urllib.parse import urlsplit
 
     from app.adapter_runtime import detect_platform
@@ -1058,7 +1055,6 @@ def _verify_page_origin(
         _is_loopback_host,
         allowed_origins_for_tenant,
         normalize_origin,
-        require_allowed_origin,
     )
 
     nav_parts = urlsplit(verified_nav_url)
@@ -1075,6 +1071,26 @@ def _verify_page_origin(
             from app.credentials_api import allowed_origins_for_portal
 
             allowed.extend(allowed_origins_for_portal(portal_key))
+    return is_loopback_target, expected_norm, allowed
+
+
+def _verify_page_origin(
+    current_page_url: str,
+    verified_nav_url: str,
+    *,
+    verified_iframe_tenant: str | None = None,
+    portal_key: str | None = None,
+) -> None:
+    """Ensure ``current_page_url`` remains on a trusted origin (fail-closed)."""
+    if not (verified_nav_url or "").startswith(("http://", "https://")):
+        return
+    from app.redirect_validator import require_allowed_origin
+
+    is_loopback_target, _expected_norm, allowed = _trusted_origins_for_target(
+        verified_nav_url,
+        verified_iframe_tenant=verified_iframe_tenant,
+        portal_key=portal_key,
+    )
     require_allowed_origin(
         current_page_url,
         allowed_origins=allowed,
@@ -1110,7 +1126,12 @@ async def fill_application_form(
 
     from playwright.async_api import async_playwright
 
-    from app.redirect_validator import RedirectOriginError, normalize_origin
+    from app.redirect_validator import (
+        RedirectOriginError,
+        _is_loopback_host,
+        normalize_origin,
+        validate_public_https_url,
+    )
 
     labels = labels or {}
     files = files or {}
@@ -1129,9 +1150,11 @@ async def fill_application_form(
     wizard_steps_completed = 1
     can_advance_wizard = bool(allow_live_submit if allow_multistep_advance is None else allow_multistep_advance)
 
-    if not (url or "").strip().startswith("file://"):
+    raw_url = (url or "").strip()
+    is_file_url = raw_url.lower().startswith("file://")
+    if not is_file_url:
         try:
-            normalize_origin(url, allow_loopback_http=True)
+            validate_public_https_url(raw_url, allow_loopback_http=True)
         except RedirectOriginError as exc:
             return FormFillResult(
                 url=url,
@@ -1162,6 +1185,7 @@ async def fill_application_form(
         context_kwargs: dict[str, Any] = {
             "locale": "en-CA",
             "viewport": {"width": 1280, "height": 900},
+            "service_workers": "block",
         }
         session_base = portal_sessions_dir or Path("data/portal_sessions")
         if portal_key and portal_account:
@@ -1185,37 +1209,142 @@ async def fill_application_form(
             trace_path.parent.mkdir(parents=True, exist_ok=True)
             await context.tracing.start(screenshots=True, snapshots=True, sources=True)
 
+        verified_nav_url = raw_url
+        verified_iframe_tenant: str | None = None
+        blocked_navigation_reason: str | None = None
+        _non_network_schemes = frozenset({"about", "blob", "data"})
+
+        async def _route_guard(route: Any) -> None:
+            nonlocal blocked_navigation_reason
+            from urllib.parse import urljoin, urlsplit
+
+            request = route.request
+            req_url = (request.url or "").strip()
+            scheme = urlsplit(req_url).scheme.lower()
+            if scheme in _non_network_schemes or (is_file_url and scheme == "file"):
+                await route.continue_()
+                return
+
+            frame = getattr(request, "frame", None)
+            is_main_nav = bool(
+                request.is_navigation_request()
+                and frame is not None
+                and frame.parent_frame is None
+            )
+
+            def _validate_target(target_url: str) -> None:
+                if is_main_nav:
+                    if is_file_url:
+                        raise RedirectOriginError(f"off-file navigation blocked from fixture: {target_url[:120]}")
+                    is_loopback_nav, _expected, _allowed = _trusted_origins_for_target(
+                        verified_nav_url,
+                        verified_iframe_tenant=verified_iframe_tenant,
+                        portal_key=portal_key,
+                    )
+                    validate_public_https_url(target_url, allow_loopback_http=is_loopback_nav)
+                    _verify_page_origin(
+                        target_url,
+                        verified_nav_url,
+                        verified_iframe_tenant=verified_iframe_tenant,
+                        portal_key=portal_key,
+                    )
+                    return
+                if is_file_url:
+                    validate_public_https_url(target_url, allow_loopback_http=False)
+                    return
+                is_loopback_nav, expected_norm, _allowed = _trusted_origins_for_target(
+                    verified_nav_url,
+                    verified_iframe_tenant=verified_iframe_tenant,
+                    portal_key=portal_key,
+                )
+                if is_loopback_nav:
+                    try:
+                        if normalize_origin(target_url, allow_loopback_http=True) == expected_norm:
+                            return
+                    except RedirectOriginError:
+                        pass
+                validate_public_https_url(target_url, allow_loopback_http=False)
+
+            try:
+                _validate_target(req_url)
+            except RedirectOriginError as exc:
+                if is_main_nav and blocked_navigation_reason is None:
+                    blocked_navigation_reason = str(exc)
+                logger.warning("Blocked unsafe browser request (%s %s): %s", request.method, req_url[:120], exc)
+                await route.abort()
+                return
+
+            if request.method.upper() in {"GET", "HEAD"} and scheme in {"http", "https"}:
+                try:
+                    resp = await route.fetch(max_redirects=0)
+                    current_resp = resp
+                    current_hop_url = req_url
+                    for hop in range(5):
+                        if current_resp.status not in {301, 302, 303, 307, 308}:
+                            break
+                        location = (current_resp.headers.get("location") or "").strip()
+                        if not location:
+                            break
+                        next_url = urljoin(current_hop_url, location)
+                        _validate_target(next_url)
+                        if hop == 4:
+                            raise RedirectOriginError("exceeded maximum redirect limit (5)")
+                        current_hop_url = next_url
+                        current_resp = await route.fetch(url=next_url, method=request.method, max_redirects=0)
+                    await route.fulfill(response=resp)
+                    return
+                except RedirectOriginError as exc:
+                    if is_main_nav and blocked_navigation_reason is None:
+                        blocked_navigation_reason = str(exc)
+                    logger.warning("Blocked unsafe redirect (%s %s): %s", request.method, req_url[:120], exc)
+                    await route.abort()
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Route fetch aborted (%s %s): %s", request.method, req_url[:120], exc)
+                    await route.abort()
+                    return
+
+            await route.continue_()
+
+        if hasattr(context, "route"):
+            await context.route("**/*", _route_guard)
+
         page = await context.new_page()
 
-        verified_nav_url = url
-        verified_iframe_tenant: str | None = None
         try:
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                await page.goto(raw_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
                     await page.wait_for_load_state("networkidle", timeout=4000)
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Initial networkidle wait finished: %s", exc)
 
                 # If an external wrapper page embeds a Greenhouse application iframe, navigate directly
-                if not any(ats in page.url.lower() for ats in ("greenhouse.io", "ashbyhq.com", "jobs.lever.co")):
+                if not blocked_navigation_reason and not any(ats in page.url.lower() for ats in ("greenhouse.io", "ashbyhq.com", "jobs.lever.co")):
                     try:
                         gh_iframe = page.locator('iframe[src*="job-boards.greenhouse.io/embed"], iframe[src*="boards.greenhouse.io/embed"], iframe#grnhse_iframe')
                         if await gh_iframe.count() > 0:
                             iframe_src = await gh_iframe.first.get_attribute("src")
                             if iframe_src and iframe_src.startswith("http"):
+                                from urllib.parse import urlsplit
+
                                 from app.redirect_validator import validate_redirect_origin
 
+                                wrapper_parts = urlsplit(raw_url)
+                                wrapper_loopback = (
+                                    wrapper_parts.scheme.lower() == "http"
+                                    and _is_loopback_host((wrapper_parts.hostname or "").lower().rstrip("."))
+                                )
                                 origin_check = validate_redirect_origin(
                                     iframe_src,
                                     tenant="greenhouse",
-                                    allow_loopback_http=True,
+                                    allow_loopback_http=wrapper_loopback,
                                 )
                                 if origin_check.allowed:
                                     logger.info("Found embedded Greenhouse iframe %s; navigating directly", iframe_src)
-                                    await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
                                     verified_nav_url = iframe_src
                                     verified_iframe_tenant = "greenhouse"
+                                    await page.goto(iframe_src, wait_until="domcontentloaded", timeout=timeout_ms)
                                 else:
                                     logger.warning("Blocked embedded iframe redirect to %s: %s", iframe_src, origin_check.reason)
                     except Exception as exc:  # noqa: BLE001
@@ -1223,17 +1352,22 @@ async def fill_application_form(
             except Exception as e:  # noqa: BLE001
                 logger.warning("Navigation warning for %s: %s", url, e)
 
-            try:
-                _verify_page_origin(
-                    page.url,
-                    verified_nav_url,
-                    verified_iframe_tenant=verified_iframe_tenant,
-                    portal_key=portal_key,
-                )
-            except RedirectOriginError as exc:
+            if blocked_navigation_reason:
                 nav_origin_blocked = True
-                submit_error = f"navigation_origin_blocked: {exc}"
-                logger.warning("Navigation origin blocked for %s: %s", url, exc)
+                submit_error = f"navigation_origin_blocked: {blocked_navigation_reason}"
+                logger.warning("Navigation origin blocked for %s: %s", url, blocked_navigation_reason)
+            else:
+                try:
+                    _verify_page_origin(
+                        page.url,
+                        verified_nav_url,
+                        verified_iframe_tenant=verified_iframe_tenant,
+                        portal_key=portal_key,
+                    )
+                except RedirectOriginError as exc:
+                    nav_origin_blocked = True
+                    submit_error = f"navigation_origin_blocked: {exc}"
+                    logger.warning("Navigation origin blocked for %s: %s", url, exc)
 
             # Authenticate into enrolled career portal if a sign-in form is presented
             if not nav_origin_blocked and portal_key and portal_account:
@@ -1337,26 +1471,16 @@ async def fill_application_form(
                     current_page_url = page.url
                     if current_page_url in upload_origin_verified_urls:
                         return
-                    from urllib.parse import urlsplit
+                    from app.redirect_validator import validate_upload_origin
 
-                    from app.adapter_runtime import detect_platform
-                    from app.redirect_validator import (
-                        _is_loopback_host,
-                        allowed_origins_for_tenant,
-                        validate_upload_origin,
+                    is_loopback_target, _expected_norm, allowed = _trusted_origins_for_target(
+                        verified_nav_url,
+                        verified_iframe_tenant=verified_iframe_tenant,
+                        portal_key=portal_key,
                     )
-
-                    nav_parts = urlsplit(verified_nav_url)
-                    is_loopback_target = (
-                        nav_parts.scheme.lower() == "http"
-                        and _is_loopback_host((nav_parts.hostname or "").lower().rstrip("."))
-                    )
-                    detected_tenant = verified_iframe_tenant or detect_platform(verified_nav_url)
-                    tenant_allow = () if is_loopback_target else allowed_origins_for_tenant(detected_tenant)
                     validate_upload_origin(
                         current_page_url,
-                        allowed_origins=tenant_allow or None,
-                        expected_origin=verified_nav_url if not tenant_allow else None,
+                        allowed_origins=allowed,
                         allow_loopback_http=is_loopback_target,
                     )
                     upload_origin_verified_urls.add(current_page_url)
@@ -1458,9 +1582,17 @@ async def fill_application_form(
                     except (PlaywrightError, TimeoutError, RuntimeError) as exc:
                         logger.debug("Networkidle wait finished after wizard click: %s", exc)
                     await asyncio.sleep(0.35)
+                    if blocked_navigation_reason:
+                        nav_origin_blocked = True
+                        submit_error = f"navigation_origin_blocked: {blocked_navigation_reason}"
+                        break
                     post_sig = await _wizard_dom_signature(page)
                     if post_sig == pre_sig:
                         await asyncio.sleep(0.5)
+                        if blocked_navigation_reason:
+                            nav_origin_blocked = True
+                            submit_error = f"navigation_origin_blocked: {blocked_navigation_reason}"
+                            break
                         post_sig = await _wizard_dom_signature(page)
                     if post_sig == pre_sig:
                         submit_error = submit_error or (
