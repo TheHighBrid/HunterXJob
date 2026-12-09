@@ -275,3 +275,145 @@ def test_autofill_evaluate_resolves_linkedin_github_website_urls():
         assert answers["web"]["value"] == "https://alextaylor.example"
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_extension_daemon_url_guard_blocks_cleartext_public_http_and_bad_schemes():
+    node = _require_node()
+    guard_path = EXT_DIR / "content" / "daemon_url.js"
+    script = f"""
+    const assert = require("assert");
+    const {{ normalizeDaemonUrl }} = require({json.dumps(str(guard_path))});
+
+    assert.deepStrictEqual(normalizeDaemonUrl(""), {{ ok: true, url: "http://localhost:8000", error: null }});
+    assert.deepStrictEqual(normalizeDaemonUrl("http://127.0.0.1:8011/"), {{ ok: true, url: "http://127.0.0.1:8011", error: null }});
+    assert.deepStrictEqual(normalizeDaemonUrl("http://mac.tailnet.ts.net:8011/"), {{ ok: true, url: "http://mac.tailnet.ts.net:8011", error: null }});
+    assert.deepStrictEqual(normalizeDaemonUrl("https://daemon.example.com/v2/"), {{ ok: true, url: "https://daemon.example.com/v2", error: null }});
+
+    for (const bad of [
+      "http://evil.example.com:8000",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "https://user:pass@localhost:8000",
+      "http://localhost:8000?leak=1",
+      "http://localhost:8000#frag",
+      "not a url",
+    ]) {{
+      const res = normalizeDaemonUrl(bad);
+      assert.strictEqual(res.ok, false, `Expected rejection for ${{bad}}`);
+      assert.strictEqual(res.url, null);
+    }}
+    """
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    assert proc.returncode == 0, f"Node daemon_url test failed:\n{proc.stderr}\n{proc.stdout}"
+
+
+def test_extension_detectors_reject_domain_substring_spoofing():
+    node = _require_node()
+    detectors_path = EXT_DIR / "content" / "detectors.js"
+    spoofed = [
+        "https://evil-lever.co.attacker.com/jobs/1",
+        "https://greenhouse.io.evil.org/apply",
+        "https://myworkdayjobs.com.phish.net/job/1",
+        "https://linkedin.com.spoof.example/jobs/view/1",
+        "https://workable.com.attacker.org/j/123",
+    ]
+    script = f"""
+    const assert = require("assert");
+    const {{ HunterXDetectors }} = require({json.dumps(str(detectors_path))});
+    for (const rawUrl of {json.dumps(spoofed)}) {{
+      const u = new URL(rawUrl);
+      const res = HunterXDetectors.detectPlatform(
+        {{ hostname: u.hostname, pathname: u.pathname, href: u.href }},
+        {{ title: "", querySelector: () => null }}
+      );
+      assert.strictEqual(res.id, "generic", `Expected generic for spoofed ${{rawUrl}}, got ${{res.id}}`);
+    }}
+    """
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    assert proc.returncode == 0, f"Node detector spoof test failed:\n{proc.stderr}\n{proc.stdout}"
+
+
+def test_extension_engine_blocks_third_party_fuzzy_consent_and_out_of_order_answers():
+    node = _require_node()
+    engine_path = EXT_DIR / "content" / "autofill_engine.js"
+    script = f"""
+    const assert = require("assert");
+    const {{ AutofillEngine, escapeCssSelectorValue }} = require({json.dumps(str(engine_path))});
+
+    (async () => {{
+      const engine = new AutofillEngine();
+      await engine.init(
+        {{
+          full_name: "Alex Taylor",
+          contact: {{
+            first_name: "Alex",
+            last_name: "Taylor",
+            email: "alex@example.com",
+            phone: "555-0100",
+            website_url: "https://alextaylor.example"
+          }},
+          facts: []
+        }},
+        {{
+          terms_consent: {{ value: "Yes", confidence: 1.0 }},
+          sensitive_eeo: {{ value: "Decline", confidence: 1.0, sensitive: true }},
+          pmp_certification: {{ value: "Yes", confidence: 1.0 }}
+        }}
+      );
+
+      // 1. Third-party and company fields never leak candidate PII
+      assert.strictEqual(engine.matchFieldAnswer("Supervisor First Name", "text"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Reference Email", "email"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Emergency Contact Phone", "tel"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Company Website", "url"), null);
+
+      // 2. Short checkbox labels, sensitive/legal topics, and prototype keys never fuzzy-match vault
+      assert.strictEqual(engine.matchFieldAnswer("Yes", "checkbox"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Have you ever been convicted of a felony?", "radio"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Sensitive EEO", "select"), null);
+      assert.strictEqual(engine.matchFieldAnswer("constructor", "radio"), null);
+
+      // 3. PMP designation fails closed when unverified
+      const pmp = engine.matchFieldAnswer("Do you hold an active PMP certification?", "radio");
+      assert.strictEqual(pmp.value, "No");
+      assert.strictEqual(pmp.review_required, true);
+
+      // 4. CSS selector escaping handles quotes and brackets cleanly
+      assert.strictEqual(escapeCssSelectorValue('a"b[0]:c'), 'a\\\\"b\\\\[0\\\\]\\\\:c');
+
+      // 5. applyEvaluatedAnswers pairs by field_id even when daemon answers are reordered
+      const makeInput = (id) => ({{
+        tagName: "INPUT",
+        type: "text",
+        id,
+        name: id,
+        value: "",
+        classList: {{ add: () => {{}} }},
+        setAttribute: () => {{}},
+        getAttribute: () => "text",
+        dispatchEvent: () => {{}},
+      }});
+      global.window = {{
+        HTMLInputElement: {{ prototype: {{}} }},
+        HTMLTextAreaElement: {{ prototype: {{}} }},
+      }};
+      global.Event = class Event {{ constructor(type) {{ this.type = type; }} }};
+
+      const first = makeInput("first_field");
+      const second = makeInput("second_field");
+      const preScanned = [
+        {{ kind: "text", element: first, controlType: "text", descriptor: {{ id: "first_field", name: "first_field", label: "First", control_type: "text", options: [] }} }},
+        {{ kind: "text", element: second, controlType: "text", descriptor: {{ id: "second_field", name: "second_field", label: "Second", control_type: "text", options: [] }} }},
+      ];
+      engine.applyEvaluatedAnswers(null, {{
+        answers: [
+          {{ field_id: "second_field", value: "ValTwo", matched_option: null, source: "test", confidence: 1.0, review_required: false }},
+          {{ field_id: "first_field", value: "ValOne", matched_option: null, source: "test", confidence: 1.0, review_required: false }},
+        ]
+      }}, preScanned);
+      assert.strictEqual(first.value, "ValOne");
+      assert.strictEqual(second.value, "ValTwo");
+    }})().catch((err) => {{ console.error(err); process.exit(1); }});
+    """
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    assert proc.returncode == 0, f"Node engine hardening test failed:\n{proc.stderr}\n{proc.stdout}"

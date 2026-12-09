@@ -131,9 +131,21 @@
 
     async triggerAutofill() {
       const fillBtn = this.hudEl.querySelector("#hunterx-btn-fill");
-      if (fillBtn) {
-        fillBtn.innerHTML = `<span>Filling...</span>`;
-      }
+      const setFillLabel = (text, showShortcut = true) => {
+        if (!fillBtn) return;
+        fillBtn.textContent = "";
+        const span = document.createElement("span");
+        span.textContent = text;
+        fillBtn.appendChild(span);
+        if (showShortcut) {
+          fillBtn.appendChild(document.createTextNode(" "));
+          const kbd = document.createElement("kbd");
+          kbd.className = "hx-kbd";
+          kbd.textContent = "⌥⇧F";
+          fillBtn.appendChild(kbd);
+        }
+      };
+      setFillLabel("Filling...", false);
 
       const container = window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body;
       let report;
@@ -144,31 +156,32 @@
       } else {
         report = { filled: [], skipped: [] };
       }
-      this.lastReport = report;
+      const safeReport = report && typeof report === "object" ? report : { filled: [], skipped: [] };
+      const filledList = Array.isArray(safeReport.filled) ? safeReport.filled : [];
+      const skippedList = Array.isArray(safeReport.skipped) ? safeReport.skipped : [];
+      this.lastReport = { ...safeReport, filled: filledList, skipped: skippedList };
 
-      if (fillBtn) {
-        fillBtn.innerHTML = `<span>Filled!</span> <kbd class="hx-kbd">⌥⇧F</kbd>`;
-        setTimeout(() => {
-          fillBtn.innerHTML = `<span>Fill Form</span> <kbd class="hx-kbd">⌥⇧F</kbd>`;
-        }, 2000);
-      }
+      setFillLabel("Filled!", true);
+      setTimeout(() => {
+        setFillLabel("Fill Form", true);
+      }, 2000);
 
       const reviewBtn = this.hudEl.querySelector("#hunterx-btn-review");
       const countEl = this.hudEl.querySelector("#hunterx-count-filled");
       const badgeEl = this.hudEl.querySelector("#hunterx-review-badge");
       if (reviewBtn && countEl) {
-        countEl.textContent = report.filled.length;
+        countEl.textContent = String(filledList.length);
         reviewBtn.style.display = "inline-flex";
       }
       if (badgeEl) {
-        badgeEl.textContent = report.evaluatedByDaemon ? "Daemon Truth Guard" : "Standalone Mode";
+        badgeEl.textContent = safeReport.evaluatedByDaemon ? "Daemon Truth Guard" : "Standalone Mode";
       }
 
-      this.showToast(`⚡ HunterXJob filled ${report.filled.length} fields. Please review before sending!`);
+      this.showToast(`⚡ HunterXJob filled ${filledList.length} fields. Please review before sending!`);
       this.reviewDrawerEl.style.display = "flex";
-      this.renderReviewItems(report);
+      this.renderReviewItems(this.lastReport);
 
-      return report;
+      return this.lastReport;
     }
 
     async triggerLogApplication() {
@@ -197,35 +210,65 @@
     renderReviewItems(report) {
       const listEl = this.hudEl.querySelector("#hunterx-review-list");
       if (!listEl) return;
+      listEl.textContent = "";
 
-      if (!report || (report.filled.length === 0 && (!report.skipped || report.skipped.length === 0))) {
-        listEl.innerHTML = `<div class="hx-empty-state">No matching form fields were detected in the active container.</div>`;
+      const filled = report && Array.isArray(report.filled) ? report.filled : [];
+      const skipped = report && Array.isArray(report.skipped) ? report.skipped : [];
+      if (filled.length === 0 && skipped.length === 0) {
+        const emptyEl = document.createElement("div");
+        emptyEl.className = "hx-empty-state";
+        emptyEl.textContent = "No matching form fields were detected in the active container.";
+        listEl.appendChild(emptyEl);
         return;
       }
 
-      const filledHtml = report.filled.map((item) => `
-        <div class="hx-review-row">
-          <div class="hx-review-field">
-            <span class="hx-field-name">${escapeHtml(item.label || "Field")}</span>
-            <span class="hx-field-source ${item.review_required ? "hx-source-warn" : ""}">${escapeHtml(item.source)}</span>
-          </div>
-          <div class="hx-review-val" title="${escapeHtml(String(item.value))}">
-            ${escapeHtml(String(item.value))}
-          </div>
-        </div>
-      `).join("");
+      const appendRow = (labelText, sourceText, valueText, warn, isSkipped) => {
+        const row = document.createElement("div");
+        row.className = isSkipped ? "hx-review-row hx-review-row-skipped" : "hx-review-row";
 
-      const skippedHtml = (report.skipped || []).map((item) => `
-        <div class="hx-review-row hx-review-row-skipped">
-          <div class="hx-review-field">
-            <span class="hx-field-name">${escapeHtml(item.label || "Field")}</span>
-            <span class="hx-field-source hx-source-warn">Skipped</span>
-          </div>
-          <div class="hx-review-val">${escapeHtml(item.reason || "Needs manual answer")}</div>
-        </div>
-      `).join("");
+        const fieldDiv = document.createElement("div");
+        fieldDiv.className = "hx-review-field";
 
-      listEl.innerHTML = filledHtml + skippedHtml;
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "hx-field-name";
+        nameSpan.textContent = labelText;
+
+        const sourceSpan = document.createElement("span");
+        sourceSpan.className = warn ? "hx-field-source hx-source-warn" : "hx-field-source";
+        sourceSpan.textContent = sourceText;
+
+        fieldDiv.appendChild(nameSpan);
+        fieldDiv.appendChild(sourceSpan);
+
+        const valDiv = document.createElement("div");
+        valDiv.className = "hx-review-val";
+        valDiv.title = valueText;
+        valDiv.textContent = valueText;
+
+        row.appendChild(fieldDiv);
+        row.appendChild(valDiv);
+        listEl.appendChild(row);
+      };
+
+      for (const item of filled) {
+        appendRow(
+          item.label || "Field",
+          String(item.source || ""),
+          String(item.value ?? ""),
+          Boolean(item.review_required),
+          false
+        );
+      }
+
+      for (const item of skipped) {
+        appendRow(
+          item.label || "Field",
+          "Skipped",
+          item.reason || "Needs manual answer",
+          true,
+          true
+        );
+      }
     }
 
     showToast(message) {
@@ -274,7 +317,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   window.HunterXHUD = new FloatingHUD();

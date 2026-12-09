@@ -9,12 +9,16 @@
   async function getDaemonConfig() {
     try {
       const config = await chrome.storage.local.get(["daemonUrl", "apiKey"]);
-      const baseUrl = (config.daemonUrl || "http://localhost:8000").replace(/\/+$/, "");
+      const guard = window.HunterXDaemonUrl;
+      const check = guard ? guard.normalizeDaemonUrl(config.daemonUrl) : { ok: true, url: (config.daemonUrl || "http://localhost:8000").replace(/\/+$/, "") };
+      if (!check.ok || !check.url) {
+        return { ok: false, baseUrl: null, headers: { "Content-Type": "application/json" }, error: check.error || "Invalid daemon URL" };
+      }
       const headers = { "Content-Type": "application/json" };
       if (config.apiKey) headers["X-API-Key"] = config.apiKey;
-      return { baseUrl, headers };
+      return { ok: true, baseUrl: check.url, headers };
     } catch {
-      return { baseUrl: "http://localhost:8000", headers: { "Content-Type": "application/json" } };
+      return { ok: true, baseUrl: "http://localhost:8000", headers: { "Content-Type": "application/json" } };
     }
   }
 
@@ -52,20 +56,22 @@
 
     // 3. Opportunistic background sync with local HunterXJob daemon if running
     try {
-      const { baseUrl, headers } = await getDaemonConfig();
-      const syncRes = await fetch(`${baseUrl}/api/autofill/bundle`, {
-        method: "GET",
-        headers,
-        signal: AbortSignal.timeout(1500),
-      });
+      const { ok, baseUrl, headers } = await getDaemonConfig();
+      if (ok && baseUrl) {
+        const syncRes = await fetch(`${baseUrl}/api/autofill/bundle`, {
+          method: "GET",
+          headers,
+          signal: AbortSignal.timeout(1500),
+        });
 
-      if (syncRes.ok) {
-        const bundle = await syncRes.json();
-        if (bundle.profile && bundle.vault) {
-          profile = bundle.profile;
-          vault = bundle.vault;
-          chrome.storage.local.set({ profile, vault, daemonConnected: true });
-          console.log("[HunterXJob] Synchronized live profile and vault from daemon.");
+        if (syncRes.ok) {
+          const bundle = await syncRes.json();
+          if (bundle.profile && bundle.vault) {
+            profile = bundle.profile;
+            vault = bundle.vault;
+            chrome.storage.local.set({ profile, vault, daemonConnected: true });
+            console.log("[HunterXJob] Synchronized live profile and vault from daemon.");
+          }
         }
       }
     } catch {
@@ -81,7 +87,8 @@
     if (!scanned.length) return null;
 
     const platform = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : { id: "generic" };
-    const { baseUrl, headers } = await getDaemonConfig();
+    const { ok, baseUrl, headers } = await getDaemonConfig();
+    if (!ok || !baseUrl) return null;
 
     try {
       const res = await fetch(`${baseUrl}/api/autofill/evaluate`, {
@@ -116,7 +123,10 @@
     const meta = window.HunterXDetectors
       ? window.HunterXDetectors.extractJobMetadata()
       : { title: document.title, company: window.location.hostname, url: window.location.href, platform: "generic" };
-    const { baseUrl, headers } = await getDaemonConfig();
+    const { ok, baseUrl, headers, error } = await getDaemonConfig();
+    if (!ok || !baseUrl) {
+      throw new Error(error || "Invalid daemon URL");
+    }
     const res = await fetch(`${baseUrl}/api/autofill/log-application`, {
       method: "POST",
       headers,
@@ -180,12 +190,20 @@
 
     // Listen for runtime messages from extension popup or background worker
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+      if (chrome.runtime && chrome.runtime.id && sender && sender.id && sender.id !== chrome.runtime.id) {
+        return false;
+      }
+      if (!request || typeof request !== "object") {
+        return false;
+      }
+
       if (request.action === "HUNTERX_TRIGGER_AUTOFILL") {
-        if (window.HunterXHUD) {
-          window.HunterXHUD.triggerAutofill().then((report) => sendResponse({ success: true, report }));
-        } else {
-          runAutofill().then((report) => sendResponse({ success: true, report }));
-        }
+        const promise = window.HunterXHUD
+          ? window.HunterXHUD.triggerAutofill()
+          : runAutofill();
+        promise
+          .then((report) => sendResponse({ success: true, report }))
+          .catch((err) => sendResponse({ success: false, error: String((err && err.message) || err) }));
         return true;
       }
 
@@ -211,7 +229,7 @@
         const meta = window.HunterXDetectors ? window.HunterXDetectors.extractJobMetadata() : {};
         const plat = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : {};
         const container = window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body;
-        const inputCount = container.querySelectorAll("input, textarea, select, [role='combobox']").length;
+        const inputCount = container ? container.querySelectorAll("input, textarea, select, [role='combobox']").length : 0;
         sendResponse({
           meta,
           platform: plat,
@@ -223,13 +241,15 @@
     });
 
     // Observe DOM mutations for multi-step applications
-    const observer = new MutationObserver(() => {
-      const openDialog = document.querySelector(".jobs-easy-apply-modal, #ia-container, dialog[open]");
-      if (openDialog && window.HunterXHUD && !document.getElementById("hunterx-floating-hud")) {
-        window.HunterXHUD.init();
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
+    if (document.body) {
+      const observer = new MutationObserver(() => {
+        const openDialog = document.querySelector(".jobs-easy-apply-modal, #ia-container, dialog[open]");
+        if (openDialog && window.HunterXHUD && !document.getElementById("hunterx-floating-hud")) {
+          window.HunterXHUD.init();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
   }
 
   if (document.readyState === "loading") {

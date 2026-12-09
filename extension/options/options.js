@@ -46,12 +46,28 @@ document.addEventListener("DOMContentLoaded", async () => {
   renderProfile(currentProfile);
   renderVault(currentVault);
 
+  function resolveValidatedDaemonUrl() {
+    const raw = daemonUrlInput.value.trim();
+    if (window.HunterXDaemonUrl) {
+      return window.HunterXDaemonUrl.normalizeDaemonUrl(raw);
+    }
+    return { ok: true, url: (raw || "http://localhost:8000").replace(/\/+$/, ""), error: null };
+  }
+
   // Save settings
   btnSave.addEventListener("click", () => {
+    const check = resolveValidatedDaemonUrl();
+    if (!check.ok || !check.url) {
+      testStatus.textContent = check.error || "Invalid daemon URL.";
+      testStatus.style.color = "#ef4444";
+      return;
+    }
+    daemonUrlInput.value = check.url;
     chrome.storage.local.set({
-      daemonUrl: daemonUrlInput.value.trim(),
+      daemonUrl: check.url,
       apiKey: apiKeyInput.value.trim(),
     }, () => {
+      testStatus.textContent = "";
       btnSave.textContent = "Saved ✓";
       setTimeout(() => { btnSave.textContent = "Save Settings"; }, 2000);
     });
@@ -59,15 +75,20 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Test daemon connection
   btnTestDaemon.addEventListener("click", async () => {
+    const check = resolveValidatedDaemonUrl();
+    if (!check.ok || !check.url) {
+      testStatus.textContent = check.error || "Invalid daemon URL.";
+      testStatus.style.color = "#ef4444";
+      return;
+    }
     testStatus.textContent = "Testing...";
     testStatus.style.color = "#94a3b8";
 
     try {
-      const url = (daemonUrlInput.value.trim() || "http://localhost:8000").replace(/\/+$/, "");
       const headers = {};
       if (apiKeyInput.value.trim()) headers["X-API-Key"] = apiKeyInput.value.trim();
 
-      const res = await fetch(`${url}/api/auth/check`, { headers, signal: AbortSignal.timeout(2000) });
+      const res = await fetch(`${check.url}/api/auth/check`, { headers, signal: AbortSignal.timeout(2000) });
       if (res.ok) {
         testStatus.textContent = "Connected & authenticated! ✓";
         testStatus.style.color = "#10b981";
@@ -83,13 +104,18 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Sync from Daemon
   btnSyncDaemon.addEventListener("click", async () => {
+    const check = resolveValidatedDaemonUrl();
+    if (!check.ok || !check.url) {
+      testStatus.textContent = check.error || "Invalid daemon URL.";
+      testStatus.style.color = "#ef4444";
+      return;
+    }
     btnSyncDaemon.textContent = "Syncing...";
     try {
-      const url = (daemonUrlInput.value.trim() || "http://localhost:8000").replace(/\/+$/, "");
       const headers = {};
       if (apiKeyInput.value.trim()) headers["X-API-Key"] = apiKeyInput.value.trim();
 
-      const res = await fetch(`${url}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(3000) });
+      const res = await fetch(`${check.url}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(3000) });
       if (res.ok) {
         const bundle = await res.json();
         currentProfile = bundle.profile || { ...EMPTY_PROFILE };
@@ -104,7 +130,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         btnSyncDaemon.textContent = "↻ Sync from Running Daemon";
       }
     } catch {
-      alert(`Error reaching daemon at ${daemonUrlInput.value}`);
+      alert(`Error reaching daemon at ${check.url}`);
       btnSyncDaemon.textContent = "↻ Sync from Running Daemon";
     }
   });
@@ -154,11 +180,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function renderVault(vault, query = "") {
-    vaultTbody.innerHTML = "";
+    vaultTbody.textContent = "";
     const filter = query.toLowerCase();
 
     const keys = Object.keys(vault || {}).sort();
     for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(vault, key)) continue;
       const item = vault[key];
       const valStr = String((item && item.value) || "");
       if (filter && !key.toLowerCase().includes(filter) && !valStr.toLowerCase().includes(filter)) {
@@ -166,21 +193,29 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
 
       const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td><strong>${escapeHtml(key)}</strong></td>
-        <td>${escapeHtml(valStr)}</td>
-        <td><span class="badge-scope">${escapeHtml((item && item.scope) || "global")}</span></td>
-        <td>${Math.round(((item && item.confidence) || 1.0) * 100)}%</td>
-      `;
+
+      const tdKey = document.createElement("td");
+      const strongKey = document.createElement("strong");
+      strongKey.textContent = key;
+      tdKey.appendChild(strongKey);
+
+      const tdVal = document.createElement("td");
+      tdVal.textContent = valStr;
+
+      const tdScope = document.createElement("td");
+      const badgeSpan = document.createElement("span");
+      badgeSpan.className = "badge-scope";
+      badgeSpan.textContent = (item && item.scope) || "global";
+      tdScope.appendChild(badgeSpan);
+
+      const tdConf = document.createElement("td");
+      tdConf.textContent = `${Math.round(((item && item.confidence) || 1.0) * 100)}%`;
+
+      tr.appendChild(tdKey);
+      tr.appendChild(tdVal);
+      tr.appendChild(tdScope);
+      tr.appendChild(tdConf);
       vaultTbody.appendChild(tr);
     }
-  }
-
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
   }
 });

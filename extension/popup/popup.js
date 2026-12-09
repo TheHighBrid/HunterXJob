@@ -38,24 +38,22 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     const facts = Array.isArray(profile.facts) ? profile.facts : [];
-    const tags = ['<span class="tag">🛡 Truth Guard Active</span>'];
+    candidateTags.textContent = "";
+    const appendTag = (text) => {
+      const span = document.createElement("span");
+      span.className = "tag";
+      span.textContent = text;
+      candidateTags.appendChild(span);
+    };
     const caAuth = facts.find((f) => f && f.category === "work_authorization" && f.data && f.data.country === "CA" && f.data.authorized);
     if (caAuth) {
-      tags.unshift(`<span class="tag">🇨🇦 ${escapeHtml(caAuth.data.status || "Authorized (CA)")}</span>`);
+      appendTag(`🇨🇦 ${caAuth.data.status || "Authorized (CA)"}`);
     }
+    appendTag("🛡 Truth Guard Active");
     const langCount = facts.filter((f) => f && f.category === "language").length;
     if (langCount > 0) {
-      tags.push(`<span class="tag">🗣 ${langCount} Verified Language(s)</span>`);
+      appendTag(`🗣 ${langCount} Verified Language(s)`);
     }
-    candidateTags.innerHTML = tags.join("");
-  }
-
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
   }
 
   // Render cached profile first
@@ -66,37 +64,44 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Check daemon connection and opportunistically sync bundle
   try {
-    const baseUrl = (stored.daemonUrl || "http://localhost:8000").replace(/\/+$/, "");
-    const headers = {};
-    if (stored.apiKey) headers["X-API-Key"] = stored.apiKey;
-    const res = await fetch(`${baseUrl}/api/health`, { headers, signal: AbortSignal.timeout(1000) });
-    if (res.ok) {
-      statusIndicator.classList.remove("offline");
-      statusText.textContent = "Daemon Live";
-      statusIndicator.title = `Connected to local HunterXJob daemon at ${baseUrl}`;
-      try {
-        const bundleRes = await fetch(`${baseUrl}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(1200) });
-        if (bundleRes.ok) {
-          const bundle = await bundleRes.json();
-          if (bundle.profile) {
-            chrome.storage.local.set({ profile: bundle.profile, vault: bundle.vault || {} });
-            renderCandidateCard(bundle.profile);
-          }
-        }
-      } catch {
-        // Ignore bundle sync errors if API key is not configured yet
-      }
+    const urlCheck = window.HunterXDaemonUrl
+      ? window.HunterXDaemonUrl.normalizeDaemonUrl(stored.daemonUrl)
+      : { ok: true, url: (stored.daemonUrl || "http://localhost:8000").replace(/\/+$/, "") };
+    if (!urlCheck.ok || !urlCheck.url) {
+      setStandaloneMode(urlCheck.error || "Invalid daemon URL");
     } else {
-      setStandaloneMode();
+      const baseUrl = urlCheck.url;
+      const headers = {};
+      if (stored.apiKey) headers["X-API-Key"] = stored.apiKey;
+      const res = await fetch(`${baseUrl}/api/health`, { headers, signal: AbortSignal.timeout(1000) });
+      if (res.ok) {
+        statusIndicator.classList.remove("offline");
+        statusText.textContent = "Daemon Live";
+        statusIndicator.title = `Connected to local HunterXJob daemon at ${baseUrl}`;
+        try {
+          const bundleRes = await fetch(`${baseUrl}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(1200) });
+          if (bundleRes.ok) {
+            const bundle = await bundleRes.json();
+            if (bundle.profile) {
+              chrome.storage.local.set({ profile: bundle.profile, vault: bundle.vault || {} });
+              renderCandidateCard(bundle.profile);
+            }
+          }
+        } catch {
+          // Ignore bundle sync errors if API key is not configured yet
+        }
+      } else {
+        setStandaloneMode();
+      }
     }
   } catch {
     setStandaloneMode();
   }
 
-  function setStandaloneMode() {
+  function setStandaloneMode(reason) {
     statusIndicator.classList.add("offline");
     statusText.textContent = "Standalone (Portable)";
-    statusIndicator.title = "Operating portably without live daemon connection.";
+    statusIndicator.title = reason || "Operating portably without live daemon connection.";
   }
 
   // Get active tab info

@@ -25,53 +25,76 @@ chrome.runtime.onInstalled.addListener(() => {
 
 // Handle Context Menu click
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === "hunterx-autofill-context" && tab.id) {
-    sendActionToTab(tab.id, "HUNTERX_TRIGGER_AUTOFILL");
+  if (info.menuItemId === "hunterx-autofill-context" && tab && tab.id) {
+    sendActionToTab(tab, "HUNTERX_TRIGGER_AUTOFILL");
   }
 });
 
 // Handle Global Keyboard Commands (defined in manifest.json)
 chrome.commands.onCommand.addListener((command) => {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (!tabs || tabs.length === 0 || !tabs[0].id) return;
+    if (chrome.runtime.lastError || !tabs || tabs.length === 0 || !tabs[0].id) return;
     const activeTab = tabs[0];
 
     if (command === "autofill-active-form") {
-      sendActionToTab(activeTab.id, "HUNTERX_TRIGGER_AUTOFILL");
+      sendActionToTab(activeTab, "HUNTERX_TRIGGER_AUTOFILL");
     } else if (command === "toggle-review-panel") {
-      sendActionToTab(activeTab.id, "HUNTERX_TOGGLE_REVIEW");
+      sendActionToTab(activeTab, "HUNTERX_TOGGLE_REVIEW");
     }
   });
 });
 
+function isInjectableTabUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Safely send an action message to the content script in a tab.
  */
-function sendActionToTab(tabId, action) {
-  chrome.tabs.sendMessage(tabId, { action }, (response) => {
-    if (chrome.runtime.lastError) {
-      // Script may not be injected yet on this page, inject manually
-      chrome.scripting.executeScript(
-        {
-          target: { tabId },
-          files: [
-            "content/detectors.js",
-            "content/autofill_engine.js",
-            "content/floating_hud.js",
-            "content/content.js",
-          ],
-        },
-        () => {
-          chrome.scripting.insertCSS({
+function sendActionToTab(tabOrId, action) {
+  const tabId = typeof tabOrId === "object" && tabOrId !== null ? tabOrId.id : tabOrId;
+  const tabUrl = typeof tabOrId === "object" && tabOrId !== null ? tabOrId.url : "";
+  if (!tabId) return;
+
+  chrome.tabs.sendMessage(tabId, { action }, (_response) => {
+    if (!chrome.runtime.lastError) return;
+    if (tabUrl && !isInjectableTabUrl(tabUrl)) return;
+
+    // Script may not be injected yet on this page, inject manually
+    chrome.scripting.executeScript(
+      {
+        target: { tabId },
+        files: [
+          "content/daemon_url.js",
+          "content/detectors.js",
+          "content/autofill_engine.js",
+          "content/floating_hud.js",
+          "content/content.js",
+        ],
+      },
+      () => {
+        if (chrome.runtime.lastError) return;
+        chrome.scripting.insertCSS(
+          {
             target: { tabId },
             files: ["content/content.css"],
-          }, () => {
+          },
+          () => {
+            if (chrome.runtime.lastError) return;
             setTimeout(() => {
-              chrome.tabs.sendMessage(tabId, { action });
+              chrome.tabs.sendMessage(tabId, { action }, () => {
+                void chrome.runtime.lastError;
+              });
             }, 100);
-          });
-        }
-      );
-    }
+          }
+        );
+      }
+    );
   });
 }

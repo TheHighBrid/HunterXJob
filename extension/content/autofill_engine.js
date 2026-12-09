@@ -8,6 +8,7 @@
   const DESIGNATION_RULES = [
     { regex: /\bcpa\b|chartered\s+professional\s+accountant/i, tokens: ["cpa", "chartered professional accountant"] },
     { regex: /\bcfa\b|chartered\s+financial\s+analyst/i, tokens: ["cfa", "chartered financial analyst"] },
+    { regex: /\bpmp\b|project\s+management\s+professional/i, tokens: ["pmp", "project management professional"] },
     { regex: /\bp\.?\s*eng\b|professional\s+engineer/i, tokens: ["p.eng", "peng", "professional engineer"] },
     { regex: /\bbar\s+(?:admission|license|licence|member)\b|law\s+society/i, tokens: ["bar", "law society"] },
   ];
@@ -15,6 +16,27 @@
   const CLEARANCE_RE = /security\s*clearance|cote\s*de\s*securite|reliability\s*status|secret\s*clearance|top\s*secret/i;
   const AFFIRMATIVE_RE = /^(yes|oui|true|1|i\s*do|i\s*agree|authorized|hold|active)$/i;
   const CLEARANCE_CLAIM_RE = /(reliability|secret|top\s*secret|enhanced|level\s*[123i]+)/i;
+  const NON_CANDIDATE_CONTEXT_RE = /\b(supervisor|manager|referee|reference|emergency|spouse|partner|parent|guardian|relative|witness|recommender|employer|company|organization|organisation|school|university|college|institution)\b/i;
+  const SENSITIVE_LEGAL_OR_EEO_RE = /criminal\s*record|felony|convict|misdemeanor|background\s*check|verification\s*des\s*antecedents|non[\s-]*compete|export\s*control|\bitar\b|sanction|disability|handicap|veteran|armed\s*forces|\brace\b|ethnic|\bgender\b|pronoun|sexual\s*orientation|self[\s-]*identif|\beeo\b|employment\s*equity|terms\s*(?:and|&)?\s*conditions|privacy\s*(?:policy|notice)|certify\s+that|under\s+penalty\s+of\s+perjury/i;
+  const BLOCKED_FUZZY_VAULT_KEYS = new Set([
+    "terms_consent",
+    "agreement_consent",
+    "general_consent",
+    "terms_agreement",
+    "disclaimer_and_consent",
+    "declaration_consent",
+    "background_check_consent",
+    "criminal_record",
+    "non_compete",
+  ]);
+
+  function escapeCssSelectorValue(value) {
+    const raw = String(value || "");
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+      return CSS.escape(raw);
+    }
+    return raw.replace(/([^\w-])/g, "\\$1");
+  }
 
   class AutofillEngine {
     constructor() {
@@ -72,7 +94,7 @@
 
       // 1. Explicit <label for="...">
       if (el.id && typeof document !== "undefined") {
-        const escapedId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id;
+        const escapedId = escapeCssSelectorValue(el.id);
         const explicitLabel = document.querySelector(`label[for="${escapedId}"]`);
         if (explicitLabel && explicitLabel.textContent.trim()) {
           return explicitLabel.textContent.trim();
@@ -252,6 +274,14 @@
         }
       }
 
+      // 4. Sensitive legal, screening, consent, or EEO questions always require review
+      if (candidateMatch && (SENSITIVE_LEGAL_OR_EEO_RE.test(label) || SENSITIVE_LEGAL_OR_EEO_RE.test(norm))) {
+        return {
+          ...candidateMatch,
+          review_required: true,
+        };
+      }
+
       return candidateMatch;
     }
 
@@ -268,10 +298,19 @@
       const locParts = this.parseLocationParts();
       const elName = el.name || "";
       const elAutocomplete = el.autocomplete || "";
+      const isThirdParty = NON_CANDIDATE_CONTEXT_RE.test(norm);
+      const isSensitiveLegalOrEeo = SENSITIVE_LEGAL_OR_EEO_RE.test(label) || SENSITIVE_LEGAL_OR_EEO_RE.test(norm);
 
       const getVault = (key) => {
-        if (vault[key] && vault[key].value !== undefined && vault[key].value !== null && vault[key].value !== "") {
-          return { value: vault[key].value, source: `Answer Vault: ${key}`, confidence: vault[key].confidence || 1.0 };
+        if (!Object.prototype.hasOwnProperty.call(vault, key)) return null;
+        const entry = vault[key];
+        if (entry && entry.value !== undefined && entry.value !== null && entry.value !== "") {
+          return {
+            value: entry.value,
+            source: `Answer Vault: ${key}`,
+            confidence: entry.confidence || 1.0,
+            review_required: Boolean(entry.sensitive),
+          };
         }
         return null;
       };
@@ -279,23 +318,23 @@
       let match = null;
 
       // 1. First Name
-      if (/(first|given|prenom)\s*name/i.test(norm) || norm === "first" || elName === "firstName" || elAutocomplete === "given-name") {
+      if (!isThirdParty && (/(first|given|prenom)\s*name/i.test(norm) || norm === "first" || elName === "firstName" || elAutocomplete === "given-name")) {
         if (contact.first_name) match = { value: contact.first_name, source: "Verified Profile: First Name", confidence: 1.0 };
       }
       // 2. Last Name
-      else if (/(last|family|surname|nom)\s*name/i.test(norm) || norm === "last" || elName === "lastName" || elAutocomplete === "family-name") {
+      else if (!isThirdParty && (/(last|family|surname|nom)\s*name/i.test(norm) || norm === "last" || elName === "lastName" || elAutocomplete === "family-name")) {
         if (contact.last_name) match = { value: contact.last_name, source: "Verified Profile: Last Name", confidence: 1.0 };
       }
       // 3. Full Name
-      else if (/(full|complete|legal)\s*name/i.test(norm) || norm === "name" || elAutocomplete === "name") {
+      else if (!isThirdParty && (/(full|complete|legal)\s*name/i.test(norm) || norm === "name" || elAutocomplete === "name")) {
         if (fullName) match = { value: fullName, source: "Verified Profile: Full Name", confidence: 1.0 };
       }
       // 4. Email
-      else if (/email|courriel|e\s*mail/i.test(norm) || type === "email" || elAutocomplete === "email") {
+      else if (!isThirdParty && (/email|courriel|e\s*mail/i.test(norm) || type === "email" || elAutocomplete === "email")) {
         if (contact.email) match = { value: contact.email, source: "Verified Profile: Email", confidence: 1.0 };
       }
       // 5. Phone / Mobile
-      else if (/phone|telephone|mobile|cell|num.*tel/i.test(norm) || type === "tel" || elAutocomplete === "tel") {
+      else if (!isThirdParty && (/phone|telephone|mobile|cell|num.*tel/i.test(norm) || type === "tel" || elAutocomplete === "tel")) {
         if (contact.phone) match = { value: contact.phone, source: "Verified Profile: Phone", confidence: 1.0 };
       }
       // 6. City / Ville
@@ -315,19 +354,19 @@
         match = getVault("postal_code");
       }
       // 10. Address / Location
-      else if (/street\s*address|street|adresse|location|residence/i.test(norm) || elAutocomplete === "street-address") {
+      else if (!isThirdParty && (/street\s*address|street|adresse|location|residence/i.test(norm) || elAutocomplete === "street-address")) {
         if (contact.location) match = { value: contact.location, source: "Verified Profile: Location", confidence: 0.95 };
       }
       // 11. LinkedIn URL
-      else if (/linkedin/i.test(norm)) {
+      else if (!isThirdParty && /linkedin/i.test(norm)) {
         const linkedin = contact.linkedin_url || contact.linkedin;
         if (linkedin) match = { value: linkedin, source: "Verified Profile: LinkedIn", confidence: 1.0 };
       }
       // 12. GitHub / Portfolio / Website
-      else if (/github/i.test(norm)) {
+      else if (!isThirdParty && /github/i.test(norm)) {
         const gh = contact.github_url || contact.github;
         match = gh ? { value: gh, source: "Verified Profile: GitHub", confidence: 1.0 } : getVault("github_url");
-      } else if (/portfolio|website|site\s*web|personal\s*link/i.test(norm)) {
+      } else if (!isThirdParty && /portfolio|website|site\s*web|personal\s*link/i.test(norm)) {
         const site = contact.website_url || contact.website;
         match = site ? { value: site, source: "Verified Profile: Website", confidence: 1.0 } : getVault("website_url");
       }
@@ -400,7 +439,10 @@
       } else if (/relocate|relocation|willing\s*to\s*relocate|demenager/i.test(norm)) {
         match = getVault("willing_to_relocate");
       } else if (/background\s*check|verification\s*des\s*antecedents|criminal\s*record/i.test(norm)) {
-        match = getVault("background_check_consent");
+        const bg = getVault("background_check_consent");
+        if (bg) {
+          match = { ...bg, review_required: true };
+        }
       }
       // 17. Education from verified facts
       else if (/degree|diploma|diplome|highest\s*level\s*of\s*education/i.test(norm)) {
@@ -429,12 +471,14 @@
       } else if (/years\s*of\s*experience|total\s*experience|annees\s*d\s*experience/i.test(norm)) {
         match = getVault("years_of_experience");
       }
-      // 19. Vault fallback by normalized key match for discrete controls
-      if (!match && (type === "radio" || type === "select" || type === "checkbox")) {
+      // 19. Vault fallback by normalized key match for discrete controls (skip short labels, sensitive policies, and legal/EEO topics)
+      if (!match && !isSensitiveLegalOrEeo && norm.length >= 4 && (type === "radio" || type === "select" || type === "checkbox")) {
         for (const [vKey, vData] of Object.entries(vault)) {
-          if (!vData || vData.value === undefined || vData.value === null || vData.value === "") continue;
+          if (!Object.prototype.hasOwnProperty.call(vault, vKey)) continue;
+          if (!vData || vData.sensitive || BLOCKED_FUZZY_VAULT_KEYS.has(vKey.toLowerCase())) continue;
+          if (vData.value === undefined || vData.value === null || vData.value === "") continue;
           const keyNorm = this.normalize(vKey);
-          if (keyNorm && (norm.includes(keyNorm) || keyNorm.includes(norm))) {
+          if (keyNorm && keyNorm.length >= 4 && (norm.includes(keyNorm) || keyNorm.includes(norm))) {
             match = { value: vData.value, source: `Answer Vault: ${vKey}`, confidence: vData.confidence || 0.9 };
             break;
           }
@@ -504,8 +548,14 @@
         const tag = document.createElement("span");
         tag.className = match.review_required ? "hunterx-review-tag hunterx-review-tag-warn" : "hunterx-review-tag";
         tag.title = `HunterXJob: ${match.source} (Confidence: ${Math.round((match.confidence || 0) * 100)}%)`;
+        const dot = document.createElement("span");
+        dot.className = "hx-badge-dot";
         const prefix = match.review_required ? "Check" : "Review";
-        tag.innerHTML = `<span class="hx-badge-dot"></span>${prefix}: <b>${escapeHtml(String(match.source || "").split(":")[0])}</b>`;
+        const bold = document.createElement("b");
+        bold.textContent = String(match.source || "").split(":")[0];
+        tag.appendChild(dot);
+        tag.appendChild(document.createTextNode(`${prefix}: `));
+        tag.appendChild(bold);
         parent.style.position = "relative";
         parent.appendChild(tag);
       }
@@ -535,9 +585,9 @@
           const groupName = el.name;
           if (groupName && processedRadioGroups.has(groupName)) continue;
           if (groupName) processedRadioGroups.add(groupName);
-          const escaped = groupName && typeof CSS !== "undefined" && CSS.escape ? CSS.escape(groupName) : groupName;
+          const escaped = escapeCssSelectorValue(groupName);
           const radios = groupName
-            ? Array.from(root.querySelectorAll(`input[type='radio'][name='${escaped}']`))
+            ? Array.from(root.querySelectorAll(`input[type='radio'][name="${escaped}"]`))
             : [el];
           const label = this.extractLabel(el) || this.extractLabel(radios[0]);
           const options = radios.map((r) => ({
@@ -640,6 +690,11 @@
         return;
       }
 
+      if ((item.kind === "radio" || item.kind === "select") && match.matched_option === null && match.confidence === 0 && match.review_required) {
+        report.skipped.push({ label, type: item.kind, reason: "Requires manual review (no option match)" });
+        return;
+      }
+
       if (item.kind === "radio") {
         const best = this.findBestOption(item.radios, String(targetVal));
         if (best && best.element) {
@@ -718,6 +773,12 @@
     applyEvaluatedAnswers(container, evalResult, preScanned = null) {
       const items = preScanned || this.extractFieldDescriptors(container);
       const answers = (evalResult && Array.isArray(evalResult.answers)) ? evalResult.answers : [];
+      const answersById = new Map();
+      for (const ans of answers) {
+        if (ans && ans.field_id && !answersById.has(ans.field_id)) {
+          answersById.set(ans.field_id, ans);
+        }
+      }
       const report = {
         filled: [],
         skipped: [],
@@ -728,7 +789,11 @@
 
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
-        const ans = answers[i] || answers.find((a) => a.field_id && a.field_id === item.descriptor.id);
+        const byId = item.descriptor && item.descriptor.id ? answersById.get(item.descriptor.id) : undefined;
+        const positional = answers[i] && (!answers[i].field_id || answers[i].field_id === item.descriptor.id)
+          ? answers[i]
+          : undefined;
+        const ans = byId || positional;
         this.fillScannedField(item, ans, report);
       }
 
@@ -759,18 +824,10 @@
     }
   }
 
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
   if (typeof window !== "undefined") {
     window.HunterXEngine = new AutofillEngine();
   }
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { AutofillEngine };
+    module.exports = { AutofillEngine, escapeCssSelectorValue };
   }
 })();

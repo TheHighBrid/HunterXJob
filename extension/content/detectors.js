@@ -22,9 +22,15 @@
     { match: "careers.interac.ca", name: "Interac (Greenhouse)" },
   ];
 
+  function matchesDomain(host, domain) {
+    const cleanHost = String(host || "").toLowerCase().replace(/\.+$/, "");
+    const cleanDomain = String(domain || "").toLowerCase().replace(/\.+$/, "");
+    if (!cleanHost || !cleanDomain) return false;
+    return cleanHost === cleanDomain || cleanHost.endsWith(`.${cleanDomain}`);
+  }
+
   function matchesPortal(host, path, entry) {
-    const hostOk = host === entry.match || host.endsWith(`.${entry.match}`);
-    if (!hostOk) return false;
+    if (!matchesDomain(host, entry.match)) return false;
     if (entry.pathIncludes && !path.includes(entry.pathIncludes)) return false;
     return true;
   }
@@ -37,7 +43,7 @@
       const hasSel = (sel) => Boolean(doc && typeof doc.querySelector === "function" && doc.querySelector(sel) !== null);
 
       // 1. LinkedIn
-      if (host.includes("linkedin.com")) {
+      if (matchesDomain(host, "linkedin.com")) {
         return {
           id: "linkedin",
           name: "LinkedIn Easy Apply",
@@ -47,7 +53,7 @@
       }
 
       // 2. Indeed
-      if (host.includes("indeed.com") || host.includes("indeed.ca")) {
+      if (matchesDomain(host, "indeed.com") || matchesDomain(host, "indeed.ca")) {
         return {
           id: "indeed",
           name: "Indeed Smart Apply",
@@ -58,10 +64,10 @@
 
       // 3. Canadian Federal Government (GC Jobs / Emplois GC)
       if (
-        host.includes("jobs.gc.ca") ||
-        host.includes("emploisfp-psjobs.cfp-psc.gc.ca") ||
-        host.includes("psjobs-emploisfp.cfp-psc.gc.ca") ||
-        (host.includes("canada.ca") && (path.includes("jobs") || path.includes("revenue-agency/corporate/careers")))
+        matchesDomain(host, "jobs.gc.ca") ||
+        matchesDomain(host, "emploisfp-psjobs.cfp-psc.gc.ca") ||
+        matchesDomain(host, "psjobs-emploisfp.cfp-psc.gc.ca") ||
+        (matchesDomain(host, "canada.ca") && (path.includes("jobs") || path.includes("revenue-agency/corporate/careers")))
       ) {
         return {
           id: "gc_jobs",
@@ -72,7 +78,7 @@
       }
 
       // 4. Ontario Public Service (OPS)
-      if (host.includes("gojobs.gov.on.ca") || (host.includes("ontario.ca") && path.includes("careers"))) {
+      if (matchesDomain(host, "gojobs.gov.on.ca") || (matchesDomain(host, "ontario.ca") && path.includes("careers"))) {
         return {
           id: "ops_careers",
           name: "Ontario Public Service (OPS)",
@@ -82,7 +88,11 @@
       }
 
       // 5. City of Ottawa / Ville de Gatineau
-      if (host.includes("cityofottawa.hua.hrsmart.com") || host.includes("ottawa.dayforcehcm.com") || (host.includes("ottawa.ca") && path.includes("jobs"))) {
+      if (
+        matchesDomain(host, "cityofottawa.hua.hrsmart.com") ||
+        matchesDomain(host, "ottawa.dayforcehcm.com") ||
+        (matchesDomain(host, "ottawa.ca") && path.includes("jobs"))
+      ) {
         return {
           id: "ottawa_careers",
           name: "City of Ottawa (Municipal)",
@@ -90,7 +100,10 @@
           rootSelector: "#frmApply, #formApplication, form",
         };
       }
-      if (host.includes("gatineau.cvmanager.com") || (host.includes("gatineau.ca") && (path.includes("emploi") || path.includes("carriere")))) {
+      if (
+        matchesDomain(host, "gatineau.cvmanager.com") ||
+        (matchesDomain(host, "gatineau.ca") && (path.includes("emploi") || path.includes("carriere")))
+      ) {
         return {
           id: "gatineau_careers",
           name: "Ville de Gatineau (Municipal)",
@@ -100,7 +113,7 @@
       }
 
       // 6. Québec Emploi / Canada Job Bank
-      if (host.includes("quebecemploi.gouv.qc.ca") || host.includes("emploiquebec.gouv.qc.ca")) {
+      if (matchesDomain(host, "quebecemploi.gouv.qc.ca") || matchesDomain(host, "emploiquebec.gouv.qc.ca")) {
         return {
           id: "quebec_emploi",
           name: "Québec Emploi",
@@ -108,7 +121,7 @@
           rootSelector: "#job-apply-form, .apply-form, form",
         };
       }
-      if (host.includes("jobbank.gc.ca") || host.includes("workbc.ca")) {
+      if (matchesDomain(host, "jobbank.gc.ca") || matchesDomain(host, "workbc.ca")) {
         return {
           id: "jobbank_ca",
           name: "Canada Job Bank / Provincial Portal",
@@ -138,7 +151,7 @@
       }
 
       // 8. Workday
-      if (host.includes("myworkdayjobs.com") || hasSel("[data-automation-id='applicationPage']")) {
+      if (matchesDomain(host, "myworkdayjobs.com") || hasSel("[data-automation-id='applicationPage']")) {
         return {
           id: "workday",
           name: "Workday Enterprise",
@@ -148,7 +161,7 @@
       }
 
       // 9. Ashby
-      if (host.includes("ashbyhq.com") || hasSel("[data-field-path]")) {
+      if (matchesDomain(host, "ashbyhq.com") || hasSel("[data-field-path]")) {
         return {
           id: "ashby",
           name: "Ashby HQ",
@@ -158,7 +171,7 @@
       }
 
       // 10. Greenhouse
-      if (host.includes("greenhouse.io") || href.includes("gh_jid=") || hasSel("#application_form, form[id*='greenhouse']")) {
+      if (matchesDomain(host, "greenhouse.io") || href.includes("gh_jid=") || hasSel("#application_form, form[id*='greenhouse']")) {
         return {
           id: "greenhouse",
           name: "Greenhouse",
@@ -168,7 +181,7 @@
       }
 
       // 11. Lever
-      if (host.includes("lever.co") || hasSel(".application-form, #application-form")) {
+      if (matchesDomain(host, "lever.co") || hasSel(".application-form, #application-form")) {
         return {
           id: "lever",
           name: "Lever",
@@ -178,7 +191,7 @@
       }
 
       // 12. SmartRecruiters
-      if (host.includes("smartrecruiters.com") || hasSel("spl-application-form")) {
+      if (matchesDomain(host, "smartrecruiters.com") || hasSel("spl-application-form")) {
         return {
           id: "smartrecruiters",
           name: "SmartRecruiters",
@@ -188,36 +201,36 @@
       }
 
       // 13. Low-tier & Medium-tier ATS Platforms
-      if (host.includes("workable.com")) {
+      if (matchesDomain(host, "workable.com")) {
         return { id: "workable", name: "Workable", isJobPage: true, rootSelector: "form[data-ui='application-form'], form" };
       }
-      if (host.includes("breezy.hr")) {
+      if (matchesDomain(host, "breezy.hr")) {
         return { id: "breezy", name: "Breezy HR", isJobPage: true, rootSelector: "form.application-form, form" };
       }
-      if (host.includes("recruitee.com")) {
+      if (matchesDomain(host, "recruitee.com")) {
         return { id: "recruitee", name: "Recruitee", isJobPage: true, rootSelector: "form[data-testid='offer-application-form'], form" };
       }
-      if (host.includes("bamboohr.com")) {
+      if (matchesDomain(host, "bamboohr.com")) {
         return { id: "bamboohr", name: "BambooHR", isJobPage: true, rootSelector: "form[action*='careers'], form" };
       }
-      if (host.includes("teamtailor.com")) {
+      if (matchesDomain(host, "teamtailor.com")) {
         return { id: "teamtailor", name: "Teamtailor", isJobPage: true, rootSelector: "form[action*='applications'], form" };
       }
-      if (host.includes("rippling.com")) {
+      if (matchesDomain(host, "rippling.com")) {
         return { id: "rippling", name: "Rippling ATS", isJobPage: true, rootSelector: "form, main" };
       }
-      if (host.includes("pinpointhq.com")) {
+      if (matchesDomain(host, "pinpointhq.com")) {
         return { id: "pinpoint", name: "Pinpoint", isJobPage: true, rootSelector: "form.application-form, form" };
       }
-      if (host.includes("applytojob.com") || host.includes("jazzhr.com") || host.includes("jazz.co")) {
+      if (matchesDomain(host, "applytojob.com") || matchesDomain(host, "jazzhr.com") || matchesDomain(host, "jazz.co")) {
         return { id: "jazzhr", name: "JazzHR", isJobPage: true, rootSelector: "#resumator-apply-form, form" };
       }
 
       // 14. Enterprise ATS (iCIMS, Oracle / Taleo)
-      if (host.includes("icims.com")) {
+      if (matchesDomain(host, "icims.com")) {
         return { id: "icims", name: "iCIMS", isJobPage: true, rootSelector: "#iCIMS_MainForm, form" };
       }
-      if (host.includes("oraclecloud.com") || host.includes("taleo.net")) {
+      if (matchesDomain(host, "oraclecloud.com") || matchesDomain(host, "taleo.net")) {
         return { id: "oracle", name: "Oracle / Taleo", isJobPage: true, rootSelector: "form" };
       }
 

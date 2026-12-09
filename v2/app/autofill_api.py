@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
@@ -17,10 +18,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.adapter_runtime import detect_platform
-from app.answer_vault import FieldRequest, ResolutionStatus
+from app.answer_vault import SENSITIVE_KEYS, FieldRequest, ResolutionStatus
 from app.db import get_db
 from app.dedup import canonical_id, fingerprint, link_if_duplicate
-from app.form_engine import _normalize_option, _score_best_option
+from app.form_engine import (
+    _normalize_option,
+    _score_best_option,
+    classify_legal_screening_key,
+    is_sensitive_legal_topic,
+)
 from app.greenhouse_form import shared_answer_key
 from app.models import AnswerPolicy, Application, Job, PipelineStage
 from app.portal_mappings import match_portal_for_url
@@ -34,6 +40,48 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/autofill", tags=["autofill"], dependencies=[Depends(require_api_key)])
 DbSession = Annotated[Session, Depends(get_db)]
+
+_MAX_EVALUATE_FIELDS = 500
+_NON_CANDIDATE_CONTEXT_RE = re.compile(
+    r"\b(?:supervisor|manager|referee|reference|emergency|spouse|partner|parent|guardian|"
+    r"relative|witness|recommender|employer|company|organization|organisation|"
+    r"school|university|college|institution)\b",
+    re.IGNORECASE,
+)
+_SKIPPED_UPLOAD_KEYS = frozenset({
+    "resume",
+    "_systemfield_resume",
+    "_systemfield_cover_letter",
+    "resume_file",
+    "cover_letter_file",
+    "cv",
+})
+_CONSENT_FALLBACK_KEYS = frozenset({
+    "terms_consent",
+    "agreement_consent",
+    "general_consent",
+    "terms_agreement",
+    "disclaimer_and_consent",
+    "declaration_consent",
+})
+_CANDIDATE_CONTACT_KEYS = frozenset({
+    "first_name",
+    "firstname",
+    "last_name",
+    "lastname",
+    "full_name",
+    "fullname",
+    "name",
+    "email",
+    "phone",
+    "mobile",
+    "linkedin",
+    "linkedin_url",
+    "github",
+    "github_url",
+    "website",
+    "website_url",
+})
 
 
 class FieldDescriptorIn(BaseModel):
@@ -126,11 +174,25 @@ def _match_option(val: Any, options: list[str]) -> tuple[str | None, float]:
 @router.post("/evaluate", response_model=EvaluateFormOut)
 def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateFormOut:
     """Evaluate DOM fields extracted by the extension against verified profile, vault, and Truth Guard."""
+    if len(payload.fields) > _MAX_EVALUATE_FIELDS:
+        raise HTTPException(422, f"fields count exceeds maximum of {_MAX_EVALUATE_FIELDS}")
+
+    raw_url = (payload.url or "").strip()
+    if raw_url:
+        parsed_url = urlparse(raw_url)
+        if (
+            parsed_url.scheme.lower() not in {"http", "https"}
+            or not parsed_url.netloc
+            or parsed_url.username
+            or parsed_url.password
+        ):
+            raise HTTPException(422, "url must be a valid http(s) URL without embedded credentials")
+
     vp = verified_profile(db)
-    portal = match_portal_for_url(payload.url) if payload.url else None
+    portal = match_portal_for_url(raw_url) if raw_url else None
     effective_platform = payload.platform
-    if (not effective_platform or effective_platform == "generic") and payload.url:
-        effective_platform = portal.ats_platform if portal is not None else detect_platform(payload.url)
+    if (not effective_platform or effective_platform == "generic") and raw_url:
+        effective_platform = portal.ats_platform if portal is not None else detect_platform(raw_url)
 
     scopes: list[str] = []
     if effective_platform and effective_platform != "generic":
@@ -155,58 +217,72 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
             cat = catalog_classify(label) or catalog_classify(probe)
             if cat:
                 canonical_key = cat.get("canonical_key")
+        legal_key = classify_legal_screening_key(probe)
+        if legal_key and (not canonical_key or canonical_key in _CONSENT_FALLBACK_KEYS):
+            canonical_key = legal_key
 
         low = probe.lower()
         val: Any = None
         source = "unmatched"
         conf = 0.0
         ctype_low = (f.control_type or "").strip().lower()
+        is_third_party = bool(_NON_CANDIDATE_CONTEXT_RE.search(low))
+        is_sensitive = bool(
+            is_sensitive_legal_topic(probe)
+            or legal_key
+            or (canonical_key and canonical_key.strip().lower() in SENSITIVE_KEYS)
+        )
 
         if ctype_low == "file":
             source = "file_input_skipped"
-        elif "first name" in low or low == "first" or f.name in {"firstName", "first_name"}:
+        elif not is_third_party and ("first name" in low or low == "first" or f.name in {"firstName", "first_name"}):
             if contact.get("first_name"):
                 val = contact["first_name"]
                 source = "verified_profile:first_name"
                 conf = 1.0
-        elif "last name" in low or low == "last" or f.name in {"lastName", "last_name"}:
+        elif not is_third_party and ("last name" in low or low == "last" or f.name in {"lastName", "last_name"}):
             if contact.get("last_name"):
                 val = contact["last_name"]
                 source = "verified_profile:last_name"
                 conf = 1.0
-        elif low in {"name", "full name", "your name"} or "full name" in low:
+        elif not is_third_party and (low in {"name", "full name", "your name"} or "full name" in low):
             if vp.full_name:
                 val = vp.full_name
                 source = "verified_profile:full_name"
                 conf = 1.0
-        elif "email" in low:
+        elif not is_third_party and "email" in low:
             if contact.get("email"):
                 val = contact["email"]
                 source = "verified_profile:email"
                 conf = 1.0
-        elif "phone" in low or "mobile" in low:
+        elif not is_third_party and ("phone" in low or "mobile" in low):
             if contact.get("phone"):
                 val = contact["phone"]
                 source = "verified_profile:phone"
                 conf = 1.0
-        elif "linkedin" in low and (contact.get("linkedin_url") or contact.get("linkedin")):
+        elif not is_third_party and "linkedin" in low and (contact.get("linkedin_url") or contact.get("linkedin")):
             val = contact.get("linkedin_url") or contact.get("linkedin")
             source = "verified_profile:linkedin"
             conf = 1.0
-        elif "github" in low and (contact.get("github_url") or contact.get("github")):
+        elif not is_third_party and "github" in low and (contact.get("github_url") or contact.get("github")):
             val = contact.get("github_url") or contact.get("github")
             source = "verified_profile:github"
             conf = 1.0
-        elif ("website" in low or "portfolio" in low) and (contact.get("website_url") or contact.get("website")):
+        elif not is_third_party and ("website" in low or "portfolio" in low) and (contact.get("website_url") or contact.get("website")):
             val = contact.get("website_url") or contact.get("website")
             source = "verified_profile:website"
             conf = 1.0
 
         if val is None and ctype_low != "file":
             for lookup_key in dict.fromkeys(k for k in (canonical_key, f.name, f.id) if k):
-                if lookup_key.strip().lower() in {"resume", "_systemfield_resume", "_systemfield_cover_letter", "resume_file", "cv"}:
+                norm_lookup = lookup_key.strip().lower()
+                if norm_lookup in _SKIPPED_UPLOAD_KEYS:
                     continue
-                resolved = vault.resolve(FieldRequest(key=lookup_key))
+                if is_third_party and norm_lookup in _CANDIDATE_CONTACT_KEYS:
+                    continue
+                if is_sensitive and norm_lookup in _CONSENT_FALLBACK_KEYS:
+                    continue
+                resolved = vault.resolve(FieldRequest(key=lookup_key, sensitive=is_sensitive))
                 if resolved.status == ResolutionStatus.RESOLVED:
                     val = resolved.value
                     source = f"answer_vault:{lookup_key}"
@@ -235,9 +311,16 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
     if answer_map and audit_form_answers(answer_map, vp, labels=label_map):
         sanitized, _corrections = enforce_answer_truthfulness(answer_map, vp, labels=label_map)
         for item, (_f, _lbl, fkey) in zip(answers, field_specs, strict=True):
-            if fkey in sanitized and sanitized[fkey] != item.value:
+            if fkey not in sanitized:
+                item.value = None
+                item.matched_option = None
+                item.confidence = 0.0
+                item.source = f"truth_guard:{item.source}"
+                item.review_required = True
+            elif sanitized[fkey] != item.value:
                 item.value = sanitized[fkey]
                 item.source = f"truth_guard:{item.source}"
+                item.review_required = True
 
     matched_count = 0
     for item, (f, _lbl, _fkey) in zip(answers, field_specs, strict=True):
@@ -250,12 +333,12 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
                     item.review_required = True
                 else:
                     item.confidence = min(item.confidence or 1.0, opt_conf)
-                    item.review_required = item.confidence < 0.9
+                    item.review_required = item.review_required or (item.confidence < 0.9)
             if item.value is not None and (not f.options or item.matched_option is not None):
                 matched_count += 1
 
     return EvaluateFormOut(
-        url=payload.url,
+        url=raw_url,
         platform=effective_platform,
         fields_evaluated=len(payload.fields),
         fields_matched=matched_count,
@@ -266,14 +349,28 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
 @router.post("/log-application")
 def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[str, Any]:
     """Log an application completed through the extension into HunterXJob SQLite DB."""
-    parsed = urlparse((payload.url or "").strip())
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise HTTPException(422, "url must be a valid http(s) URL")
-    host = parsed.netloc.lower()
+    title = (payload.title or "").strip()
+    company = (payload.company or "").strip()
+    if not title or not company:
+        raise HTTPException(422, "title and company must be non-empty")
+    if payload.fields_filled_count < 0:
+        raise HTTPException(422, "fields_filled_count must be non-negative")
+
+    raw_url = (payload.url or "").strip()
+    parsed = urlparse(raw_url)
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+    ):
+        raise HTTPException(422, "url must be a valid http(s) URL without embedded credentials")
+    host = (parsed.hostname or parsed.netloc).lower()
     path = parsed.path.strip("/") or "applied"
+    safe_path = re.sub(r"[^A-Za-z0-9._-]+", "_", path).strip("_") or "applied"
     normalized = f"{host}/{path}?{parsed.query}" if parsed.query else f"{host}/{path}"
     url_digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
-    external_id = f"ext_{host}_{path[:28]}_{url_digest}"
+    external_id = f"ext_{host}_{safe_path[:28]}_{url_digest}"
     cid = canonical_id("extension", host, external_id)
 
     # Check if job already exists
@@ -284,19 +381,19 @@ def log_external_application(payload: LogApplicationIn, db: DbSession) -> dict[s
     ).scalar_one_or_none()
 
     if not job:
-        portal = match_portal_for_url(payload.url, payload.company)
+        portal = match_portal_for_url(raw_url, company)
         effective_platform = payload.platform
-        if (not effective_platform or effective_platform in {"generic", "extension"}) and payload.url:
-            effective_platform = portal.ats_platform if portal is not None else detect_platform(payload.url)
+        if (not effective_platform or effective_platform in {"generic", "extension"}) and raw_url:
+            effective_platform = portal.ats_platform if portal is not None else detect_platform(raw_url)
         job = Job(
             source="extension",
             board=host,
             canonical_id=cid,
             external_id=external_id,
-            title=payload.title,
-            company=payload.company,
-            location=payload.location or "",
-            url=payload.url,
+            title=title,
+            company=company,
+            location=(payload.location or "").strip(),
+            url=raw_url,
             platform=effective_platform,
             stage=PipelineStage.confirmed.value,
         )

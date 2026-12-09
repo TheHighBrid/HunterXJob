@@ -1,6 +1,7 @@
 """Tests for the HunterXJob Autofill Extension API and portable bundle."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -200,6 +201,76 @@ def test_autofill_log_application_validates_url_and_avoids_query_collisions(clie
     )
     assert r1.status_code == 200 and r2.status_code == 200
     assert r1.json()["job_id"] != r2.json()["job_id"]
+
+
+def test_autofill_evaluate_skips_third_party_contact_and_enforces_truth_guard(client_env):
+    # Inject a toxic consent fallback and an unverified CPA claim in AnswerPolicy via direct DB access
+    from app.models import AnswerPolicy as APModel
+
+    # Reuse the overridden DB session from client_env
+    get_db_override = app.dependency_overrides[get_db]
+    gen = get_db_override()
+    db = next(gen)
+    try:
+        db.add(APModel(key="terms_consent", value="Yes", source="user", scope="global", confidence=1.0))
+        db.add(APModel(key="cpa_designation", value="Yes", source="user", scope="global", confidence=1.0))
+        db.commit()
+    finally:
+        with contextlib.suppress(StopIteration):
+            next(gen)
+
+    payload = {
+        "url": "https://boards.greenhouse.io/acme/jobs/123",
+        "platform": "greenhouse",
+        "fields": [
+            {"id": "sup_fname", "name": "first_name", "label": "Supervisor First Name", "control_type": "text", "options": []},
+            {"id": "ref_email", "name": "email", "label": "Reference Email Address", "control_type": "email", "options": []},
+            {"id": "comp_web", "name": "website", "label": "Company Website", "control_type": "url", "options": []},
+            {"id": "criminal", "name": "terms_consent", "label": "Have you ever been convicted of a felony?", "control_type": "radio", "options": ["Yes", "No"]},
+            {"id": "cpa_q", "name": "cpa_designation", "label": "Do you hold an active CPA designation?", "control_type": "radio", "options": ["Yes", "No"]},
+        ],
+    }
+    res = client_env.post("/api/autofill/evaluate", json=payload, headers=HEADERS)
+    assert res.status_code == 200
+    answers = {a["field_id"]: a for a in res.json()["answers"]}
+
+    assert answers["sup_fname"]["value"] is None
+    assert answers["ref_email"]["value"] is None
+    assert answers["comp_web"]["value"] is None
+    assert answers["criminal"]["value"] is None
+    assert answers["cpa_q"]["value"] == "No"
+    assert answers["cpa_q"]["matched_option"] == "No"
+    assert answers["cpa_q"]["source"].startswith("truth_guard:")
+    assert answers["cpa_q"]["review_required"] is True
+
+
+def test_autofill_evaluate_and_log_application_reject_unsafe_inputs(client_env):
+    for bad_url in ("javascript:alert(1)", "https://user:secret@example.com/job/1", "not-a-url"):
+        res = client_env.post(
+            "/api/autofill/evaluate",
+            json={"url": bad_url, "fields": []},
+            headers=HEADERS,
+        )
+        assert res.status_code == 422
+
+    too_many = client_env.post(
+        "/api/autofill/evaluate",
+        json={
+            "url": "https://boards.greenhouse.io/acme/jobs/123",
+            "fields": [{"id": f"f{i}", "label": f"Field {i}"} for i in range(501)],
+        },
+        headers=HEADERS,
+    )
+    assert too_many.status_code == 422
+
+    for bad_log in (
+        {"title": "   ", "company": "Acme", "url": "https://example.com/job/1"},
+        {"title": "Analyst", "company": "", "url": "https://example.com/job/1"},
+        {"title": "Analyst", "company": "Acme", "url": "https://example.com/job/1", "fields_filled_count": -1},
+        {"title": "Analyst", "company": "Acme", "url": "https://user:secret@example.com/job/1"},
+    ):
+        res = client_env.post("/api/autofill/log-application", json=bad_log, headers=HEADERS)
+        assert res.status_code == 422
 
 
 _LOCAL_EXTENSION_PROFILE = Path(__file__).resolve().parent.parent.parent / "extension" / "data" / "default_profile.json"
