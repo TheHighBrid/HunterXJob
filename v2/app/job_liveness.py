@@ -188,8 +188,8 @@ def _ashby_probe(http: httpx.Client, job: Job) -> Observation:
 
 
 def _page_probe(http: httpx.Client, job: Job) -> Observation:
-    url = job.url or ""
-    if not url.startswith("https://"):
+    url = (job.url or "").strip()
+    if not url.lower().startswith("https://"):
         return Observation(UNKNOWN, "unsupported_url", None, "posting URL is not https; not checked")
     try:
         response = safe_https_get(http, url, headers={"Accept": "text/html", "User-Agent": USER_AGENT})

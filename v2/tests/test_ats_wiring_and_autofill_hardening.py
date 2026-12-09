@@ -222,9 +222,24 @@ def test_workday_host_preservation_and_cxs_parsing():
     ref = parse_workday_ref(url)
     assert ref is not None
     assert ref.host == "acme.wd3.myworkdayjobs.com"
-    assert ref.cxs_job_url == "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/Acme_Ext/job/R42"
+    assert ref.cxs_job_url == "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/Acme_Ext/job/Ottawa-ON/Risk-Lead_R42"
     rebuilt = WorkdayJobRef(tenant=ref.tenant, company=ref.company, posting_id=ref.posting_id, host=ref.host)
     assert rebuilt.page_url == "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job/R42"
+    assert rebuilt.cxs_job_url == "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/Acme_Ext/job/R42"
+
+    apply_ref = parse_workday_ref(f"{url}/apply/")
+    assert apply_ref is not None
+    assert apply_ref.cxs_job_url == "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/Acme_Ext/job/Ottawa-ON/Risk-Lead_R42"
+    assert apply_ref.apply_url == "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job/Ottawa-ON/Risk-Lead_R42/apply"
+
+    # Traversal, encoded dot-segments, and incomplete /job paths fall back to /job/<posting_id>
+    for bad_url in (
+        "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job/../../secret",
+        "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job/%2e%2e/secret",
+        "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Ext/job",
+    ):
+        bad_ref = WorkdayJobRef("acme", "Acme_Ext", "R42", url=bad_url, host="acme.wd3.myworkdayjobs.com")
+        assert bad_ref.cxs_job_url == "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/Acme_Ext/job/R42"
 
     mapped_job = types.SimpleNamespace(url="https://mastercard.wd1.myworkdayjobs.com/en-US/Mastercard/job/99", company="Mastercard", source="")
     mapped_ref = workday_ref_for_job(mapped_job)
@@ -517,10 +532,16 @@ def test_workday_board_ref_platform_spoofing_and_settings_wiring(api_env):
     from app.adapter_runtime import detect_platform
     from app.workday_form import WorkdayJobRef, workday_ref_for_job
 
-    # Workday discovery stores board="tenant:site"; fallback ref parsing must split on ":"
+    # Workday discovery stores board="tenant:site" (or "tenant:cluster:site"); fallback ref parsing handles both
     discovered_wd = types.SimpleNamespace(source="workday", board="rbc:rbcglobal1", external_id="R-555", url="")
     ref = workday_ref_for_job(discovered_wd)
     assert ref == WorkdayJobRef(tenant="rbc", company="rbcglobal1", posting_id="R-555")
+
+    clustered_wd = types.SimpleNamespace(source="workday", board="rbc:wd3:rbcglobal1", external_id="R-556", url="")
+    clustered_ref = workday_ref_for_job(clustered_wd)
+    assert clustered_ref == WorkdayJobRef(
+        tenant="rbc", company="rbcglobal1", posting_id="R-556", host="rbc.wd3.myworkdayjobs.com"
+    )
 
     with pytest.raises(ValueError, match="invalid Workday company/site"):
         WorkdayJobRef(tenant="rbc", company="../evil", posting_id="R-555")

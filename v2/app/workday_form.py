@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlunparse
 
 import httpx
 
@@ -81,16 +81,47 @@ class WorkdayJobRef:
 
     @property
     def apply_url(self) -> str:
-        return f"{self.page_url}/apply" if not self.page_url.endswith("/apply") else self.page_url
+        parsed = urlparse(self.page_url)
+        path = parsed.path.rstrip("/")
+        if not path.lower().endswith("/apply"):
+            path = f"{path}/apply"
+        return urlunparse(parsed._replace(path=path))
 
     @property
     def cxs_job_url(self) -> str:
+        # Workday CXS needs the full external path (/job/<location>/<slug>_<id>), not just the id.
+        if self.url:
+            ext = _safe_cxs_external_path(self.url, company=self.company)
+            if ext is not None:
+                return f"https://{self.effective_host}/wday/cxs/{self.tenant}/{self.company}/{ext}"
         return f"https://{self.effective_host}/wday/cxs/{self.tenant}/{self.company}/job/{self.posting_id}"
 
     @property
     def vault_scopes(self) -> list[str]:
         t = self.tenant.lower()
         return [f"workday:{t}", f"workday:{t}:{self.posting_id}"]
+
+
+def _safe_cxs_external_path(url: str, *, company: str = "") -> str | None:
+    """Extract a traversal-safe Workday external job path (``job/...``) from ``url``."""
+    parts = [p for p in urlparse(url).path.split("/") if p]
+    if parts and parts[-1].lower() == "apply":
+        parts = parts[:-1]
+    if "job" not in parts:
+        return None
+    idx = parts.index("job")
+    if company.lower() == "job" and idx + 1 < len(parts) and parts[idx + 1] == "job":
+        idx += 1
+    tail = parts[idx:]
+    if len(tail) < 2:
+        return None
+    for seg in tail:
+        decoded = unquote(seg)
+        if not decoded or decoded in (".", "..") or "/" in decoded or "\\" in decoded:
+            return None
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+            return None
+    return "/".join(tail)
 
 
 def parse_workday_ref(url: str) -> WorkdayJobRef | None:
@@ -149,14 +180,19 @@ def workday_ref_for_job(job: Any) -> WorkdayJobRef | None:
     source = (getattr(job, "source", "") or "").lower()
     if source == "workday":
         raw_board = str(getattr(job, "board", None) or "").strip()
-        if ":" in raw_board:
+        cluster_host = ""
+        if raw_board.count(":") == 2:
+            tenant, cluster, site = raw_board.split(":", 2)
+            if re.fullmatch(r"[A-Za-z0-9-]+", cluster) and _SLUG_RE.match(tenant):
+                cluster_host = f"{tenant}.{cluster}.myworkdayjobs.com"
+        elif ":" in raw_board:
             tenant, site = raw_board.split(":", 1)
         else:
             tenant = raw_board or str(getattr(job, "company", None) or "").strip() or "company"
             site = tenant
         pid = getattr(job, "external_id", None) or "job"
         try:
-            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=safe_url)
+            return WorkdayJobRef(tenant=tenant, company=site, posting_id=pid, url=safe_url, host=cluster_host)
         except ValueError:
             return None
     return None

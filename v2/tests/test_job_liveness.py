@@ -153,7 +153,42 @@ def test_workday_probe_reads_cxs_posting_endpoint(status, payload, outcome, sign
     observation = probe_posting(job, client=_client(handler))
     assert (observation.outcome, observation.signal) == (outcome, signal)
     assert [(r.method, r.url.host, r.url.path) for r in seen] == [
-        ("GET", "bmo.wd3.myworkdayjobs.com", "/wday/cxs/bmo/External/job/R26001")
+        ("GET", "bmo.wd3.myworkdayjobs.com", "/wday/cxs/bmo/External/job/Ottawa-ON/Fraud-Specialist_R26001")
+    ]
+
+
+def test_workday_probe_falls_back_to_posting_id_without_external_path():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"jobPostingInfo": {"id": "R26001", "title": "Fraud Specialist"}})
+
+    bmo_job = _job(
+        _db(),
+        source="workday",
+        board="bmo:External",
+        external_id="R26001",
+        url="https://careers.bmo.com/apply-without-job-path",
+    )
+    observation = probe_posting(bmo_job, client=_client(handler))
+    assert (observation.outcome, observation.signal) == (LIVE, "ats_api_ok")
+    assert [(r.method, r.url.host, r.url.path) for r in seen] == [
+        ("GET", "bmo.myworkdayjobs.com", "/wday/cxs/bmo/BMO/job/R26001")
+    ]
+
+    seen.clear()
+    wd_job = _job(
+        _db(),
+        source="workday",
+        board="acme:External",
+        external_id="R26001",
+        url="https://careers.acme.example/apply",
+    )
+    observation2 = probe_posting(wd_job, client=_client(handler))
+    assert (observation2.outcome, observation2.signal) == (LIVE, "ats_api_ok")
+    assert [(r.method, r.url.host, r.url.path) for r in seen] == [
+        ("GET", "acme.myworkdayjobs.com", "/wday/cxs/acme/External/job/R26001")
     ]
 
 

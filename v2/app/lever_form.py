@@ -465,7 +465,7 @@ def fetch_lever_page(ref: LeverJobRef, *, client: httpx.Client | None = None, ti
                                   headers={"Accept": "text/html", "User-Agent": USER_AGENT})
     try:
         request = http.build_request("GET", ref.apply_url)
-        if request.method != "GET" or request.url.host != LEVER_JOBS_HOST:
+        if request.method != "GET" or request.url.scheme != "https" or request.url.host != LEVER_JOBS_HOST:
             raise FormFetchError("form_fetch_failed", "refusing non-GET or off-host form request")
         try:
             response = http.send(request)
