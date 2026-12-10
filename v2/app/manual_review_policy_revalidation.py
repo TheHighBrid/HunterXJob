@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -20,6 +21,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.answer_vault import (
+    ALWAYS_HIGH_SENSITIVITY,
+    SENSITIVE_KEYS,
+    SENSITIVITY_CRITICAL,
+    SENSITIVITY_HIGH,
+    TIER1_BOILERPLATE_KEYS,
+    _canonical_key,
+)
 from app.autonomous_material_verification import verify_job_materials_claims
 from app.config import Settings
 from app.decisioning import Decision
@@ -50,12 +59,75 @@ _SUBMISSION_STAGES = frozenset({
 })
 
 
+_DOTTED_POLICY_KEY_RE = re.compile(
+    r"\b(?:legal|screening|eeoc|profile|custom)\.[a-z0-9_]+\b",
+    re.IGNORECASE,
+)
+_TRUSTED_SENSITIVE_SOURCES = frozenset({
+    "user",
+    "policy",
+    "master_policy",
+    "owner",
+    "manual",
+    "interactive_review",
+    "mobile_interactive_review",
+})
+
+
+def _is_valid_policy_row(row: Any, now: datetime) -> bool:
+    """Apply AnswerVault expiry, confidence, and sensitive provenance checks to a policy row."""
+    key = str(getattr(row, "key", "") or "").strip()
+    val = getattr(row, "value", None)
+    if not key or val is None or (isinstance(val, str) and not val.strip()):
+        return False
+
+    expires_at = getattr(row, "expires_at", None)
+    if expires_at is not None:
+        try:
+            exp = datetime.fromisoformat(expires_at.strip()) if isinstance(expires_at, str) else expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=UTC)
+            if exp <= now:
+                return False
+        except (ValueError, TypeError):
+            return False
+
+    canon = _canonical_key(key.split(".")[-1])
+    tier = str(getattr(row, "sensitivity_level", "") or "").strip().lower()
+    is_sensitive = bool(
+        getattr(row, "sensitive", False)
+        or canon in SENSITIVE_KEYS
+        or canon in ALWAYS_HIGH_SENSITIVITY
+        or tier in {SENSITIVITY_HIGH, SENSITIVITY_CRITICAL}
+    )
+    source = str(getattr(row, "source", "user") or "user").strip().lower()
+
+    if is_sensitive and canon not in TIER1_BOILERPLATE_KEYS:
+        if source not in _TRUSTED_SENSITIVE_SOURCES:
+            return False
+    elif canon in TIER1_BOILERPLATE_KEYS and source == "imported":
+        return False
+
+    confidence = getattr(row, "confidence", 1.0)
+    try:
+        conf = float(confidence if confidence is not None else 1.0)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(conf) or not (0.0 <= conf <= 1.0):
+        return False
+
+    min_conf = 0.5 if canon in TIER1_BOILERPLATE_KEYS else (1.0 if is_sensitive else 0.8)
+    return conf >= min_conf
+
+
 def _get_stored_answers(db: Session) -> dict[str, str]:
-    """Fetch all known answers from the answer_policies table."""
+    """Fetch valid, unexpired, provenance-compliant answers from answer_policies."""
     try:
         from app.models import AnswerPolicy
-        rows = db.execute(select(AnswerPolicy.key, AnswerPolicy.value)).all()
-        return {r[0]: r[1] for r in rows if r[0] and r[1]}
+        rows = list(db.execute(select(AnswerPolicy)).scalars().all())
+        rows.sort(key=lambda r: (0 if (r.scope or "global") == "global" else 1, getattr(r, "updated_at", None) or datetime.min.replace(tzinfo=UTC)))
+        now = datetime.now(UTC)
+        return {r.key: r.value for r in rows if _is_valid_policy_row(r, now)}
     except SQLAlchemyError as exc:
         logger.debug("Could not load answer_policies: %s", exc)
         return {}
@@ -299,21 +371,45 @@ def revalidate_single_task(
                 if isinstance(item, dict) and (item.get("canonical_key") or item.get("key"))
             }
             detail_lower = task_detail.lower()
-            matched_key = None
-            for k in stored_answers:
-                if _key_mentioned_in_detail(k, detail_lower) or (
-                    catalog_keys.get(k, "") and catalog_keys.get(k, "").lower() in detail_lower
-                ):
-                    matched_key = k
-                    break
+            stored_lower = {k.lower(): v for k, v in stored_answers.items()}
 
-            if matched_key is not None:
-                matched_val = stored_answers[matched_key]
-                matched_label = catalog_keys.get(matched_key, matched_key)
-                if not _passes_truth_guard(matched_key, matched_val, matched_label, profile):
-                    return _open_result(task, f"Stored answer for {matched_key!r} failed Truth Guard")
-                can_resolve = True
-                resolution_note = f"Answer found in vault for key '{matched_key}'"
+            mentioned_keys: list[str] = []
+            seen_mentioned: set[str] = set()
+            for dm in _DOTTED_POLICY_KEY_RE.findall(detail_lower):
+                if dm not in seen_mentioned:
+                    seen_mentioned.add(dm)
+                    mentioned_keys.append(dm)
+            for ck, clabel in catalog_keys.items():
+                ck_lower = ck.lower()
+                if ck_lower not in seen_mentioned and (
+                    _key_mentioned_in_detail(ck_lower, detail_lower)
+                    or (clabel and clabel.lower() in detail_lower)
+                ):
+                    seen_mentioned.add(ck_lower)
+                    mentioned_keys.append(ck_lower)
+            for k in stored_answers:
+                k_lower = k.lower()
+                if k_lower not in seen_mentioned and _key_mentioned_in_detail(k_lower, detail_lower):
+                    seen_mentioned.add(k_lower)
+                    mentioned_keys.append(k_lower)
+
+            if mentioned_keys:
+                missing_keys: list[str] = []
+                guard_error: str | None = None
+                for mk in mentioned_keys:
+                    matched_val = _lookup_stored_answer(mk, stored_lower)
+                    if matched_val is None:
+                        missing_keys.append(mk)
+                        continue
+                    matched_label = catalog_keys.get(mk, mk)
+                    if not _passes_truth_guard(mk, matched_val, matched_label, profile):
+                        guard_error = f"Stored answer for {mk!r} failed Truth Guard"
+                        break
+                if guard_error is not None:
+                    return _open_result(task, guard_error)
+                if not missing_keys:
+                    can_resolve = True
+                    resolution_note = f"Answer(s) found in vault for {', '.join(mentioned_keys)}"
 
     if can_resolve:
         if kill_switch_engaged(db):

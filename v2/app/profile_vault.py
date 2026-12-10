@@ -56,9 +56,12 @@ def history_key(key: str, label: str = "") -> str | None:
 def _date_parts(value: str | None) -> tuple[str | None, str | None]:
     if not value:
         return None, None
-    year = value[:4]
-    month = _MONTHS[int(value[5:7]) - 1] if len(value) == 7 else None
-    return month, year
+    text = str(value).strip()
+    if match := re.fullmatch(r"(\d{4})-(0[1-9]|1[0-2])", text):
+        return _MONTHS[int(match.group(2)) - 1], match.group(1)
+    if match := re.fullmatch(r"(\d{4})", text):
+        return None, match.group(1)
+    return None, None
 
 
 def _history(prefix: str, index: int, data: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
@@ -123,8 +126,13 @@ def profile_answers(profile: VerifiedProfile) -> dict[str, Any]:
                 answers.setdefault("sponsorship_future_required", "No")
     answers.setdefault("remote_workspace", "Yes")
     answers.setdefault("age_requirement", "Yes")
-    answers.setdefault("commute_ability", "Yes")
-    answers.setdefault("ottawa_commute", "Yes")
+    location_text = str(profile.contact.get("location") or "").lower()
+    if any(
+        term in location_text
+        for term in ("ottawa", "gatineau", "hull", "kanata", "nepean", "orleans", "orléans", "national capital", "outaouais")
+    ):
+        answers.setdefault("commute_ability", "Yes")
+        answers.setdefault("ottawa_commute", "Yes")
     answers.setdefault("work_location_preference", "Remote within Canada")
     answers.setdefault("work_arrangement_nonlocal", "Remote")
     answers.setdefault("terms_consent", "Yes")
@@ -136,8 +144,20 @@ def profile_answers(profile: VerifiedProfile) -> dict[str, Any]:
     answers.setdefault("prior_interview", "No")
     answers.setdefault("non_compete", "No")
     answers.setdefault("time_zone", "Eastern Time (US & Canada)")
-    answers.setdefault("language_english", "Fluent / Native")
-    answers.setdefault("language_french", "Bilingual / Professional working proficiency (Canadian French)")
+    for fact in profile.of("language"):
+        lang_name = str(fact.data.get("name") or "").strip().lower()
+        proficiency = str(fact.data.get("proficiency") or "").strip()
+        if "english" in lang_name:
+            answers.setdefault("language_english", "Fluent / Native" if not proficiency or any(
+                t in proficiency.lower() for t in ("native", "fluent", "c1", "c2", "bilingual")
+            ) else proficiency)
+        elif "french" in lang_name or "français" in lang_name:
+            if not proficiency or any(
+                t in proficiency.lower() for t in ("native", "fluent", "professional", "bilingual", "b2", "c1", "c2")
+            ):
+                answers.setdefault("language_french", "Bilingual / Professional working proficiency (Canadian French)")
+            else:
+                answers.setdefault("language_french", proficiency)
     for index, fact in enumerate(jobs[:10]):
         answers.update(_history("employment", index, fact.data, {"company": "employer", "title": "title"}))
         answers[f"employment_{index}_current"] = bool(fact.data.get("current"))

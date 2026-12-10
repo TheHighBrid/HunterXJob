@@ -133,13 +133,17 @@ def _words(text: str) -> list[str]:
     return [word.strip(".'\u2019-").lower() for word in _WORD_RE.findall(text or "") if word.strip(".'\u2019-")]
 
 
+_YM_DATE_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+
+
 def format_date(value: str | None) -> str:
     """'2021-03' -> 'Mar 2021'; '2021' -> '2021'; None -> ''."""
     if not value:
         return ""
-    if len(value) == 7:
-        return f"{_MONTH_NAMES[int(value[5:7]) - 1]} {value[:4]}"
-    return value
+    text = str(value).strip()
+    if match := _YM_DATE_RE.fullmatch(text):
+        return f"{_MONTH_NAMES[int(match.group(2)) - 1]} {match.group(1)}"
+    return text
 
 
 def fact_strings(fact: Fact) -> list[str]:
@@ -326,17 +330,29 @@ UNVERIFIED_CREDENTIAL_PATTERNS = {
     "pmp": re.compile(r"\b(?:pmp|project\s+management\s+professional)\b", re.IGNORECASE),
     "p_eng": re.compile(r"\b(?:p\.?eng|professional\s+engineer)\b", re.IGNORECASE),
     "bar": re.compile(r"\b(?:bar\s+admission|licensed\s+lawyer|licensed\s+attorney)\b", re.IGNORECASE),
-    "security_clearance": re.compile(r"\b(?:security\s+clearance|top\s+secret|secret\s+clearance)\b", re.IGNORECASE),
+    "security_clearance": re.compile(
+        r"\b(?:security\s+clearance|top\s+secret|secret\s+clearance|reliability\s+status|enhanced\s+reliability|"
+        r"cote\s+de\s+fiabilit[eé]|cote\s+de\s+s[eé]curit[eé])\b",
+        re.IGNORECASE,
+    ),
 }
 
 
 _NEGATIVE_ANSWER_RE = re.compile(
-    r"^(?:no\b|false\b|0\b|none\b|n/?a\b|i\s+do\s+not\b|do\s+not\b|don'?t\b|not\s+applicable\b|no\s+clearance\b)",
+    r"^(?:no\b|false\b|0\b|none\b|n/?a\b|i\s+do\s+not\b|do\s+not\b|don'?t\b|not\s+applicable\b|no\s+clearance\b|never\b)",
+    re.IGNORECASE,
+)
+_INLINE_NEGATIVE_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|no\s+clearance|not\s+hold|not\s+have|not\s+licensed|not\s+certified|expired|never)\b",
     re.IGNORECASE,
 )
 _AFFIRMATIVE_ANSWER_EXACT = frozenset({"yes", "true", "1", "i do", "currently hold", "oui"})
+_AFFIRMATIVE_ANSWER_PREFIX_RE = re.compile(
+    r"^(?:yes|oui|true|i\s+do|i\s+hold|i\s+have|currently\s+(?:hold|certified|licensed|active)|active|certified|licensed)\b",
+    re.IGNORECASE,
+)
 _AFFIRMATIVE_CRED_HINT_RE = re.compile(
-    r"\b(?:top\s+secret|secret\s+clearance|reliability\s+status|cpa|cfa|p\.?eng|pmp|bar\s+admission|licensed\s+(?:lawyer|attorney))\b",
+    r"\b(?:top\s+secret|secret\s+clearance|reliability\s+status|enhanced\s+reliability|cpa|cfa|p\.?eng|pmp|bar\s+admission|licensed\s+(?:lawyer|attorney))\b",
     re.IGNORECASE,
 )
 
@@ -380,7 +396,11 @@ def _is_affirmative_credential_answer(val: Any) -> bool:
     val_str = str(val).strip().lower()
     if not val_str or _NEGATIVE_ANSWER_RE.match(val_str):
         return False
-    return val_str in _AFFIRMATIVE_ANSWER_EXACT or bool(_AFFIRMATIVE_CRED_HINT_RE.search(val_str))
+    if val_str in _AFFIRMATIVE_ANSWER_EXACT:
+        return True
+    if _INLINE_NEGATIVE_RE.search(val_str):
+        return False
+    return bool(_AFFIRMATIVE_ANSWER_PREFIX_RE.match(val_str) or _AFFIRMATIVE_CRED_HINT_RE.search(val_str))
 
 
 def _iter_credential_violations(

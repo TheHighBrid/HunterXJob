@@ -214,3 +214,21 @@ def test_v8_tables_and_action_queue_column_mapping(tmp_path):
         db.commit()
         loaded = db.get(ActionQueue, row.id)
         assert loaded is not None and loaded.metadata_json == '{"step":"otp"}'
+
+
+def test_backup_replaces_preexisting_partial_symlink_safely(tmp_path):
+    from app.backup import BACKUP_PREFIX, BACKUP_SUFFIX
+
+    database = _seeded_db(tmp_path)
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do-not-overwrite", encoding="utf-8")
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
+    partial_symlink = backup_dir / f"{BACKUP_PREFIX}{stamp}{BACKUP_SUFFIX}.partial"
+    partial_symlink.symlink_to(victim)
+
+    result = create_backup(database, backup_dir, retention=2, now=now)
+    assert result.path.is_file()
+    assert victim.read_text(encoding="utf-8") == "do-not-overwrite"

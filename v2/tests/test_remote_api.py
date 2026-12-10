@@ -696,3 +696,53 @@ def test_resume_facts_rejects_oversized_payload(env):
     assert res.status_code == 413
 
 
+def test_answers_validation_vault_simulate_review_inbox_naive_dt_and_artifact_symlink(env):
+    from app.models import AnswerPolicy
+
+    client = env["client"]
+
+    # 1. Invalid confidence / blank key rejected before poisoning vault
+    assert client.post("/api/answers", headers=AUTH, json={"key": "   ", "value": "Yes"}).status_code == 422
+    assert client.post("/api/answers", headers=AUTH, json={"key": "salary", "value": "70000", "confidence": 2.0}).status_code == 422
+
+    # 2. /api/vault/simulate reports "review" when sensitive record lacks trusted provenance
+    with env["Session"]() as db:
+        db.add(AnswerPolicy(key="work_authorization_ca", value="Yes", source="generated", sensitive=True))
+        db.commit()
+    sim = client.post(
+        "/api/vault/simulate",
+        headers=AUTH,
+        json={"question": "Are you legally eligible to work in Canada without restrictions?"},
+    )
+    assert sim.status_code == 200
+    assert sim.json()["status"] == "review"
+
+    # 3. Naive ISO received_at on /api/inbox/match does not trigger naive-vs-aware TypeError
+    inbox = client.post(
+        "/api/inbox/match",
+        headers=AUTH,
+        json={
+            "sender": "noreply@greenhouse.io",
+            "subject": "Application received",
+            "body": "Thank you for applying",
+            "received_at": "2026-12-10T10:00:00",
+        },
+    )
+    assert inbox.status_code == 200
+
+    # 4. Symlinked job artifacts pointing outside job_dir are hidden and refused
+    outside = env["tmp"] / "secret.png"
+    outside.write_bytes(b"PNG-SECRET")
+    artifacts_root = env["tmp"] / "artifacts"
+    env["settings"].artifact_dir = str(artifacts_root)
+    job_dir = artifacts_root / "job_job123"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "post_submit.png").symlink_to(outside)
+
+    listing = client.get("/api/jobs/job123/artifacts", headers=AUTH)
+    assert listing.status_code == 200
+    assert listing.json()["artifacts"] == []
+    fetch = client.get("/api/jobs/job123/artifacts/post_submit.png", headers=AUTH)
+    assert fetch.status_code == 404
+
+

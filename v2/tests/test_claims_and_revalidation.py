@@ -469,3 +469,68 @@ def test_default_artifact_dir_consistency():
     assert Settings(_env_file=None).artifact_dir == DEFAULT_ARTIFACT_DIR
     resolved = _resolve_job_artifact_dir(SimpleNamespace(artifact_dir=None), "job-123")
     assert resolved == (Path(DEFAULT_ARTIFACT_DIR).resolve() / "job_job-123")
+
+
+def test_revalidation_enforces_expiry_provenance_confidence_and_all_detail_keys(env):
+    from datetime import UTC, datetime, timedelta
+
+    Session = env["Session"]
+    settings = env["settings"]
+
+    with Session() as db:
+        j1 = Job(
+            id="j-exp",
+            source="test",
+            external_id="j-exp",
+            url="https://example.com/exp",
+            title="Fraud Analyst",
+            company="SafeCo",
+            stage=PipelineStage.needs_review.value,
+        )
+        t1 = ReviewTask(
+            id="t-exp",
+            job_id="j-exp",
+            title="Expired",
+            reason_code="legal_answer_missing",
+            detail="Missing: legal.work_authorization_canada",
+            status="open",
+        )
+        db.add_all([
+            j1,
+            t1,
+            AnswerPolicy(
+                key="legal.work_authorization_canada",
+                value="Yes",
+                source="user",
+                sensitive=True,
+                expires_at=datetime.now(UTC) - timedelta(days=1),
+            ),
+        ])
+        db.commit()
+        assert revalidate_single_task(db, t1, settings=settings)["resolved"] is False
+
+        # Untrusted generated source on sensitive key must also fail
+        row = db.query(AnswerPolicy).filter_by(key="legal.work_authorization_canada").one()
+        row.expires_at = None
+        row.source = "generated"
+        db.commit()
+        assert revalidate_single_task(db, t1, settings=settings)["resolved"] is False
+
+        # Low confidence must also fail
+        row.source = "user"
+        row.confidence = 0.5
+        db.commit()
+        assert revalidate_single_task(db, t1, settings=settings)["resolved"] is False
+
+        # Valid first key still fails when detail names a second unresolved key
+        row.confidence = 1.0
+        t1.detail = "Missing: legal.work_authorization_canada and legal.sponsorship_required"
+        db.commit()
+        assert revalidate_single_task(db, t1, settings=settings)["resolved"] is False
+
+        # Resolving the second key allows revalidation to succeed
+        db.add(AnswerPolicy(key="legal.sponsorship_required", value="No", source="user", sensitive=True))
+        db.commit()
+        out = revalidate_single_task(db, t1, settings=settings)
+        assert out["resolved"] is True
+        assert out["promoted_to_ready"] is True

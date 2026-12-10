@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -325,7 +326,7 @@ class AnswerVault:
             self.put(record)
 
     def put(self, record: AnswerRecord) -> None:
-        if not 0.0 <= record.confidence <= 1.0:
+        if not math.isfinite(record.confidence) or not (0.0 <= record.confidence <= 1.0):
             raise ValueError("confidence must be between 0 and 1")
         self._records[_canonical_key(record.key)] = record
 
@@ -344,11 +345,12 @@ class AnswerVault:
         is_sensitive = request.sensitive if request.sensitive is not None else key in SENSITIVE_KEYS
 
         # Determine sensitivity tier from record or defaults.
-        tier = record.sensitivity_level if record and record.sensitivity_level else None
+        # ALWAYS_HIGH_SENSITIVITY acts as a strict floor regardless of stored tier.
+        tier = record.sensitivity_level.strip().lower() if record and record.sensitivity_level else None
         if not tier:
             tier = SENSITIVITY_HIGH if is_sensitive else SENSITIVITY_LOW
-            if key in ALWAYS_HIGH_SENSITIVITY:
-                tier = SENSITIVITY_HIGH
+        if key in ALWAYS_HIGH_SENSITIVITY and tier not in {SENSITIVITY_HIGH, SENSITIVITY_CRITICAL}:
+            tier = SENSITIVITY_HIGH
 
         if record is None:
             return ResolvedAnswer(

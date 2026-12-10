@@ -162,3 +162,24 @@ def test_form_engine_option_matching_with_different_wording():
         ]
     )
     assert _match_option(ambiguous_ctrl, "Yes") is None
+
+
+def test_answer_vault_always_high_sensitivity_floor_and_finite_confidence():
+    import pytest
+
+    vault = AnswerVault([
+        AnswerRecord(
+            key="work_authorization",
+            value="Yes",
+            source=AnswerSource.GENERATED,
+            sensitivity_level="low",
+            confidence=0.8,
+        ),
+    ])
+    res = vault.resolve(FieldRequest(key="work_authorization", sensitive=False))
+    assert res.status == ResolutionStatus.REVIEW
+    assert res.sensitivity_level == "high"
+    assert "sensitive answer requires explicit user or policy provenance" in res.reason
+
+    with pytest.raises(ValueError, match="confidence must be between 0 and 1"):
+        AnswerVault([AnswerRecord(key="x", value="y", source=AnswerSource.USER, confidence=float("nan"))])

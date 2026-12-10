@@ -246,3 +246,41 @@ def test_dom_history_field_is_filled_from_the_verified_profile():
 def test_import_profile_document_rejects_non_mapping():
     with pytest.raises(ProfileError):
         import_profile_document(memory_db(), ["not", "a", "mapping"], origin="x")
+
+
+def test_consent_aliases_do_not_escalate_to_identity_verification():
+    db = memory_db()
+    upsert_answer(db, key="agreement_consent", value="Yes", source="policy")
+    upsert_answer(db, key="interview_recording_consent", value="No", source="user")
+    vault = load_vault(db, profile=False)
+    assert vault.resolve(FieldRequest(key="identity_verification_consent", sensitive=True)).status is ResolutionStatus.MISSING
+    assert vault.resolve(FieldRequest(key="agreement_consent")).value == "Yes"
+
+
+def test_profile_answers_does_not_invent_french_or_ottawa_and_handles_bad_dates():
+    from app.profile import Fact, VerifiedProfile
+    from app.profile_vault import _date_parts
+
+    assert _date_parts("present") == (None, None)
+    assert _date_parts("2021-13") == (None, None)
+    assert _date_parts("2021-03") == ("March", "2021")
+
+    profile = VerifiedProfile([
+        Fact("contact:first_name", "contact", {"field": "first_name", "value": "Sam"}),
+        Fact("contact:location", "contact", {"field": "location", "value": "Toronto, ON"}),
+        Fact("language:english", "language", {"name": "English", "proficiency": "Native"}),
+    ])
+    answers = profile_answers(profile)
+    assert "language_french" not in answers
+    assert "ottawa_commute" not in answers
+    assert answers["language_english"] == "Fluent / Native"
+
+
+def test_upsert_answer_validates_key_and_confidence():
+    db = memory_db()
+    with pytest.raises(ValueError, match="key"):
+        upsert_answer(db, key="   ", value="Yes")
+    with pytest.raises(ValueError, match="confidence"):
+        upsert_answer(db, key="k", value="Yes", confidence=1.5)
+    with pytest.raises(ValueError, match="confidence"):
+        upsert_answer(db, key="k", value="Yes", confidence=float("nan"))

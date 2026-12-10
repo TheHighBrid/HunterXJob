@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
@@ -106,15 +107,14 @@ _POLICY_KEY_ALIASES: dict[str, tuple[str, ...]] = {
     # Consents & Screenings
     "background_check_consent": ("background_check", "criminal_check_consent", "screening_consent"),
     "criminal_check_consent": ("background_check_consent", "background_check"),
-    "interview_recording_consent": ("recording_consent", "agreement_consent"),
+    "interview_recording_consent": ("recording_consent",),
     "recording_consent": ("interview_recording_consent",),
-    "identity_verification_consent": ("terms_consent", "agreement_consent"),
     "terms_consent": ("disclaimer_and_consent", "terms_agreement", "declaration_consent", "agreement_consent"),
     "disclaimer_and_consent": ("terms_consent", "terms_agreement"),
-    "agreement_consent": ("terms_consent", "terms_agreement", "identity_verification_consent"),
+    "agreement_consent": ("terms_consent", "terms_agreement"),
 
     # Salary acceptance
-    "salary_acceptance": ("working_conditions_acceptance", "agreement_consent"),
+    "salary_acceptance": ("working_conditions_acceptance",),
 
     # Location & Residence
     "located_in_canada": ("reside_in_canada", "canadian_citizen", "country_of_residence", "work_authorization_ca"),
@@ -274,6 +274,12 @@ def upsert_answer(
     fr_label: str | None = None,
     value_type: str | None = None,
 ) -> AnswerPolicy:
+    key = (key or "").strip()
+    if not key:
+        raise ValueError("key must not be empty")
+    scope = (scope or "").strip() or "global"
+    if not math.isfinite(confidence) or not (0.0 <= confidence <= 1.0):
+        raise ValueError("confidence must be between 0 and 1")
     parsed_verification_dt = _parse_dt(verification_date)
     parsed_expires_at = _parse_dt(expires_at)
     normalized_fact_ids = _parse_fact_ids(source_fact_ids)

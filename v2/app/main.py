@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -329,7 +331,16 @@ def list_answers(db: DbSession, scope: str | None = None) -> list[dict[str, obje
 
 @api.post("/api/answers")
 def save_answer(payload: AnswerIn, db: DbSession) -> dict[str, object]:
-    row = upsert_answer(db, **payload.model_dump())
+    data = payload.model_dump()
+    if not str(data.get("key") or "").strip():
+        raise HTTPException(422, "key must not be empty")
+    conf = data.get("confidence", 1.0)
+    if not math.isfinite(conf) or not (0.0 <= conf <= 1.0):
+        raise HTTPException(422, "confidence must be between 0 and 1")
+    try:
+        row = upsert_answer(db, **data)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     return {"id": row.id, "key": row.key, "scope": row.scope, "source": row.source}
 
 
@@ -411,6 +422,9 @@ def simulate_vault_matching(payload: VaultSimulateIn, db: DbSession) -> dict[str
             explanation = f"Matched '{resolved.value}' from key '{req_key}' (source: {resolved.source.value})."
             if matched_option:
                 explanation += f" Selected option '{matched_option}' via {matched_tier}."
+    elif resolved.status == ResolutionStatus.REVIEW:
+        status = "review"
+        explanation = f"Answer for key '{req_key}' requires review: {resolved.reason}."
     else:
         status = "missing"
         explanation = (
@@ -680,14 +694,14 @@ def run_job_autonomous(
 
 @api.post("/api/inbox/match")
 def match_inbox_email(payload: InboxEmailIn, db: DbSession) -> dict[str, object]:
-    from datetime import UTC, datetime
-
     from app.inbox_matcher import EmailMessage, process_inbox_email
 
     dt = None
     if payload.received_at:
         try:
             dt = datetime.fromisoformat(payload.received_at)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
         except ValueError:
             dt = datetime.now(UTC)
 
@@ -789,7 +803,7 @@ def list_job_artifacts(job_id: str, current: CurrentSettings) -> dict[str, objec
     files = []
     if job_dir.is_dir():
         for p in sorted(job_dir.glob("*")):
-            if p.is_file() and not p.name.startswith("."):
+            if p.is_file() and not p.name.startswith(".") and p.resolve().is_relative_to(job_dir):
                 files.append({
                     "name": p.name,
                     "size_bytes": p.stat().st_size,
@@ -807,8 +821,8 @@ def get_job_artifact(job_id: str, artifact_name: str, current: CurrentSettings):
         raise HTTPException(400, "Invalid artifact name requested")
 
     job_dir = _resolve_job_artifact_dir(current, job_id)
-    file_path = job_dir / artifact_name
-    if not file_path.is_file():
+    file_path = (job_dir / artifact_name).resolve()
+    if not file_path.is_relative_to(job_dir) or not file_path.is_file():
         raise HTTPException(404, f"Artifact '{artifact_name}' not found for job {job_id}")
 
     media_types = {

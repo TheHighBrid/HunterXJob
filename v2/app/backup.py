@@ -68,9 +68,11 @@ def create_backup(database: Path, backup_dir: Path, retention: int, now: datetim
     target = backup_dir / f"{BACKUP_PREFIX}{stamp}{BACKUP_SUFFIX}"
     partial = target.with_name(target.name + ".partial")
 
+    partial.unlink(missing_ok=True)
     source = sqlite3.connect(database)
     try:
-        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(partial, open_flags, 0o600)
         os.close(fd)
         destination = sqlite3.connect(partial)
         try:
@@ -78,6 +80,9 @@ def create_backup(database: Path, backup_dir: Path, retention: int, now: datetim
             status = destination.execute("PRAGMA integrity_check").fetchone()[0]
         finally:
             destination.close()
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
     finally:
         source.close()
     if status != "ok":

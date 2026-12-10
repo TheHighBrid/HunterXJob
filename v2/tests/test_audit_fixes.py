@@ -216,3 +216,30 @@ def test_truth_guard_credential_matching_and_type_hints():
     assert len(violations) == 1
     assert "BAR" in violations[0]
 
+
+def test_truth_guard_qualified_affirmative_credentials_and_safe_format_date():
+    from app.truth_guard import format_date
+
+    assert format_date("present") == "present"
+    assert format_date("2021-99") == "2021-99"
+    assert format_date("2021-03") == "Mar 2021"
+
+    profile = VerifiedProfile([Fact("contact", "contact", {"first_name": "Alex", "last_name": "Doe"})])
+    answers = {
+        "cpa_qualified": "Yes, I currently hold this designation",
+        "pmp_active": "Yes - active",
+        "reliability_q": "Yes",
+        "cpa_negative": "No, I do not hold a CPA",
+    }
+    labels = {
+        "cpa_qualified": "Do you hold a CPA designation?",
+        "pmp_active": "Do you hold a PMP certification?",
+        "reliability_q": "Do you currently hold Reliability Status?",
+        "cpa_negative": "Do you hold a CPA designation?",
+    }
+    violations = audit_form_answers(answers, profile, labels=labels)
+    assert len(violations) == 3
+    assert any("cpa_qualified" in v for v in violations)
+    assert any("pmp_active" in v for v in violations)
+    assert any("reliability_q" in v for v in violations)
+
