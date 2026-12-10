@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden extension safety/XSS/URL guards and v2/app/autofill_api.py Truth Guard enforcement",
+  "active_task": "Harden autonomous_loop.py and knowledge_book.py safety gates, Truth Guard fail-closed enforcement, and path/input guards",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/extension-and-autofill-api-safety",
-  "commit": "128f23014086645bdf4f0410c3fc7453e260f50d",
-  "description": "Harden v2/app/autofill_api.py (Truth Guard review_required/deletion enforcement, third-party contact and company-website exclusion, sensitive legal/screening protection, URL/payload validation) and extension/ (daemonUrl origin/protocol validation preventing API key exfiltration over non-private HTTP, DOM XSS elimination via textContent/single-quote escaping, CSS selector escaping fallback, prototype-safe vault lookup, sensitive/legal/EEO Truth Guard parity, field_id matching in applyEvaluatedAnswers, domain suffix matching in detectors.js, and runtime message/tab-injection hardening).",
-  "started_at": "2026-12-08T22:40:00-05:00",
-  "last_updated": "2026-12-08T22:55:00-05:00",
+  "branch": "fix/autonomous-loop-and-knowledge-book-safety",
+  "commit": "7829b8580399e18cb1a095f79f50165d82420c33",
+  "description": "Enforce duplicate/terminal-stage guards in AutonomousRunner.run_job_async, post-correction Truth Guard fail-closed check, live PDF render fail-closed guard, job_dir path containment, safe JSON serialization, and KnowledgeBook non-inference on sensitive/legal/EEO controls (blocking single-option consent auto-accept, terms_consent/recording_consent hijack on sensitive topics, consent checkbox fallback, and LLM/heuristic guessing on sensitive/legal fields), plus ResumeFactsIn size cap and material_store path safety.",
+  "started_at": "2026-12-10T13:40:00-05:00",
+  "last_updated": "2026-12-10T13:51:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-08T22:40:00-05:00",
-      "note": "Created branch fix/extension-and-autofill-api-safety and audited extension/ and v2/app/autofill_api.py for XSS, SSRF/API-key exfiltration, Truth Guard bypasses, and DOM selector safety."
+      "timestamp": "2026-12-10T13:40:00-05:00",
+      "note": "Verified baseline (v2 pytest 918 passed / 1 skipped / 8 deselected, ruff 0 errors, bandit 0 issues; mobile tsc + 99 jest tests passed). Created branch fix/autonomous-loop-and-knowledge-book-safety and audited autonomous_loop.py, knowledge_book.py, main.py, and material_store.py."
     },
     {
-      "timestamp": "2026-12-08T22:55:00-05:00",
-      "note": "Landed 128f230 on fix/extension-and-autofill-api-safety: hardened v2/app/autofill_api.py (third-party contact/company-website guard, sensitive legal/screening FieldRequest(sensitive=True) and consent-fallback block, Truth Guard review_required/deletion enforcement, URL/fields/title/company validation) and extension/ (added daemon_url.js normalizeDaemonUrl guard across content/popup/options, replaced innerHTML with safe DOM construction in autofill_engine/floating_hud/popup/options, exact domain suffix matching in detectors.js, prototype-safe vault lookup + PMP/EEO/legal Truth Guard parity + escapeCssSelectorValue + field_id-first pairing in autofill_engine.js, runtime sender/tab checks in content.js/service_worker.js). Verified targeted tests (50 passed, 1 skipped), full v2 pytest -q (918 passed, 1 skipped, 8 deselected), ruff check (0 errors), bandit (0 issues), compileall, and node -c on all extension JS files."
+      "timestamp": "2026-12-10T13:51:00-05:00",
+      "note": "Landed 7829b85 on fix/autonomous-loop-and-knowledge-book-safety: hardened KnowledgeBook (blocked terms_consent/recording_consent hijacking on criminal/sensitive topics, blocked single_option_acknowledgment on sensitive legal topics, blocked checkbox auto-agree and LLM/heuristic guessing on sensitive/legal/EEO/policy-held fields, added screening-resolver fallback when vault-key options don't match), AutonomousRunner (duplicate_guard + closed/terminal stage checks in run_job_async, post-correction audit_form_answers fail-closed check, live PDF render fail-closed guard, job_dir path containment, empty blacklist filtering, safe json.dumps, terminal-stage dry-run preservation), main.py (512KB cap on PUT /api/resume-facts), material_store.py (application_id path traversal guard), and .gitignore (extension/data/default_profile.json). Verified full v2 pytest (923 passed, 1 skipped, 8 deselected), test_remote_api.py (34 passed), ruff (All checks passed), bandit (0 issues), compileall, and mobile api:check."
     }
   ]
 }
