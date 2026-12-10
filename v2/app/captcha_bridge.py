@@ -34,19 +34,18 @@ class CaptchaChallenge:
 
 CAPTCHA_DETECT_JS = r"""
 () => {
-  // 1. Google reCAPTCHA
+  const isInvisibleRecaptcha = !!(
+    document.querySelector('iframe[src*="recaptcha"][src*="size=invisible"]') ||
+    document.querySelector('.g-recaptcha[data-size="invisible"]')
+  );
+
+  // 1. Google reCAPTCHA (skip invisible v3/Enterprise badges, but continue checking other widgets)
   const recaptchaEl = document.querySelector('[name="g-recaptcha-response"], .g-recaptcha, iframe[src*="recaptcha"]');
-  if (recaptchaEl) {
-    // Invisible reCAPTCHA v3 / Enterprise badges execute automatically on form submit
-    const isInvisible = !!(
-      document.querySelector('iframe[src*="recaptcha"][src*="size=invisible"]') ||
-      document.querySelector('.g-recaptcha[data-size="invisible"]')
-    );
-    if (isInvisible) {
-      return { detected: false };
-    }
+  if (recaptchaEl && !isInvisibleRecaptcha) {
     const sitekey = recaptchaEl.getAttribute('data-sitekey') ||
-                    (document.querySelector('[data-sitekey]') ? document.querySelector('[data-sitekey]').getAttribute('data-sitekey') : null);
+                    (document.querySelector('.g-recaptcha[data-sitekey], [data-sitekey]')
+                      ? document.querySelector('.g-recaptcha[data-sitekey], [data-sitekey]').getAttribute('data-sitekey')
+                      : null);
     const resp = document.querySelector('[name="g-recaptcha-response"]');
     const token = resp ? resp.value : null;
     return {
@@ -62,8 +61,9 @@ CAPTCHA_DETECT_JS = r"""
   // 2. hCaptcha
   const hcaptchaEl = document.querySelector('[name="h-captcha-response"], .h-captcha, iframe[src*="hcaptcha"]');
   if (hcaptchaEl) {
+    const fallbackEl = document.querySelector('.h-captcha[data-sitekey]') || document.querySelector('[data-sitekey]');
     const sitekey = hcaptchaEl.getAttribute('data-sitekey') ||
-                    (document.querySelector('[data-sitekey]') ? document.querySelector('[data-sitekey]').getAttribute('data-sitekey') : null);
+                    (fallbackEl ? fallbackEl.getAttribute('data-sitekey') : null);
     const resp = document.querySelector('[name="h-captcha-response"]');
     const token = resp ? resp.value : null;
     return {
@@ -79,8 +79,9 @@ CAPTCHA_DETECT_JS = r"""
   // 3. Cloudflare Turnstile
   const turnstileEl = document.querySelector('[name="cf-turnstile-response"], .cf-turnstile, iframe[src*="challenges.cloudflare.com"]');
   if (turnstileEl) {
+    const fallbackEl = document.querySelector('.cf-turnstile[data-sitekey]') || document.querySelector('[data-sitekey]');
     const sitekey = turnstileEl.getAttribute('data-sitekey') ||
-                    (document.querySelector('[data-sitekey]') ? document.querySelector('[data-sitekey]').getAttribute('data-sitekey') : null);
+                    (fallbackEl ? fallbackEl.getAttribute('data-sitekey') : null);
     const resp = document.querySelector('[name="cf-turnstile-response"]');
     const token = resp ? resp.value : null;
     return {
@@ -115,21 +116,32 @@ class MockCaptchaSolver:
         return self.token
 
 
-async def detect_captcha(page: Any) -> CaptchaChallenge:
-    """Scan the page DOM for known CAPTCHA elements and sitekeys."""
+async def detect_captcha_with_status(page: Any) -> tuple[CaptchaChallenge, bool]:
+    """Scan the page DOM for known CAPTCHA elements and report whether evaluation succeeded."""
     try:
         data = await page.evaluate(CAPTCHA_DETECT_JS)
-        return CaptchaChallenge(
-            detected=bool(data.get("detected")),
-            captcha_type=data.get("captcha_type"),
-            sitekey=data.get("sitekey"),
-            selector=data.get("selector"),
-            resolved=bool(data.get("resolved")),
-            response_token=data.get("response_token"),
+        if not isinstance(data, dict):
+            return CaptchaChallenge(detected=False), False
+        return (
+            CaptchaChallenge(
+                detected=bool(data.get("detected")),
+                captcha_type=data.get("captcha_type"),
+                sitekey=data.get("sitekey"),
+                selector=data.get("selector"),
+                resolved=bool(data.get("resolved")),
+                response_token=data.get("response_token"),
+            ),
+            True,
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("Captcha detection error: %s", exc)
-        return CaptchaChallenge(detected=False)
+        return CaptchaChallenge(detected=False), False
+
+
+async def detect_captcha(page: Any) -> CaptchaChallenge:
+    """Scan the page DOM for known CAPTCHA elements and sitekeys."""
+    challenge, _ok = await detect_captcha_with_status(page)
+    return challenge
 
 
 _SAFE_CAPTCHA_SELECTOR_RE = re.compile(r'^(\[name="[a-zA-Z0-9_-]+"\]|[#.][a-zA-Z0-9_-]+)$')
@@ -157,8 +169,10 @@ async def inject_captcha_token(page: Any, challenge: CaptchaChallenge, token: st
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
-      // 2. Trigger data-callback if present on widget
-      const widget = document.querySelector('[data-callback]');
+      // 2. Trigger data-callback if present on a CAPTCHA widget
+      const widget = document.querySelector(
+        '.g-recaptcha[data-callback], .h-captcha[data-callback], .cf-turnstile[data-callback], [data-sitekey][data-callback]'
+      );
       if (widget) {
         const fnName = widget.getAttribute('data-callback');
         if (
@@ -199,8 +213,8 @@ async def inject_captcha_token(page: Any, challenge: CaptchaChallenge, token: st
         return False
 
 
-async def is_captcha_challenge_visible(page: Any) -> bool:
-    """Return True if an interactive CAPTCHA challenge modal/iframe (e.g. reCAPTCHA bframe or hCaptcha) is visibly open on screen."""
+async def is_captcha_challenge_visible_with_status(page: Any) -> tuple[bool, bool]:
+    """Return ``(visible, eval_ok)`` for an interactive CAPTCHA challenge modal/iframe."""
     popup_js = r"""
     () => {
       const frames = Array.from(document.querySelectorAll(
@@ -226,10 +240,16 @@ async def is_captcha_challenge_visible(page: Any) -> bool:
     }
     """
     try:
-        return bool(await page.evaluate(popup_js))
+        return bool(await page.evaluate(popup_js)), True
     except Exception as exc:  # noqa: BLE001
         logger.debug("Captcha challenge visibility check failed: %s", exc)
-        return False
+        return False, False
+
+
+async def is_captcha_challenge_visible(page: Any) -> bool:
+    """Return True if an interactive CAPTCHA challenge modal/iframe (e.g. reCAPTCHA bframe or hCaptcha) is visibly open on screen."""
+    visible, _ok = await is_captcha_challenge_visible_with_status(page)
+    return visible
 
 
 async def wait_for_user_captcha_resolution(
@@ -238,13 +258,14 @@ async def wait_for_user_captcha_resolution(
     timeout_seconds: float = 60.0,
 ) -> CaptchaChallenge:
     """Poll page until user interactively solves the CAPTCHA in supervised mode."""
+    interval = max(0.01, float(poll_interval))
     loop = asyncio.get_running_loop()
     start = loop.time()
     while loop.time() - start < timeout_seconds:
-        status = await detect_captcha(page)
-        if status.detected and status.resolved and status.response_token:
+        status, eval_ok = await detect_captcha_with_status(page)
+        if eval_ok and status.detected and status.resolved and status.response_token:
             return status
-        await asyncio.sleep(poll_interval)
+        await asyncio.sleep(interval)
     return await detect_captcha(page)
 
 

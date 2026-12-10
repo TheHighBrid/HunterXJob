@@ -241,3 +241,56 @@ def test_dispatch_follow_up_live_smtp_uses_profile_email_without_hardcoded_pii(f
         assert "melato.ca" not in sent_messages[0]["From"]
         assert sent_messages[0]["From"] == "avery.quinn@example.com"
         assert db.get(ReviewTask, "task_follow_up_1").resolved_at is not None
+
+
+def test_dispatch_follow_up_validates_smtp_port_and_passes_tls_context(follow_up_env, monkeypatch):
+    import smtplib
+    import ssl
+
+    from app.follow_up import FollowUpDispatchError
+
+    seen_contexts = []
+
+    class TLSFakeSMTP:
+        def __init__(self, host, port, timeout=10.0):
+            self.host = host
+            self.port = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def starttls(self, context=None):
+            seen_contexts.append(context)
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, msg):
+            pass
+
+    monkeypatch.setattr(smtplib, "SMTP", TLSFakeSMTP)
+    _, Session = follow_up_env
+    with Session() as db:
+        with pytest.raises(FollowUpDispatchError, match="smtp_port"):
+            dispatch_follow_up_email(
+                db=db,
+                task_id="task_follow_up_1",
+                smtp_host="smtp.example.com",
+                smtp_port=70000,
+                recipient_email="talent@wealthsimple.com",
+                dry_run=False,
+            )
+        res = dispatch_follow_up_email(
+            db=db,
+            task_id="task_follow_up_1",
+            smtp_host="smtp.example.com",
+            smtp_port=587,
+            recipient_email="talent@wealthsimple.com",
+            dry_run=False,
+        )
+        assert res["status"] == "dispatched"
+        assert len(seen_contexts) == 1
+        assert isinstance(seen_contexts[0], ssl.SSLContext)

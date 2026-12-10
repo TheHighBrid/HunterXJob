@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import re
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
@@ -18,7 +19,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.adapter_runtime import detect_platform
-from app.answer_vault import SENSITIVE_KEYS, FieldRequest, ResolutionStatus
+from app.answer_vault import (
+    ALWAYS_HIGH_SENSITIVITY,
+    SENSITIVE_KEYS,
+    TIER1_BOILERPLATE_KEYS,
+    FieldRequest,
+    ResolutionStatus,
+    _canonical_key,
+)
 from app.db import get_db
 from app.dedup import canonical_id, fingerprint, link_if_duplicate
 from app.form_engine import (
@@ -43,9 +51,14 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 _MAX_EVALUATE_FIELDS = 500
 _NON_CANDIDATE_CONTEXT_RE = re.compile(
-    r"\b(?:supervisor|manager|referee|reference|emergency|spouse|partner|parent|guardian|"
+    r"\b(?:supervisor|manager|referee|reference|referrer|recruiter|emergency|spouse|partner|parent|guardian|"
     r"relative|witness|recommender|employer|company|organization|organisation|"
     r"school|university|college|institution)\b",
+    re.IGNORECASE,
+)
+_TEXT_CONTACT_CONTROL_TYPES = frozenset({"", "text", "email", "tel", "url", "search", "textarea", "input"})
+_NON_CONTACT_COMMUNICATION_RE = re.compile(
+    r"\b(?:consent|agree|subscribe|newsletter|notifications?|marketing|opt[- ]?in|updates?|alerts?|prefer(?:red|ence)?)\b",
     re.IGNORECASE,
 )
 _SKIPPED_UPLOAD_KEYS = frozenset({
@@ -139,16 +152,26 @@ def get_autofill_bundle(db: DbSession) -> dict[str, Any]:
         "facts": [{"category": f.category, "data": f.data} for f in vp.facts],
     }
 
-    vault_data = {
-        p.key: {
+    now = datetime.now(UTC)
+    ordered_policies = sorted(policies, key=lambda p: (0 if (p.scope or "global") != "global" else 1))
+    vault_data: dict[str, dict[str, Any]] = {}
+    for p in ordered_policies:
+        if p.expires_at is not None:
+            exp = p.expires_at if p.expires_at.tzinfo else p.expires_at.replace(tzinfo=UTC)
+            if exp <= now:
+                continue
+        canon = _canonical_key(p.key)
+        is_sensitive = bool(p.sensitive) or canon in SENSITIVE_KEYS or canon in ALWAYS_HIGH_SENSITIVITY
+        source_low = (p.source or "").strip().lower()
+        if is_sensitive and canon not in TIER1_BOILERPLATE_KEYS and source_low not in {"user", "policy"}:
+            continue
+        vault_data[p.key] = {
             "value": p.value,
             "scope": p.scope,
             "confidence": p.confidence,
-            "sensitive": p.sensitive,
+            "sensitive": is_sensitive,
             "note": p.note,
         }
-        for p in policies
-    }
 
     return {
         "profile": profile_data,
@@ -226,7 +249,9 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
         source = "unmatched"
         conf = 0.0
         ctype_low = (f.control_type or "").strip().lower()
+        is_text_contact = ctype_low in _TEXT_CONTACT_CONTROL_TYPES
         is_third_party = bool(_NON_CANDIDATE_CONTEXT_RE.search(low))
+        is_comm_preference = bool(_NON_CONTACT_COMMUNICATION_RE.search(low))
         is_sensitive = bool(
             is_sensitive_legal_topic(probe)
             or legal_key
@@ -235,40 +260,40 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
 
         if ctype_low == "file":
             source = "file_input_skipped"
-        elif not is_third_party and ("first name" in low or low == "first" or f.name in {"firstName", "first_name"}):
+        elif is_text_contact and not is_third_party and ("first name" in low or low == "first" or f.name in {"firstName", "first_name"}):
             if contact.get("first_name"):
                 val = contact["first_name"]
                 source = "verified_profile:first_name"
                 conf = 1.0
-        elif not is_third_party and ("last name" in low or low == "last" or f.name in {"lastName", "last_name"}):
+        elif is_text_contact and not is_third_party and ("last name" in low or low == "last" or f.name in {"lastName", "last_name"}):
             if contact.get("last_name"):
                 val = contact["last_name"]
                 source = "verified_profile:last_name"
                 conf = 1.0
-        elif not is_third_party and (low in {"name", "full name", "your name"} or "full name" in low):
+        elif is_text_contact and not is_third_party and (low in {"name", "full name", "your name"} or "full name" in low):
             if vp.full_name:
                 val = vp.full_name
                 source = "verified_profile:full_name"
                 conf = 1.0
-        elif not is_third_party and "email" in low:
+        elif is_text_contact and not is_third_party and not is_comm_preference and "email" in low:
             if contact.get("email"):
                 val = contact["email"]
                 source = "verified_profile:email"
                 conf = 1.0
-        elif not is_third_party and ("phone" in low or "mobile" in low):
+        elif is_text_contact and not is_third_party and not is_comm_preference and ("phone" in low or "mobile" in low):
             if contact.get("phone"):
                 val = contact["phone"]
                 source = "verified_profile:phone"
                 conf = 1.0
-        elif not is_third_party and "linkedin" in low and (contact.get("linkedin_url") or contact.get("linkedin")):
+        elif is_text_contact and not is_third_party and "linkedin" in low and (contact.get("linkedin_url") or contact.get("linkedin")):
             val = contact.get("linkedin_url") or contact.get("linkedin")
             source = "verified_profile:linkedin"
             conf = 1.0
-        elif not is_third_party and "github" in low and (contact.get("github_url") or contact.get("github")):
+        elif is_text_contact and not is_third_party and "github" in low and (contact.get("github_url") or contact.get("github")):
             val = contact.get("github_url") or contact.get("github")
             source = "verified_profile:github"
             conf = 1.0
-        elif not is_third_party and ("website" in low or "portfolio" in low) and (contact.get("website_url") or contact.get("website")):
+        elif is_text_contact and not is_third_party and ("website" in low or "portfolio" in low) and (contact.get("website_url") or contact.get("website")):
             val = contact.get("website_url") or contact.get("website")
             source = "verified_profile:website"
             conf = 1.0
@@ -286,7 +311,8 @@ def evaluate_form_fields(payload: EvaluateFormIn, db: DbSession) -> EvaluateForm
                 if resolved.status == ResolutionStatus.RESOLVED:
                     val = resolved.value
                     source = f"answer_vault:{lookup_key}"
-                    conf = 1.0
+                    rec = vault.get(lookup_key)
+                    conf = float(rec.confidence) if rec is not None else 1.0
                     break
 
         field_key = f.id or f.name or canonical_key or f"field_{idx}"

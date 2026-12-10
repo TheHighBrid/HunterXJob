@@ -18,6 +18,7 @@ ARCHITECTURAL PRINCIPLES:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Coroutine
@@ -26,7 +27,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
-from app.captcha_bridge import detect_captcha, is_captcha_challenge_visible
+from app.captcha_bridge import detect_captcha_with_status, is_captcha_challenge_visible_with_status
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,12 @@ BANNER_INJECT_JS = r"""
 (msg) => {
   let existing = document.getElementById('hx-intervention-banner');
   if (existing) {
-    existing.innerText = msg;
+    const existingSpan = existing.querySelector('span');
+    if (existingSpan) {
+      existingSpan.innerText = '🛡️ HunterXJob: ' + msg;
+    } else {
+      existing.innerText = '🛡️ HunterXJob: ' + msg;
+    }
     return;
   }
   const banner = document.createElement('div');
@@ -142,7 +148,9 @@ async def wait_for_intervention(
     }.get(intervention_type, "Action required in this browser window.")
 
     await show_intervention_guidance(page, msg)
+    interval = max(0.01, float(poll_interval))
     start_time = time.monotonic()
+    saw_captcha_challenge = False
 
     try:
         while time.monotonic() - start_time < timeout_seconds:
@@ -162,23 +170,27 @@ async def wait_for_intervention(
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Custom intervention condition check failed: %s", exc)
 
-            # 2. CAPTCHA completion check
+            # 2. CAPTCHA completion check (fail-closed: eval errors or unmounted/unknown widgets never auto-resolve)
             if intervention_type is InterventionType.CAPTCHA:
-                is_visible = await is_captcha_challenge_visible(page)
-                c_status = await detect_captcha(page)
-                # Resolved if challenge modal closed AND token is filled (or captcha no longer detected)
-                if not is_visible and (c_status.resolved or not c_status.detected):
-                    elapsed = round(time.monotonic() - start_time, 2)
-                    await remove_intervention_guidance(page)
-                    return InterventionResult(
-                        status=InterventionStatus.RESOLVED,
-                        intervention_type=intervention_type,
-                        duration_seconds=elapsed,
-                        message="CAPTCHA challenge resolved.",
-                        completed_at=datetime.now(UTC).isoformat(),
-                    )
+                is_visible, vis_ok = await is_captcha_challenge_visible_with_status(page)
+                c_status, det_ok = await detect_captcha_with_status(page)
+                if vis_ok and det_ok:
+                    if is_visible or c_status.detected:
+                        saw_captcha_challenge = True
+                    token_resolved = c_status.detected and c_status.resolved and bool(c_status.response_token)
+                    widget_cleared = saw_captcha_challenge and not c_status.detected
+                    if not is_visible and (token_resolved or widget_cleared):
+                        elapsed = round(time.monotonic() - start_time, 2)
+                        await remove_intervention_guidance(page)
+                        return InterventionResult(
+                            status=InterventionStatus.RESOLVED,
+                            intervention_type=intervention_type,
+                            duration_seconds=elapsed,
+                            message="CAPTCHA challenge resolved.",
+                            completed_at=datetime.now(UTC).isoformat(),
+                        )
 
-            await asyncio.sleep(poll_interval)
+            await asyncio.sleep(interval)
 
         # Timeout reached
         elapsed = round(time.monotonic() - start_time, 2)
@@ -193,7 +205,8 @@ async def wait_for_intervention(
 
     except asyncio.CancelledError:
         elapsed = round(time.monotonic() - start_time, 2)
-        await remove_intervention_guidance(page)
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await remove_intervention_guidance(page)
         return InterventionResult(
             status=InterventionStatus.CANCELLED,
             intervention_type=intervention_type,

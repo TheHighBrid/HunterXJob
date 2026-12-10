@@ -304,3 +304,91 @@ def test_bundled_extension_integrity():
     assert vault_path.exists()
     vdata = json.loads(vault_path.read_text(encoding="utf-8"))
     assert len(vdata) >= 50
+
+
+def test_autofill_bundle_and_evaluate_enforce_expiry_confidence_and_contact_controls(client_env):
+    from datetime import UTC, datetime, timedelta
+
+    get_db_override = app.dependency_overrides[get_db]
+    gen = get_db_override()
+    db = next(gen)
+    try:
+        db.add(
+            AnswerPolicy(
+                key="expired_policy_key",
+                value="OldValue",
+                source="user",
+                scope="global",
+                confidence=1.0,
+                expires_at=datetime.now(UTC) - timedelta(days=1),
+            )
+        )
+        db.add(
+            AnswerPolicy(
+                key="sponsorship",
+                value="No",
+                source="generated",
+                scope="global",
+                confidence=1.0,
+                sensitive=True,
+            )
+        )
+        db.add(
+            AnswerPolicy(
+                key="hear_about_us",
+                value="LinkedIn",
+                source="user",
+                scope="global",
+                confidence=0.6,
+            )
+        )
+        db.commit()
+    finally:
+        with contextlib.suppress(StopIteration):
+            next(gen)
+
+    bundle = client_env.get("/api/autofill/bundle", headers=HEADERS)
+    assert bundle.status_code == 200
+    vault_keys = bundle.json()["vault"]
+    assert "expired_policy_key" not in vault_keys
+    assert "sponsorship" not in vault_keys
+    assert "hear_about_us" in vault_keys
+
+    res = client_env.post(
+        "/api/autofill/evaluate",
+        json={
+            "url": "https://boards.greenhouse.io/acme/jobs/123",
+            "platform": "greenhouse",
+            "fields": [
+                {
+                    "id": "email_consent",
+                    "name": "email_consent",
+                    "label": "Do you consent to receive email updates?",
+                    "control_type": "checkbox",
+                    "options": ["Yes", "No"],
+                },
+                {
+                    "id": "recruiter_email",
+                    "name": "email",
+                    "label": "Recruiter Email",
+                    "control_type": "email",
+                    "options": [],
+                },
+                {
+                    "id": "source_field",
+                    "name": "hear_about_us",
+                    "label": "How did you hear about us?",
+                    "control_type": "text",
+                    "options": [],
+                },
+            ],
+        },
+        headers=HEADERS,
+    )
+    assert res.status_code == 200
+    answers = {a["field_id"]: a for a in res.json()["answers"]}
+    assert answers["email_consent"]["value"] is None
+    assert answers["recruiter_email"]["value"] is None
+    assert answers["source_field"]["value"] == "LinkedIn"
+    assert answers["source_field"]["confidence"] == pytest.approx(0.6)
+    assert answers["source_field"]["review_required"] is True

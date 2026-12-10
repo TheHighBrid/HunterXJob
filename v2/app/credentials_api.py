@@ -28,6 +28,7 @@ from app.redirect_validator import (
     RedirectOriginError,
     allowed_origins_for_tenant,
     normalize_origin,
+    validate_public_https_url,
     validate_redirect_origin,
 )
 from app.security import require_api_key
@@ -60,7 +61,7 @@ def _sessions_dir() -> Path:
 
 def load_credential_index(path: Path | None = None) -> dict[str, dict[str, Any]]:
     target = path or _index_path()
-    if not target.is_file():
+    if target.is_symlink() or not target.is_file():
         return {}
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
@@ -71,8 +72,11 @@ def load_credential_index(path: Path | None = None) -> dict[str, dict[str, Any]]
 
 def save_credential_index(data: dict[str, dict[str, Any]], path: Path | None = None) -> Path:
     target = path or _index_path()
+    if target.is_symlink():
+        raise ValueError("credential index path cannot be a symlink")
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, sort_keys=True)
@@ -205,6 +209,11 @@ def enroll_credential(payload: CredentialEnrollIn) -> dict[str, Any]:
         check = validate_redirect_origin(origin, allowed_origins=portal_origins)
         if not check.allowed:
             raise HTTPException(400, f"failed to store credential: {check.reason}")
+    else:
+        try:
+            validate_public_https_url(origin)
+        except RedirectOriginError as exc:
+            raise HTTPException(400, f"failed to store credential: {exc}") from exc
 
     tenant_portal = portal if tenant_origins else None
     store = get_default_store()

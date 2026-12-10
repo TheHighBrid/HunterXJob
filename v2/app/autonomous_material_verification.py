@@ -33,7 +33,10 @@ def _resolve_job_dir(job_id: str, artifact_dir: str | Path | None = None) -> Pat
     if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id or "\x00" in job_id:
         raise ValueError("Invalid job_id")
     base_dir = Path(artifact_dir if artifact_dir is not None else _default_artifact_dir()).resolve()
-    out_dir = (base_dir / f"job_{job_id}").resolve()
+    raw_dir = base_dir / f"job_{job_id}"
+    if raw_dir.is_symlink():
+        raise ValueError("Invalid job_id")
+    out_dir = raw_dir.resolve()
     if not out_dir.is_relative_to(base_dir) or out_dir == base_dir:
         raise ValueError("Invalid job_id")
     return out_dir
@@ -65,7 +68,7 @@ def file_sha256(path: str | Path) -> str:
 def inspect_resume_artifact(job_id: str, artifact_dir: str | Path | None = None) -> dict[str, Any]:
     out_dir = _resolve_job_dir(job_id, artifact_dir)
     pdf_path = out_dir / "tailored_resume.pdf"
-    if pdf_path.is_file():
+    if not pdf_path.is_symlink() and pdf_path.is_file() and pdf_path.resolve().is_relative_to(out_dir):
         stat = pdf_path.stat()
         return {
             "status": "verified",
@@ -109,20 +112,34 @@ def verify_job_materials_claims(
     unsupported_claims: list[dict[str, Any]] = []
 
     facts_by_key = {fact.key: fact for fact in profile.facts}
+    target = f"the {job.title or ''} position" + (f" at {job.company}" if job.company else "")
+    allowed_boilerplate = {
+        f"I am applying for {target}.",
+        f"Thank you for considering my application. I would welcome the chance to discuss {target}.",
+    }
 
     for p_idx, para in enumerate(cover_letter_doc.get("paragraphs", [])):
         para_text = para.get("text", "")
         fact_keys = para.get("facts", [])
         if not fact_keys:
-            verified_claims.append({
-                "source": "cover_letter",
-                "section": f"Paragraph {p_idx + 1}",
-                "text": para_text,
-                "fact_key": "common:courtesy_closing",
-                "fact_quote": "Standard polite applicant communication",
-                "confidence": 1.0,
-                "status": "verified",
-            })
+            if para_text.strip() in allowed_boilerplate:
+                verified_claims.append({
+                    "source": "cover_letter",
+                    "section": f"Paragraph {p_idx + 1}",
+                    "text": para_text,
+                    "fact_key": "common:courtesy_closing",
+                    "fact_quote": "Standard polite applicant communication",
+                    "confidence": 1.0,
+                    "status": "verified",
+                })
+            else:
+                unsupported_claims.append({
+                    "source": "cover_letter",
+                    "section": f"Paragraph {p_idx + 1}",
+                    "text": para_text,
+                    "fact_key": "",
+                    "reason": "Cover letter paragraph has no verified fact keys",
+                })
             continue
 
         for fk in fact_keys:

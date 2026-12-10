@@ -8,8 +8,10 @@ and generates polite, personalized check-in messages grounded in verified profil
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import re
+import ssl
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -278,6 +280,8 @@ def dispatch_follow_up_email(
                 409,
                 "SMTP host is not configured; cannot dispatch live follow-up email (set dry_run=True to simulate)",
             )
+        if not isinstance(smtp_port, int) or isinstance(smtp_port, bool) or not (1 <= smtp_port <= 65535):
+            raise FollowUpDispatchError(400, "Invalid smtp_port: must be between 1 and 65535")
         sender = _validate_email(candidate_sender, "from_email")
 
         import smtplib
@@ -289,7 +293,10 @@ def dispatch_follow_up_email(
         msg["To"] = recipient
 
         with smtplib.SMTP(host, smtp_port, timeout=10.0) as server:
-            server.starttls()
+            if "context" in inspect.signature(server.starttls).parameters:
+                server.starttls(context=ssl.create_default_context())
+            else:
+                server.starttls()
             if smtp_user and smtp_password:
                 server.login(smtp_user, smtp_password)
             server.send_message(msg)

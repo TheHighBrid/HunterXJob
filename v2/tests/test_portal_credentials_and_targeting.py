@@ -797,3 +797,27 @@ def test_browser_filler_blocks_cross_origin_redirects_and_incomplete_portal_auth
         src_server.server_close()
         evil_server.shutdown()
         evil_server.server_close()
+
+
+def test_unmapped_portal_rejects_private_sign_in_origin_and_symlink_index(isolated_credentials, tmp_path):
+    client, _store, _keychain, _fake_sec, index_file, _sessions_dir = isolated_credentials
+
+    for private_origin in ("https://127.0.0.1/login", "https://169.254.169.254/login", "https://localhost/auth"):
+        bad = client.post(
+            "/api/credentials",
+            headers=AUTH,
+            json={
+                "portal": "custom_board",
+                "account": "me@example.com",
+                "password": "synthetic-value",  # nosec B105
+                "sign_in_origin": private_origin,
+            },
+        )
+        assert bad.status_code == 400
+
+    outside = tmp_path / "outside_index.json"
+    outside.write_text('{"rbc:x": {"portal": "rbc", "account": "x"}}', encoding="utf-8")
+    index_file.symlink_to(outside)
+    assert credentials_api.load_credential_index(index_file) == {}
+    with pytest.raises(ValueError, match="symlink"):
+        credentials_api.save_credential_index({"a": {"portal": "a", "account": "b"}}, index_file)

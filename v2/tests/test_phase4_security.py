@@ -343,3 +343,36 @@ def test_validate_public_https_url_and_safe_https_get_block_ssrf():
         pytest.raises(RedirectOriginError, match="maximum redirect"),
     ):
         safe_https_get(client, "https://loop.example/hop/0", max_redirects=3)
+
+    # CGNAT and IPv6 zone-ID SSRF bypasses are blocked, as are negative redirect limits
+    assert is_private_or_reserved_host("100.64.0.1") is True
+    assert is_private_or_reserved_host("fe80::1%25eth0") is True
+    for bad_ip_url in ("https://100.64.0.1/admin", "https://[fe80::1%25eth0]/"):
+        with pytest.raises(RedirectOriginError):
+            validate_public_https_url(bad_ip_url)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(ok_handler)) as client,
+        pytest.raises(RedirectOriginError, match="non-negative"),
+    ):
+        safe_https_get(client, "https://careers.example.com/start", max_redirects=-1)
+
+
+def test_storage_state_and_profile_dir_reject_symlinks(tmp_path):
+    base = tmp_path / "sessions"
+    outside_file = tmp_path / "outside.json"
+    outside_file.write_text("ORIGINAL", encoding="utf-8")
+
+    state_target = storage_state_path(base, "ashby", "alice@example.com")
+    state_target.symlink_to(outside_file)
+
+    with pytest.raises(ValueError, match="symlink"):
+        write_restricted_storage_state(base, "ashby", "alice@example.com", '{"cookies": []}')
+    assert outside_file.read_text(encoding="utf-8") == "ORIGINAL"
+
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    sym_base = tmp_path / "sym_sessions"
+    sym_base.symlink_to(outside_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        isolated_profile_dir(sym_base, "ashby", "alice@example.com")

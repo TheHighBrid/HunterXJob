@@ -109,14 +109,22 @@ def isolated_profile_dir(base_dir: Path, portal: str, account: str) -> Path:
     """Return an isolated ``0o700`` browser profile directory for ``(portal, account)``."""
     portal_slug = _safe_slug(portal, "portal")
     account_slug = _safe_slug(account, "account")
+    if base_dir.is_symlink():
+        raise ValueError("isolated profile base directory cannot be a symlink")
     resolved_base = base_dir.resolve()
     resolved_base.mkdir(parents=True, exist_ok=True)
     os.chmod(resolved_base, 0o700)  # nosec: owner-only directory for browser profile isolation
-    profile_dir = (resolved_base / portal_slug / account_slug).resolve()
+    portal_dir = resolved_base / portal_slug
+    if portal_dir.is_symlink():
+        raise ValueError("isolated profile directory cannot be a symlink")
+    portal_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(portal_dir, 0o700)  # nosec: owner-only directory for browser profile isolation
+    raw_profile_dir = portal_dir / account_slug
+    if raw_profile_dir.is_symlink():
+        raise ValueError("isolated profile directory cannot be a symlink")
+    profile_dir = raw_profile_dir.resolve()
     if not profile_dir.is_relative_to(resolved_base):
         raise ValueError("isolated profile path escaped base directory")
-    profile_dir.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(profile_dir.parent, 0o700)  # nosec: owner-only directory for browser profile isolation
     profile_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(profile_dir, 0o700)  # nosec: owner-only directory for browser profile isolation
     return profile_dir
@@ -130,7 +138,10 @@ def storage_state_path(base_dir: Path, portal: str, account: str) -> Path:
 def write_restricted_storage_state(base_dir: Path, portal: str, account: str, payload: str) -> Path:
     """Persist Playwright browser storage state with strict ``0o600`` owner-only access."""
     state_path = storage_state_path(base_dir, portal, account)
-    fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if state_path.is_symlink():
+        raise ValueError("storage state path cannot be a symlink")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(state_path, flags, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
@@ -143,8 +154,14 @@ def clear_session_state(base_dir: Path, portal: str, account: str) -> bool:
     """Remove isolated browser state on sign-out or credential revocation."""
     portal_slug = _safe_slug(portal, "portal")
     account_slug = _safe_slug(account, "account")
+    if base_dir.is_symlink():
+        return False
     resolved_base = base_dir.resolve()
-    profile_dir = (resolved_base / portal_slug / account_slug).resolve()
+    portal_dir = resolved_base / portal_slug
+    raw_profile_dir = portal_dir / account_slug
+    if portal_dir.is_symlink() or raw_profile_dir.is_symlink():
+        return False
+    profile_dir = raw_profile_dir.resolve()
     if not profile_dir.is_relative_to(resolved_base) or not profile_dir.exists():
         return False
     shutil.rmtree(profile_dir)
@@ -365,7 +382,7 @@ class CredentialStore:
             return cached
 
         idx_path = self._resolve_index_path()
-        if not idx_path.is_file():
+        if idx_path.is_symlink() or not idx_path.is_file():
             return None
         try:
             raw = json.loads(idx_path.read_text(encoding="utf-8"))

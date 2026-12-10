@@ -247,6 +247,7 @@ def _is_private_or_reserved_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Addre
         or addr.is_multicast
         or addr.is_reserved
         or addr.is_unspecified
+        or not addr.is_global
     ):
         return True
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
@@ -257,7 +258,7 @@ def _is_private_or_reserved_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Addre
 def is_private_or_reserved_host(host: str) -> bool:
     """Return True if ``host`` is a loopback, private, link-local, or internal address/name."""
     cleaned = (host or "").strip().lower().rstrip(".")
-    if not cleaned:
+    if not cleaned or "%" in cleaned:
         return True
     if cleaned == "localhost" or cleaned.endswith((".localhost", ".local", ".internal", ".localdomain")):
         return True
@@ -292,6 +293,8 @@ def safe_https_get(
     allow_loopback_http: bool = False,
 ) -> httpx.Response:
     """Issue a read-only GET following at most ``max_redirects`` public-HTTPS hops."""
+    if max_redirects < 0:
+        raise RedirectOriginError("max_redirects must be non-negative")
     current = (url or "").strip()
     validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
     for hop in range(max_redirects + 1):

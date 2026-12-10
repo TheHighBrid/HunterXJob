@@ -531,3 +531,25 @@ def test_live_submission_rejects_spam_error_banner_and_hash_only_url_change():
             await browser.close()
 
     asyncio.run(_run())
+
+
+def test_detect_captcha_checks_hcaptcha_when_invisible_recaptcha_present():
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("""
+            <html><body>
+              <div class="g-recaptcha" data-size="invisible" data-sitekey="inv-sitekey"></div>
+              <textarea name="g-recaptcha-response"></textarea>
+              <div class="h-captcha" data-sitekey="hc-sitekey-real"></div>
+              <textarea name="h-captcha-response"></textarea>
+            </body></html>
+            """)
+            challenge = await detect_captcha(page)
+            assert challenge.detected is True
+            assert challenge.captcha_type == "hcaptcha"
+            assert challenge.sitekey == "hc-sitekey-real"
+            await browser.close()
+
+    asyncio.run(_run())

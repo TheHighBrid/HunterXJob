@@ -534,3 +534,58 @@ def test_revalidation_enforces_expiry_provenance_confidence_and_all_detail_keys(
         out = revalidate_single_task(db, t1, settings=settings)
         assert out["resolved"] is True
         assert out["promoted_to_ready"] is True
+
+
+def test_claims_verification_blocks_artifact_symlinks_and_ungrounded_empty_fact_paragraphs(env, monkeypatch):
+    Session = env["Session"]
+    settings = env["settings"]
+    artifacts_root = Path(settings.artifact_dir)
+    outside = env["tmp"] / "secret.pdf"
+    outside.write_bytes(b"%PDF-SECRET")
+
+    job_dir = artifacts_root / "job_job-sym-1"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "tailored_resume.pdf").symlink_to(outside)
+
+    artifact = inspect_resume_artifact("job-sym-1", artifact_dir=settings.artifact_dir)
+    assert artifact["exists"] is False
+    assert artifact["status"] == "not_generated"
+    assert artifact["sha256"] is None
+
+    sym_dir = artifacts_root / "job_job-sym-dir"
+    sym_dir.symlink_to(env["tmp"])
+    with pytest.raises(ValueError, match="Invalid job_id"):
+        inspect_resume_artifact("job-sym-dir", artifact_dir=settings.artifact_dir)
+
+    with Session() as db:
+        job = Job(
+            id="job-ungrounded-para",
+            source="test",
+            external_id="job-ungrounded-para",
+            url="https://example.com/ungrounded",
+            title="Fraud Analyst",
+            company="SafeCo",
+            location="Ottawa, ON",
+            description="Fraud analysis",
+            stage=PipelineStage.shortlisted.value,
+        )
+        db.add(job)
+        db.commit()
+
+        monkeypatch.setattr(
+            "app.autonomous_material_verification.build_cover_letter",
+            lambda _p, _j, _r: {
+                "kind": "cover_letter",
+                "name": "Alex",
+                "greeting": "Dear Hiring Team,",
+                "paragraphs": [
+                    {"text": "I built distributed Kubernetes clusters for 10 years.", "facts": []},
+                ],
+                "closing": "Sincerely,",
+                "signature": ["Alex"],
+            },
+        )
+        report = verify_job_materials_claims(db, job, artifact_dir=settings.artifact_dir)
+        assert report["truth_grounded"] is False
+        assert report["status"] == "needs_review"
+        assert any("no verified fact keys" in item["reason"] for item in report["unsupported_claims"])
