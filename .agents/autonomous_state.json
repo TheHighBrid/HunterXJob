@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden scheduler, cycle runner, pipeline, dedup, and review safety gates",
+  "active_task": "Harden submission engine, evidence, reconciliation, and form engine safety gates",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/scheduler-cycle-pipeline-safety",
-  "commit": "ba5b7bfcdfd786eabf2af63ec08b97bc14f795de",
-  "description": "Harden scheduler quiet-hours parsing (fail-closed on malformed values), daily submission cap accounting (include submit_pending/submission_unknown/submission_uncertain), unattended job eligibility/duplicate/terminal guards, digest secret scrubbing, CycleRunner blacklist/duplicate/submit-kill-switch/mid-cycle quiet-hours/live-lock rollback safety, pipeline blacklist/attempt-claim guards, dedup stage guards, and review_actions submission-stage protection.",
-  "started_at": "2026-12-10T14:05:00-05:00",
-  "last_updated": "2026-12-10T14:15:00-05:00",
+  "branch": "fix/submission-evidence-form-safety",
+  "commit": "198ad90ceed31470394fe60e4ca9f17b46eb24ae",
+  "description": "Harden submission_engine.py (check allow_live_submit before CAPTCHA solving, guard post-CAPTCHA/spam retries against double submission, prevent screenshot capture errors from downgrading confirmed submissions, reject error-banner/hash-only confirmation false positives, record trace_path/trace_sha256), evidence.py (validate confirmation URL schemes, strip whitespace candidate_ids, reject negative confirmation text), evidence_reconciliation.py (match inbox confirmation intents accurately while rejecting negative/uncertain confirmation events), and form_engine.py (block marketing/opt-in fallback to terms_consent, block password fields from vault resolution, cover all voluntary sections, and fix checkbox boolean readback verification).",
+  "started_at": "2026-12-10T14:36:18-05:00",
+  "last_updated": "2026-12-10T14:46:21-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T14:05:00-05:00",
-      "note": "Created branch fix/scheduler-cycle-pipeline-safety from HEAD (89e931e). Audited scheduler.py, cycle.py, pipeline.py, dedup.py, and review_actions.py; verified 81 targeted baseline tests pass."
+      "timestamp": "2026-12-10T14:36:18-05:00",
+      "note": "Created branch fix/submission-evidence-form-safety from HEAD (f09e075). Audited submission_engine.py, evidence.py, evidence_reconciliation.py, and form_engine.py; baseline full v2 pytest passed (928 passed, 1 skipped, 8 deselected)."
     },
     {
-      "timestamp": "2026-12-10T14:15:00-05:00",
-      "note": "Landed ba5b7bf on fix/scheduler-cycle-pipeline-safety: hardened scheduler.py (fail-closed HH:MM quiet-hours parsing, word-boundary is_company_blacklisted helper, include_pending daily cap accounting, duplicate/stage/blacklist checks in can_run_unattended, smtp_password/captcha_api_key redaction in build_daily_digest), cycle.py (blacklist & duplicate filtering before prepare/dry_run limits, submit kill switch & mid-cycle quiet-hours guards in _dry_run_budget, db.rollback() before engaging kill switch on LiveSubmissionLockViolation, dynamic cycle_interval_minutes in _loop), pipeline.py (blacklist guard in _apply_adapter, submission-stage and claimed/unknown attempt guards in execute_apply), dedup.py (submit_pending/submission_unknown/submission_uncertain stage checks across Job and Application in duplicate_guard), review_actions.py (submit_pending/submission_unknown in _SUBMISSION_STAGES and normalized blacklist check), and autonomous_loop.py (include_pending=True in daily cap check). Verified full v2 pytest (928 passed, 1 skipped, 8 deselected), ruff check (All checks passed), bandit (0 issues), and compileall."
+      "timestamp": "2026-12-10T14:46:21-05:00",
+      "note": "Landed 198ad90 on fix/submission-evidence-form-safety: hardened submission_engine.py (fail-closed allow_live_submit check before CAPTCHA solving, pre-reclick confirmation check on CAPTCHA/spam retries, isolated symlink-safe post-submit screenshot capture, trace_path/trace_sha256 recording, hash-only/error-banner rejection), evidence.py (HTTP/HTTPS scheme validation in is_confirmation_url, whitespace candidate_id stripping, shared has_negative_confirmation_signal helper), evidence_reconciliation.py (inbox_matcher intent='confirmation' matching and negative/uncertain event rejection in find_delayed_inbound_confirmations, expanded spam/error conflict detection), and form_engine.py (blocked marketing/opt-in fallback to terms_consent, blocked PASSWORD controls from vault resolution, included all VOLUNTARY_SECTIONS in review routing, fixed _coerce_bool checkbox verification in verify_filled), and regenerated fixture_answer_coverage/fixture_answer_gaps snapshots. Verified full v2 pytest (935 passed, 1 skipped, 8 deselected), ruff check (All checks passed), bandit (0 issues), and compileall."
     }
   ]
 }
