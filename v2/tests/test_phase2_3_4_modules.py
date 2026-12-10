@@ -366,3 +366,63 @@ def test_credential_store_origin_and_expiry_guards(monkeypatch):
         store.retrieve_password("lever", "user@example.com")
 
     assert store.delete_credential("ashby", "user@example.com") is True
+
+
+def test_scheduler_quiet_hours_blacklist_unattended_and_digest_redaction():
+    from app.scheduler import build_daily_digest, in_quiet_hours, is_company_blacklisted
+
+    now = datetime(2026, 10, 1, 14, 0, tzinfo=UTC)
+    assert in_quiet_hours(now, "", "") is False
+    assert in_quiet_hours(now, "25:00", "07:00") is True
+    assert in_quiet_hours(now, "not-a-time", "07:00") is True
+
+    settings = Settings(
+        _env_file=None,
+        automation_enabled=True,
+        quiet_hours_start="00:00",
+        quiet_hours_end="00:00",
+        blacklisted_companies="TD, 1Password , ",
+        smtp_password="smtp-secret-value-999",  # noqa: S106  # nosec B106
+        captcha_api_key="captcha-secret-value-888",
+    )
+    assert is_company_blacklisted(settings, "TD Bank") is True
+    assert is_company_blacklisted(settings, "1Password Inc.") is True
+    assert is_company_blacklisted(settings, "Maple Ltd") is False
+    assert is_company_blacklisted(settings, "") is False
+
+    db = _db()
+    set_flag(db, "unattended_mode", True, "test")
+
+    dup_job = Job(
+        id="gh-dup",
+        source="greenhouse",
+        external_id="gh-dup",
+        title="Analyst",
+        company="Maple",
+        url="https://boards.greenhouse.io/maple/jobs/1",
+        stage=PipelineStage.ready_to_apply.value,
+        duplicate_of_id="other-primary",
+    )
+    closed_job = Job(
+        id="gh-closed",
+        source="greenhouse",
+        external_id="gh-closed",
+        title="Analyst",
+        company="Maple",
+        url="https://boards.greenhouse.io/maple/jobs/2",
+        stage=PipelineStage.closed.value,
+    )
+    assert can_run_unattended(db, settings, dup_job).allowed is False
+    assert can_run_unattended(db, settings, closed_job).allowed is False
+
+    record_failure(
+        db,
+        "ashby",
+        "http_500",
+        "submit",
+        normalized_error="failed with smtp-secret-value-999 and captcha-secret-value-888",
+    )
+    digest = build_daily_digest(db, settings, now=now)
+    serialized = json.dumps(digest)
+    assert "smtp-secret-value-999" not in serialized
+    assert "captcha-secret-value-888" not in serialized

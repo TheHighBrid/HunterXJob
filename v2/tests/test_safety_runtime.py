@@ -205,3 +205,83 @@ def test_record_evidence_respects_allow_sufficient_false():
     db.refresh(application)
     assert row.sufficient is False
     assert application.stage == PipelineStage.submission_uncertain.value
+
+
+def test_execute_apply_dedup_and_review_actions_enforce_safety_guards():
+    import pytest
+
+    from app.dedup import duplicate_guard
+    from app.models import ApplicationAttempt, ReviewTask
+    from app.review_actions import ReviewActionError, approve_task, available_actions
+
+    db = _db()
+    settings = Settings(
+        _env_file=None,
+        automation_enabled=True,
+        blacklisted_companies="EvilCorp",
+    )
+
+    # 1. Blacklisted company cannot be executed in execute_apply
+    bl_job, bl_app = _job_app(db)
+    bl_job.company = "EvilCorp Inc."
+    db.commit()
+    with pytest.raises(RuntimeError, match="excluded"):
+        execute_apply(db, settings, bl_app.id, html=SAMPLE_FORM)
+
+    # 2. Claimed or unknown ApplicationAttempt blocks dry-run execute_apply
+    job = Job(
+        source="greenhouse",
+        external_id="100",
+        title="Fraud Analyst",
+        company="Bank",
+        location="Ottawa",
+        url="https://boards.greenhouse.io/bank/jobs/100",
+        description="Fraud work",
+        stage=PipelineStage.ready_to_apply.value,
+        platform="greenhouse",
+        liveness="live",
+    )
+    db.add(job)
+    db.commit()
+    app = Application(job_id=job.id, mode="dry_run", adapter_name="greenhouse", cover_letter_text="Hi")
+    db.add(app)
+    db.commit()
+    attempt = ApplicationAttempt(
+        attempt_key="k-claimed-1",
+        applicant_id=app.id,
+        requisition_id=job.external_id,
+        job_id=job.id,
+        application_id=app.id,
+        claim_state="claimed",
+    )
+    db.add(attempt)
+    db.commit()
+    with pytest.raises(RuntimeError, match="already in state claimed"):
+        execute_apply(db, settings, app.id, html=SAMPLE_FORM)
+
+    attempt.claim_state = "unknown"
+    db.commit()
+    with pytest.raises(RuntimeError, match="already in state unknown"):
+        execute_apply(db, settings, app.id, html=SAMPLE_FORM)
+
+    # 3. duplicate_guard and review_actions treat submit_pending and submission_unknown as locked
+    attempt.claim_state = "rolled_back"
+    app.stage = PipelineStage.submission_unknown.value
+    job.stage = PipelineStage.submission_unknown.value
+    db.commit()
+    assert duplicate_guard(db, job, "submit") is not None
+    assert duplicate_guard(db, job, "dry_run") is not None
+
+    task = ReviewTask(
+        id="rt-sub-unknown",
+        application_id=app.id,
+        job_id=job.id,
+        reason_code="submission_confirmation_uncertain",
+        title="Verify submission",
+        status="open",
+    )
+    db.add(task)
+    db.commit()
+    assert "approve" not in available_actions(db, task)
+    with pytest.raises(ReviewActionError, match="nothing to approve"):
+        approve_task(db, settings, task.id)

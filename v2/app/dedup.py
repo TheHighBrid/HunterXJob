@@ -386,11 +386,19 @@ def duplicate_guard(db: Session, job: Job, action: str) -> str | None:
         return f"duplicate of {name}; only the primary posting is prepared or submitted"
     others = group_ids(db, job) - {job.id}
 
+    all_ids = others | {job.id}
+    _submission_stages = (
+        PipelineStage.submitted.value,
+        PipelineStage.confirmed.value,
+        PipelineStage.submit_pending.value,
+        PipelineStage.submission_unknown.value,
+    )
+
     # If this job or any linked role was already submitted, block submission
     submitted = db.execute(
         select(Application.job_id).join(SubmissionEvidence, SubmissionEvidence.application_id == Application.id)
         .where(
-            Application.job_id.in_(others | {job.id}),
+            Application.job_id.in_(all_ids),
             SubmissionEvidence.kind == "submission",
             SubmissionEvidence.sufficient.is_(True),
         )
@@ -398,13 +406,30 @@ def duplicate_guard(db: Session, job: Job, action: str) -> str | None:
     if submitted:
         return f"already submitted to role {submitted[0]}; refusing to {action.replace('_', '-')} again"
 
+    stage_submitted = db.execute(
+        select(Job.id).where(Job.id.in_(all_ids), Job.stage.in_(_submission_stages))
+    ).first() or db.execute(
+        select(Application.job_id).where(Application.job_id.in_(all_ids), Application.stage.in_(_submission_stages))
+    ).first()
+    if stage_submitted:
+        return f"already submitted to role {stage_submitted[0]}; refusing to {action.replace('_', '-')} again"
+
     # If a live submission outcome is unconfirmed (submission_uncertain), block automatic submit retry to prevent duplicates
-    if action == "submit":
+    uncertain_ids = all_ids if action == "submit" else others
+    if uncertain_ids:
         uncertain = db.execute(
-            select(Job.id).where(Job.id.in_(others | {job.id}), Job.stage == PipelineStage.submission_uncertain.value)
+            select(Job.id).where(Job.id.in_(uncertain_ids), Job.stage == PipelineStage.submission_uncertain.value)
+        ).first() or db.execute(
+            select(Application.job_id).where(
+                Application.job_id.in_(uncertain_ids),
+                Application.stage == PipelineStage.submission_uncertain.value,
+            )
         ).first()
         if uncertain:
-            return f"submission outcome for role {uncertain[0]} is unconfirmed (submission_uncertain); inspect evidence and clear hold before retrying"
+            return (
+                f"submission outcome for role {uncertain[0]} is unconfirmed (submission_uncertain); "
+                "inspect evidence and clear hold before retrying"
+            )
 
     if not others:
         return None

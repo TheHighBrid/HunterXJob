@@ -235,7 +235,7 @@ class AutonomousRunner:
             self.settings.quiet_hours_end,
         ):
             return "quiet_hours"
-        if submissions_today(self.db, day_start_utc(self.settings)) >= self.settings.max_applications_per_day:
+        if submissions_today(self.db, day_start_utc(self.settings), include_pending=True) >= self.settings.max_applications_per_day:
             return "daily_submission_cap_reached"
         if platform:
             info = ADAPTER_CATALOG.get(platform)

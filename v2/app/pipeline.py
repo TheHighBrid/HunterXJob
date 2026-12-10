@@ -32,6 +32,7 @@ from app.models import (
 )
 from app.profile import verified_profile
 from app.review_queue import open_task
+from app.scheduler import is_company_blacklisted
 from app.state_machine import assert_transition
 from app.targeting import Priority, classify_role
 from app.vault_store import load_vault
@@ -317,6 +318,8 @@ def _apply_adapter(db: Session, settings: Settings, job: Job) -> tuple[str, Adap
         raise RuntimeError("global kill switch is engaged")
     if not settings.automation_enabled:
         raise RuntimeError("automation is disabled")
+    if is_company_blacklisted(settings, job.company):
+        raise RuntimeError("employer is excluded (BLACKLISTED_COMPANIES)")
     if job.stage not in _APPLY_READY_STAGES:
         raise RuntimeError(f"job stage {job.stage} is not ready to apply")
     platform = platform_for_job(job)
@@ -674,13 +677,28 @@ def execute_apply(
 
     # Dry-run apply never crosses a submit boundary, so do not claim/lock a
     # live ApplicationAttempt row (doing so would block retries after review).
+    if application.stage in {
+        PipelineStage.submitted.value,
+        PipelineStage.confirmed.value,
+        PipelineStage.submit_pending.value,
+        PipelineStage.submission_unknown.value,
+        PipelineStage.submission_uncertain.value,
+    }:
+        raise RuntimeError(f"application stage {application.stage} cannot be dry-run")
     existing_attempt = db.execute(
         select(ApplicationAttempt).where(
             ApplicationAttempt.applicant_id == application.id,
             ApplicationAttempt.requisition_id == (job.external_id or job.id),
         )
     ).scalar_one_or_none()
-    if existing_attempt is not None and existing_attempt.claim_state in {"submitted", "confirmed", "blocked"}:
+    if existing_attempt is not None and existing_attempt.claim_state in {
+        "claimed",
+        "submitted",
+        "confirmed",
+        "blocked",
+        "unknown",
+        "submission_unknown",
+    }:
         raise RuntimeError(
             f"attempt {existing_attempt.attempt_key} is already in state {existing_attempt.claim_state}; "
             "cannot dry-run a submitted requisition"

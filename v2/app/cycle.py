@@ -42,7 +42,7 @@ from app.ai import LocalAI
 from app.backup import create_backup, latest_backup_time
 from app.config import Settings
 from app.discovery import JobRecord, configured_sources, discover_all, discover_run, upsert_records
-from app.flags import is_enabled, kill_switch_engaged, set_flag
+from app.flags import is_enabled, kill_switch_engaged, set_flag, submit_kill_switch_engaged
 from app.job_liveness import CheckContext, Probe, ensure_live, hint_missing_from_feed, run_due_checks
 from app.material_store import MaterialsError
 from app.material_workflow import generate_for_application
@@ -58,6 +58,7 @@ from app.scheduler import (
     enqueue_action,
     in_quiet_hours,
     is_circuit_open,
+    is_company_blacklisted,
     local_now,
     record_failure,
     record_success,
@@ -348,12 +349,20 @@ class CycleRunner:
         if self.settings.cycle_max_prepare == 0:
             return _skipped("CYCLE_MAX_PREPARE=0")
         has_materials = exists().where(ApplicationMaterial.application_id == Application.id)
-        candidates = db.execute(
+        rows_query = (
             select(Application).join(Job)
-            .where(Job.stage == PipelineStage.shortlisted.value, ~has_materials)
+            .where(
+                Job.stage == PipelineStage.shortlisted.value,
+                Job.duplicate_of_id.is_(None),
+                ~has_materials,
+            )
             .order_by(Job.final_score.desc().nullslast())
-            .limit(self.settings.cycle_max_prepare)
-        ).scalars().all()
+        )
+        candidates = [
+            app
+            for app in db.execute(rows_query).scalars()
+            if not is_company_blacklisted(self.settings, app.job.company)
+        ][: self.settings.cycle_max_prepare]
         results = []
         for application in candidates:
             if kill_switch_engaged(db):
@@ -376,10 +385,14 @@ class CycleRunner:
 
     def _dry_run_budget(self, db: Session) -> tuple[int, str | None]:
         s = self.settings
+        if submit_kill_switch_engaged(db):
+            return 0, "global submit kill switch engaged"
+        if in_quiet_hours(local_now(s), s.quiet_hours_start, s.quiet_hours_end):
+            return 0, "quiet hours"
         if not s.automation_enabled:
             return 0, "automation disabled (AUTOMATION_ENABLED=false)"
         since = day_start_utc(s)
-        if submissions_today(db, since) >= s.max_applications_per_day:
+        if submissions_today(db, since, include_pending=True) >= s.max_applications_per_day:
             return 0, "daily application cap reached"
         remaining = s.max_dry_runs_per_day - dry_runs_today(db, since)
         if remaining <= 0:
@@ -391,12 +404,31 @@ class CycleRunner:
         budget, reason = self._dry_run_budget(db)
         if reason:
             return _skipped(reason)
-        candidates = db.execute(
+        excluded_app_stages = (
+            PipelineStage.submitted.value,
+            PipelineStage.confirmed.value,
+            PipelineStage.submit_pending.value,
+            PipelineStage.submission_unknown.value,
+            PipelineStage.submission_uncertain.value,
+            PipelineStage.rejected.value,
+            PipelineStage.withdrawn.value,
+            PipelineStage.closed.value,
+            PipelineStage.duplicate.value,
+        )
+        rows_query = (
             select(Application).join(Job)
-            .where(Job.stage == PipelineStage.ready_to_apply.value)
+            .where(
+                Job.stage == PipelineStage.ready_to_apply.value,
+                Job.duplicate_of_id.is_(None),
+                Application.stage.notin_(excluded_app_stages),
+            )
             .order_by(Job.final_score.desc().nullslast())
-            .limit(budget)
-        ).scalars().all()
+        )
+        candidates = [
+            app
+            for app in db.execute(rows_query).scalars()
+            if not is_company_blacklisted(self.settings, app.job.company)
+        ][:budget]
         results = []
         for application in candidates:
             if kill_switch_engaged(db):
@@ -421,6 +453,7 @@ class CycleRunner:
         except (RuntimeError, ValueError) as exc:
             return {"application_id": application_id, "status": "refused", "reason": str(exc)}
         if result.get("submitted") is not False:
+            db.rollback()
             set_flag(db, "global_kill_switch", True, "engaged by scheduler: a dry-run reported a submission")
             raise LiveSubmissionLockViolation(f"dry-run for {application_id} did not report submitted=False")
         if platform and application is not None:
@@ -508,13 +541,12 @@ class CycleRunner:
         return True
 
     def _loop(self) -> None:
-        interval = timedelta(minutes=self.settings.cycle_interval_minutes)
         if self.settings.continuous_run_enabled:
             self.next_run_at = datetime.now(UTC) + timedelta(seconds=self.settings.cycle_startup_delay_seconds)
         while not self._stop.is_set():
             if self.next_run_at is not None and datetime.now(UTC) >= self.next_run_at:
                 self.run_once("scheduled")
-                self.next_run_at = datetime.now(UTC) + interval
+                self.next_run_at = datetime.now(UTC) + timedelta(minutes=self.settings.cycle_interval_minutes)
             self.maybe_backup()
             self._stop.wait(TICK_SECONDS)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import time as time_mod
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.adapter_runtime import ADAPTER_CATALOG, detect_platform
 from app.config import Settings
 from app.credential_store import redact_mapping, redact_secrets
+from app.dedup import duplicate_guard
 from app.flags import is_enabled, kill_switch_engaged, submit_kill_switch_engaged
 from app.models import (
     ActionQueue,
@@ -42,15 +44,70 @@ class SchedulerDecision:
     reason: str
 
 
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_COMPANY_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+_CONFIRMED_SUBMISSION_STAGES = (
+    PipelineStage.submitted.value,
+    PipelineStage.confirmed.value,
+)
+_ALL_SUBMISSION_STAGES = (
+    PipelineStage.submitted.value,
+    PipelineStage.confirmed.value,
+    PipelineStage.submit_pending.value,
+    PipelineStage.submission_unknown.value,
+    PipelineStage.submission_uncertain.value,
+)
+_UNATTENDED_INELIGIBLE_STAGES = frozenset({
+    PipelineStage.duplicate.value,
+    PipelineStage.closed.value,
+    PipelineStage.blocked.value,
+    PipelineStage.rejected.value,
+    PipelineStage.withdrawn.value,
+    PipelineStage.submitted.value,
+    PipelineStage.confirmed.value,
+    PipelineStage.submit_pending.value,
+    PipelineStage.submission_unknown.value,
+    PipelineStage.submission_uncertain.value,
+})
+
+
+def is_company_blacklisted(settings: Settings, company: str | None) -> bool:
+    """Return True if ``company`` matches an entry in ``blacklisted_company_list``."""
+    raw = (company or "").strip()
+    if not raw:
+        return False
+    norm = " ".join(_COMPANY_WORD_RE.findall(raw.casefold()))
+    if not norm:
+        return False
+    for entry in getattr(settings, "blacklisted_company_list", ()):
+        cleaned = " ".join(_COMPANY_WORD_RE.findall((entry or "").strip().casefold()))
+        if not cleaned:
+            continue
+        if cleaned == norm or re.search(rf"(?:^|\s){re.escape(cleaned)}(?:\s|$)", norm):
+            return True
+    return False
+
+
 def _parse_hhmm(value: str) -> time:
-    hour, minute = value.split(":")
-    return time(int(hour), int(minute))
+    match = _HHMM_RE.match((value or "").strip())
+    if not match:
+        raise ValueError(f"invalid HH:MM time {value!r}")
+    return time(int(match.group(1)), int(match.group(2)))
 
 
 def in_quiet_hours(now: datetime, start: str, end: str) -> bool:
+    start_raw = (start or "").strip()
+    end_raw = (end or "").strip()
+    if not start_raw and not end_raw:
+        return False
+    try:
+        start_t = _parse_hhmm(start_raw)
+        end_t = _parse_hhmm(end_raw)
+    except ValueError as exc:
+        logger.warning("invalid quiet hours (%r, %r); failing closed: %s", start, end, exc)
+        return True
     current = now.time().replace(tzinfo=None)
-    start_t = _parse_hhmm(start)
-    end_t = _parse_hhmm(end)
     if start_t == end_t:
         return False
     if start_t < end_t:
@@ -88,11 +145,12 @@ def dry_runs_today(db: Session, since: datetime) -> int:
     ).scalar_one())
 
 
-def submissions_today(db: Session, since: datetime | None = None) -> int:
+def submissions_today(db: Session, since: datetime | None = None, *, include_pending: bool = False) -> int:
     start = since or datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    stages = _ALL_SUBMISSION_STAGES if include_pending else _CONFIRMED_SUBMISSION_STAGES
     return int(db.execute(
         select(func.count(Application.id)).where(
-            Application.stage.in_([PipelineStage.submitted.value, PipelineStage.confirmed.value]),
+            Application.stage.in_(stages),
             Application.updated_at >= start,
         )
     ).scalar_one())
@@ -110,9 +168,15 @@ def can_run_unattended(db: Session, settings: Settings, job: Job | None = None, 
         return SchedulerDecision(False, "unattended mode disabled")
     if in_quiet_hours(now, settings.quiet_hours_start, settings.quiet_hours_end):
         return SchedulerDecision(False, "quiet hours")
-    if submissions_today(db, day_start_utc(settings, now)) >= settings.max_applications_per_day:
+    if submissions_today(db, day_start_utc(settings, now), include_pending=True) >= settings.max_applications_per_day:
         return SchedulerDecision(False, "daily cap reached")
     if job is not None:
+        if job.duplicate_of_id is not None:
+            return SchedulerDecision(False, "duplicate posting")
+        if job.stage in _UNATTENDED_INELIGIBLE_STAGES:
+            return SchedulerDecision(False, f"job stage {job.stage} is not eligible")
+        if is_company_blacklisted(settings, job.company):
+            return SchedulerDecision(False, "employer excluded")
         platform = job.platform or detect_platform(job.url)
         info = ADAPTER_CATALOG.get(platform)
         if info is None:
@@ -123,8 +187,9 @@ def can_run_unattended(db: Session, settings: Settings, job: Job | None = None, 
             return SchedulerDecision(False, f"{platform} is {info.maturity.value}, not certified_autonomous")
         if is_circuit_open(db, platform):
             return SchedulerDecision(False, f"{platform} circuit breaker open")
-        if job.company.lower() in {name.lower() for name in settings.blacklisted_company_list}:
-            return SchedulerDecision(False, "employer excluded")
+        dup_reason = duplicate_guard(db, job, "submit")
+        if dup_reason:
+            return SchedulerDecision(False, dup_reason)
     return SchedulerDecision(True, "eligible for unattended apply")
 
 
@@ -545,7 +610,14 @@ def build_daily_digest(
     dry_runs = dry_runs_today(db, day_start)
     submissions = submissions_today(db, day_start)
     secrets_to_scrub = tuple(extra_secrets) + tuple(
-        secret for secret in (settings.api_key, settings.materials_llm_api_key) if secret
+        secret
+        for secret in (
+            settings.api_key,
+            settings.materials_llm_api_key,
+            settings.smtp_password,
+            settings.captcha_api_key,
+        )
+        if secret
     )
     summary_text = redact_secrets(
         (

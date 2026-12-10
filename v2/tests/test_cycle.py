@@ -463,3 +463,99 @@ def test_identical_postings_from_two_boards_are_linked_and_prepared_once(env):
     with env["Session"]() as db:
         stages = sorted(job.stage for job in db.execute(select(Job)).scalars())
     assert stages == [PipelineStage.duplicate.value, PipelineStage.materials_generated.value]
+
+
+def test_cycle_skips_blacklisted_companies_in_prepare_and_dry_run_without_consuming_budget(env):
+    env["discovered"]["records"] = [
+        JobRecord(
+            source="greenhouse",
+            external_id="bl-1",
+            title="Bilingual Fraud Analyst",
+            company="EvilCorp",
+            location="Ottawa, Ontario, Canada",
+            remote=False,
+            url="https://job-boards.greenhouse.io/evilcorp/jobs/bl-1",
+            description=DESCRIPTION,
+        ),
+        _record("ok-1", "Bilingual Compliance Analyst"),
+    ]
+    # Run discover + score first (no blacklist yet) so both get shortlisted.
+    runner = env["make_runner"](cycle_max_prepare=0)
+    first = runner.run_once("scheduled")
+    assert first["steps"]["score"]["processed"] == 2
+
+    # Owner blacklists EvilCorp before prepare and dry-run; EvilCorp must be skipped and not consume budget=1.
+    prep_runner = env["make_runner"](blacklisted_companies="EvilCorp", cycle_max_prepare=1, cycle_max_dry_runs=1)
+    second = prep_runner.run_once("scheduled")
+    prepared = second["steps"]["prepare"]["prepared"]
+    assert len(prepared) == 1
+    with env["Session"]() as db:
+        prep_job = db.get(Application, prepared[0]["application_id"]).job
+        assert prep_job.company == "maplebank"
+        # Approve both applications directly to test _dry_run blacklist skip too.
+        for app in db.execute(select(Application)).scalars():
+            app.stage = PipelineStage.ready_to_apply.value
+            app.job.stage = PipelineStage.ready_to_apply.value
+        db.commit()
+
+    third = prep_runner.run_once("scheduled")
+    dr_results = third["steps"]["dry_run"]["results"]
+    assert len(dr_results) == 1
+    with env["Session"]() as db:
+        ran_job = db.get(Application, dr_results[0]["application_id"]).job
+        assert ran_job.company == "maplebank"
+
+
+def test_cycle_dry_run_skips_on_submit_kill_switch_and_counts_pending_daily_cap(env):
+    env["make_runner"]().run_once()
+    approved = _approve_one(env["Session"])
+
+    with env["Session"]() as db:
+        set_flag(db, "global_submit_kill_switch", True, "freeze submits")
+    res_frozen = env["make_runner"]().run_once()
+    assert res_frozen["steps"]["dry_run"] == {"status": "skipped", "reason": "global submit kill switch engaged"}
+
+    with env["Session"]() as db:
+        set_flag(db, "global_submit_kill_switch", False, "unfreeze")
+        # Add another application in submission_unknown updated today; it must count toward max_applications_per_day=1.
+        extra_job = Job(
+            source="greenhouse",
+            external_id="pending-cap-1",
+            title="Risk Analyst",
+            company="maplebank",
+            location="Ottawa, ON",
+            url="https://job-boards.greenhouse.io/maplebank/jobs/pending-cap-1",
+            stage=PipelineStage.submission_unknown.value,
+        )
+        db.add(extra_job)
+        db.flush()
+        db.add(
+            Application(
+                job_id=extra_job.id,
+                stage=PipelineStage.submission_unknown.value,
+                updated_at=datetime.now(UTC),
+            )
+        )
+        db.commit()
+
+    res_capped = env["make_runner"](max_applications_per_day=1).run_once()
+    assert res_capped["steps"]["dry_run"] == {"status": "skipped", "reason": "daily application cap reached"}
+    assert env["provider"].fetched == []
+    assert approved is not None
+
+
+def test_cycle_live_lock_violation_rolls_back_before_engaging_kill_switch(env, monkeypatch):
+    env["make_runner"]().run_once()
+    _approve_one(env["Session"])
+
+    def dirty_submit(db, *args, **kwargs):
+        # Simulate an uncommitted invalid mutation before returning submitted=True
+        db.add(Job(id=None, source="greenhouse", external_id="x", title="t", company="c", url="https://example.com"))
+        return {"status": "dry_run_complete", "submitted": True}
+
+    monkeypatch.setattr(cycle_module, "execute_apply", dirty_submit)
+    result = env["make_runner"]().run_once()
+    assert result["status"] == "failed"
+    assert "LiveSubmissionLockViolation" in result["error"]
+    with env["Session"]() as db:
+        assert is_enabled(db, "global_kill_switch") is True

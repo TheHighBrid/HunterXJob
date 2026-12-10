@@ -25,6 +25,7 @@ from app.material_store import MaterialsError, material_view, materials_for, mat
 from app.material_workflow import REVIEW_REASON, approve_pending
 from app.models import Application, Job, PipelineStage, ReviewTask, iso_utc
 from app.pipeline import approve_application, shortlist_job, transition
+from app.scheduler import is_company_blacklisted
 from app.state_machine import can_transition
 
 Resolution = Literal["resolved", "dismissed"]
@@ -32,6 +33,8 @@ Resolution = Literal["resolved", "dismissed"]
 _SUBMISSION_STAGES = frozenset({
     PipelineStage.submitted.value,
     PipelineStage.confirmed.value,
+    PipelineStage.submit_pending.value,
+    PipelineStage.submission_unknown.value,
     PipelineStage.submission_uncertain.value,
 })
 _PREPARATION_STAGES = frozenset({
@@ -203,7 +206,7 @@ def approve_task(db: Session, settings: Settings, task_id: str) -> dict[str, Any
     job = _task_job(db, task)
     if job is None:
         raise ReviewActionError(409, "this task has no job to approve; resolve it instead")
-    if job.company.lower() in {name.lower() for name in settings.blacklisted_company_list}:
+    if is_company_blacklisted(settings, job.company):
         raise ReviewActionError(409, "employer is excluded (BLACKLISTED_COMPANIES)")
     plan = _approve_plan(db, task, job)
     if plan is None:
