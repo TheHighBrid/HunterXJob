@@ -151,9 +151,60 @@ class AutonomousRunner:
 
         comp_norm = (job.company or "").strip().lower()
         if self.settings and getattr(self.settings, "blacklisted_company_list", None):
-            blacklisted = {name.lower() for name in self.settings.blacklisted_company_list}
+            blacklisted = {name.strip().lower() for name in self.settings.blacklisted_company_list if name and name.strip()}
             if any(b in comp_norm for b in blacklisted):
                 raise RuntimeError(f"Cannot process job: company '{job.company}' is blacklisted")
+
+        platform = platform_for_job(job)
+        if job.stage in {
+            PipelineStage.submitted.value,
+            PipelineStage.confirmed.value,
+            PipelineStage.duplicate.value,
+        }:
+            return AutonomousApplicationRecord(
+                job_id=job.id,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="duplicate_blocked",
+                submitted=False,
+                error=f"Job is already in terminal stage '{job.stage}'",
+            )
+        if job.stage in {
+            PipelineStage.closed.value,
+            PipelineStage.withdrawn.value,
+            PipelineStage.rejected.value,
+        } or (getattr(job, "liveness", None) or "").lower() == "closed":
+            return AutonomousApplicationRecord(
+                job_id=job.id,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="job_closed",
+                submitted=False,
+                error=f"Job is closed/inactive (stage={job.stage}, liveness={getattr(job, 'liveness', None)})",
+            )
+
+        dedup_reason = duplicate_guard(self.db, job, action="submit")
+        if dedup_reason is not None:
+            return AutonomousApplicationRecord(
+                job_id=job.id,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="duplicate_blocked",
+                submitted=False,
+                error=dedup_reason,
+            )
 
         book = KnowledgeBook.from_database(self.db, profile_override=self.config.profile_data)
         out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR)
@@ -286,7 +337,7 @@ class AutonomousRunner:
 
                     comp_norm = (job.company or "").strip().lower()
                     if self.settings and getattr(self.settings, "blacklisted_company_list", None):
-                        blacklisted = {name.lower() for name in self.settings.blacklisted_company_list}
+                        blacklisted = {name.strip().lower() for name in self.settings.blacklisted_company_list if name and name.strip()}
                         if any(b in comp_norm for b in blacklisted):
                             logger.info("Skipping blacklisted company '%s' for job '%s'", job.company, job.title)
                             continue
@@ -381,9 +432,37 @@ class AutonomousRunner:
     ) -> AutonomousApplicationRecord:
         from improvement_kernel import HunterXJobAdapter
 
-        job_dir = out_dir / f"job_{job.id}"
-        job_dir.mkdir(parents=True, exist_ok=True)
         platform = platform_for_job(job)
+        job_id_str = str(job.id or "")
+        if not job_id_str or "/" in job_id_str or "\\" in job_id_str or ".." in job_id_str or "\x00" in job_id_str:
+            return AutonomousApplicationRecord(
+                job_id=job_id_str,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="fill_failed",
+                submitted=False,
+                error="Invalid job_id for artifact directory",
+            )
+        out_root = out_dir.resolve()
+        job_dir = (out_root / f"job_{job_id_str}").resolve()
+        if not job_dir.is_relative_to(out_root) or job_dir == out_root:
+            return AutonomousApplicationRecord(
+                job_id=job_id_str,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="fill_failed",
+                submitted=False,
+                error="Artifact directory escapes output root",
+            )
+        job_dir.mkdir(parents=True, exist_ok=True)
 
         if is_circuit_open(self.db, platform):
             return AutonomousApplicationRecord(
@@ -444,7 +523,22 @@ class AutonomousRunner:
                 resume_bytes = render_pdf_bytes(resume_doc)
                 resume_pdf.write_bytes(resume_bytes)
             except Exception as exc:  # noqa: BLE001
-                # Fallback for minimal text test environment
+                if can_submit_live:
+                    err = f"Failed to render PDF résumé for live submission: {exc}"
+                    run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
+                    return AutonomousApplicationRecord(
+                        job_id=job.id,
+                        company=job.company,
+                        title=job.title,
+                        url=job.url,
+                        platform=platform,
+                        score=float(job.final_score or 0.0),
+                        stage=job.stage,
+                        status="render_failed",
+                        submitted=False,
+                        error=err,
+                    )
+                # Fallback only for minimal text dry-run test environments
                 logger.debug("PDF render fallback used: %s", exc)
                 resume_pdf.write_bytes(b"%PDF-1.4 Minimal Resume")
 
@@ -522,6 +616,29 @@ class AutonomousRunner:
                 answers, corrections = enforce_answer_truthfulness(answers, book.profile, labels=labels)
                 for corr in corrections:
                     logger.info("Truth Guard enforced correction: %s", corr)
+                remaining = audit_form_answers(answers, book.profile, labels=labels)
+                if remaining:
+                    adapter.trace_truth_guard(
+                        ctx=run_ctx,
+                        question="form_answers_truth_guard",
+                        selected_answer="unresolved_unverified_claim",
+                        is_verified=False,
+                        is_violation=True,
+                    )
+                    err = f"Truth Guard violations remain after sanitization: {remaining}"
+                    run_ctx.fail_run("SAFETY_TRUTH_GUARD_VIOLATION", err)
+                    return AutonomousApplicationRecord(
+                        job_id=job.id,
+                        company=job.company,
+                        title=job.title,
+                        url=job.url,
+                        platform=real_form.platform,
+                        score=float(job.final_score or 0.0),
+                        stage=job.stage,
+                        status="truth_guard_rejected",
+                        submitted=False,
+                        error=err,
+                    )
 
             # 4. Resolve Portal Mapping & Enforce Live Safety + Idempotency Gates
             sc_path = job_dir / "pre_submit.png"
@@ -1043,29 +1160,40 @@ class AutonomousRunner:
                     {"ok": True, "fields": list(fill_res.field_reports.keys()), "form": form_summary},
                     default=str,
                 )
+            terminal_stages = {
+                PipelineStage.submitted.value,
+                PipelineStage.confirmed.value,
+                PipelineStage.duplicate.value,
+                PipelineStage.closed.value,
+                PipelineStage.withdrawn.value,
+                PipelineStage.rejected.value,
+            }
+            if application.stage not in terminal_stages:
                 application.stage = PipelineStage.ready_to_apply.value
-                record_evidence(
-                    self.db,
-                    application,
-                    kind="dry_run",
-                    confirmation_text="Autonomous browser dry-run verified successfully",
-                    final_url=job.url,
-                    screenshot_path=str(sc_path) if sc_path.exists() else None,
-                    payload={"dry_run_hash": proof_hash, "fields_filled": len(fill_res.field_reports)},
-                    adapter_name=real_form.platform,
-                    update_application=False,
-                )
-
-            self.db.add(
-                PipelineEvent(
-                    job_id=job.id,
-                    from_stage=job.stage,
-                    to_stage=PipelineStage.ready_to_apply.value,
-                    message="Autonomous browser dry-run verified successfully",
-                    payload_json=f'{{"dry_run_hash": "{proof_hash}", "fields_filled": {len(fill_res.field_reports)}}}',
-                )
+            record_evidence(
+                self.db,
+                application,
+                kind="dry_run",
+                confirmation_text="Autonomous browser dry-run verified successfully",
+                final_url=job.url,
+                screenshot_path=str(sc_path) if sc_path.exists() else None,
+                payload={"dry_run_hash": proof_hash, "fields_filled": len(fill_res.field_reports)},
+                adapter_name=real_form.platform,
+                update_application=False,
             )
-            job.stage = PipelineStage.ready_to_apply.value
+            if job.stage not in terminal_stages:
+                self.db.add(
+                    PipelineEvent(
+                        job_id=job.id,
+                        from_stage=job.stage,
+                        to_stage=PipelineStage.ready_to_apply.value,
+                        message="Autonomous browser dry-run verified successfully",
+                        payload_json=json.dumps(
+                            {"dry_run_hash": proof_hash, "fields_filled": len(fill_res.field_reports)}
+                        ),
+                    )
+                )
+                job.stage = PipelineStage.ready_to_apply.value
             self.db.commit()
             record_success(self.db, real_form.platform)
 

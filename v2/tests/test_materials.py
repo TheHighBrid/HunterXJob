@@ -507,3 +507,12 @@ def test_dry_run_attaches_only_the_approved_resume_and_records_its_hash(tmp_path
     db.refresh(application)
     assert json.loads(application.answers_json)["resume"] == resume.pdf_path
     assert json.loads(application.validation_json)["materials"]["attached"][0]["material_id"] == resume.id
+
+
+def test_material_store_rejects_traversal_application_id(tmp_path):
+    from app.material_store import _render
+
+    settings = Settings(_env_file=None, materials_dir=str(tmp_path / "materials"))
+    for bad_id in ("", "../escape", "a/b", "a\\b", "x\x00y"):
+        with pytest.raises(MaterialsError, match="invalid application_id"):
+            _render(settings, bad_id, "resume", 1, {"kind": "resume", "name": "Avery Quinn"})

@@ -299,9 +299,12 @@ async def record_telemetry_trace(
 
 @api.put("/api/resume-facts")
 def save_resume_facts(payload: ResumeFactsIn) -> dict[str, object]:
+    text = payload.text.strip()
+    if len(text.encode("utf-8")) > 512_000:
+        raise HTTPException(413, "resume facts text exceeds 512,000 bytes")
     RESUME_FACTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    RESUME_FACTS_PATH.write_text(payload.text.strip(), encoding="utf-8")
-    return {"saved": True, "characters": len(payload.text.strip())}
+    RESUME_FACTS_PATH.write_text(text, encoding="utf-8")
+    return {"saved": True, "characters": len(text)}
 
 
 @api.get("/api/answers")

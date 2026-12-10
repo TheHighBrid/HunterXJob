@@ -61,7 +61,12 @@ def next_version(db: Session, application_id: str, kind: str) -> int:
 
 
 def _render(settings: Settings, application_id: str, kind: str, version: int, document: dict[str, Any]) -> dict[str, Any]:
-    folder = Path(settings.materials_dir).expanduser().resolve() / application_id
+    if not application_id or "/" in application_id or "\\" in application_id or ".." in application_id or "\x00" in application_id:
+        raise MaterialsError(400, "invalid application_id")
+    root = Path(settings.materials_dir).expanduser().resolve()
+    folder = (root / application_id).resolve()
+    if not folder.is_relative_to(root) or folder == root:
+        raise MaterialsError(400, "invalid application_id")
     out: dict[str, Any] = {"warnings": []}
     try:
         pdf = render_pdf_bytes(document)

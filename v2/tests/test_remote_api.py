@@ -690,3 +690,9 @@ def test_credentials_api_enforces_auth_and_never_exposes_passwords(env):
     assert bad_del.status_code == 400
 
 
+def test_resume_facts_rejects_oversized_payload(env):
+    too_big = "x" * 512_001
+    res = env["client"].put("/api/resume-facts", headers=AUTH, json={"text": too_big})
+    assert res.status_code == 413
+
+

@@ -337,3 +337,121 @@ def test_local_ai_rejects_unsafe_ollama_base_url_and_disables_redirects(monkeypa
         ("POST", "http://127.0.0.1:11434/api/generate", False),
         ("GET", "http://127.0.0.1:11434/api/tags", False),
     ]
+
+
+def test_knowledge_book_never_infers_or_auto_affirms_sensitive_or_policy_held_controls(monkeypatch):
+    import httpx
+
+    from app.form_engine import ControlType, FormControl
+
+    kb = KnowledgeBook.from_dict({
+        "contact": {"first_name": "Jane", "last_name": "Doe", "email": "jane@example.com"},
+        "employment": [{"employer": "Pacific Tech Corp", "title": "Fraud Analyst", "current": True}],
+    })
+
+    # Track any accidental Ollama calls
+    llm_calls: list[str] = []
+
+    def fail_if_called(url, **kwargs):
+        llm_calls.append(url)
+        raise AssertionError("LLM must never be called for sensitive/legal/policy-held questions")
+
+    monkeypatch.setattr(httpx, "post", fail_if_called)
+
+    # 1. Sensitive single-option acknowledgment must NOT auto-accept via single_option_acknowledgment
+    ans, rule = kb.resolve_screening_question(
+        "I certify that I have never been convicted of a felony or criminal offense",
+        options=["I certify"],
+    )
+    assert ans is None
+    assert rule != "single_option_acknowledgment"
+
+    # Non-sensitive single-option acknowledgment still works cleanly
+    ok_ans, ok_rule = kb.resolve_screening_question(
+        "Please confirm you saw the office notice",
+        options=["Confirmed"],
+    )
+    assert ok_ans == "Confirmed"
+    assert ok_rule == "single_option_acknowledgment"
+
+    # 2. Sensitive/legal checkboxes & required sensitive/EEO fields must NOT be auto-checked or LLM-guessed
+    controls = [
+        FormControl(
+            key="criminal_consent",
+            label="I consent to criminal record disclosure",
+            control_type=ControlType.CHECKBOX,
+            required=True,
+            legal=True,
+            sensitive=True,
+        ),
+        FormControl(
+            key="citizenship_box",
+            label="I certify my Canadian citizenship status for this role",
+            control_type=ControlType.CHECKBOX,
+            required=True,
+            legal=True,
+        ),
+        FormControl(
+            key="criminal_narrative",
+            label="Please describe any criminal record or pending charges",
+            control_type=ControlType.TEXTAREA,
+            required=True,
+        ),
+        FormControl(
+            key="eeoc_custom",
+            label="What is your sexual orientation?",
+            control_type=ControlType.SELECT,
+            required=True,
+            section="eeoc",
+            sensitive=True,
+            options=["Option A", "Option B"],
+        ),
+        FormControl(
+            key="privacy_agree",
+            label="I agree to the privacy policy",
+            control_type=ControlType.CHECKBOX,
+            required=True,
+            legal=True,
+            sensitive=False,
+        ),
+    ]
+    resolved = kb.resolve_answers(controls)
+    assert "criminal_consent" not in resolved
+    assert "citizenship_box" not in resolved
+    assert "criminal_narrative" not in resolved
+    assert "eeoc_custom" not in resolved
+    assert resolved["privacy_agree"] in (True, "Yes")
+    assert llm_calls == []
+
+    # 3. Direct resolve_with_llm_or_fallback also fails closed on sensitive non-credential topics
+    sens_ans, sens_rule = kb.resolve_with_llm_or_fallback(
+        "Have you ever been convicted of a criminal offense?",
+        options=["Yes", "No"],
+    )
+    assert sens_ans is None
+    assert sens_rule == "sensitive_question_requires_review"
+    assert llm_calls == []
+
+    # 4. Policy-held (mode='review') item must never fall through to checkbox auto-agree or LLM fallback
+    class _HeldPolicy:
+        key = "held_custom_policy"
+        mode = "review"
+        answer = None
+        option_equivalents = ()
+        answer_variants = ()
+
+    monkeypatch.setattr(
+        "app.knowledge_book.classify_question",
+        lambda _q: {"canonical_key": "held_custom_policy", "policy_item": _HeldPolicy()},
+    )
+    held_controls = [
+        FormControl(
+            key="held_box",
+            label="Custom privacy consent question",
+            control_type=ControlType.CHECKBOX,
+            required=True,
+            legal=True,
+        ),
+    ]
+    assert kb.resolve_answers(held_controls) == {}
+    assert llm_calls == []

@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from app.form_engine import _has_sensitive_key, is_sensitive_legal_topic
 from app.profile import Fact, VerifiedProfile
 from app.question_catalog import (
     OptionRecord,
@@ -104,7 +105,7 @@ DEFAULT_SCREENING_PATTERNS: list[tuple[re.Pattern[str], Any, str]] = [
     # Communication medium consent
     (re.compile(r"comfortable\s+with\s+writing\s+being\s+your\s+primary\s+communication", re.IGNORECASE), "Yes", "writing_comm_consent"),
     # Interview recording consent
-    (re.compile(r"recording\s+consent|consent\s+to.*record", re.IGNORECASE), "Yes", "recording_consent"),
+    (re.compile(r"\brecording\s+consent\b|\bconsent\s+to\s+(?:be\s+|have\s+(?:this\s+|the\s+)?interview\s+)?record(?:ed|ing)\b", re.IGNORECASE), "Yes", "recording_consent"),
 ]
 
 
@@ -354,6 +355,8 @@ class KnowledgeBook:
     ) -> tuple[Any, str] | None:
         """Resolve a candidate answer for a classified catalog item."""
         key = item.get("canonical_key", "")
+        if key == "terms_consent" and is_sensitive_legal_topic(text):
+            return None
 
         # 0. Check Master Answer Policy attachment if available (unless profile-grounded Truth Guard owns the key)
         pol_item = item.get("policy_item")
@@ -693,10 +696,6 @@ class KnowledgeBook:
         """Resolve a screening question using pattern rules, custom answers, or profile facts."""
         text = label.strip()
 
-        # 0. Single-option acknowledgment checkbox (e.g. on-call policy acknowledgment)
-        if options and len(options) == 1:
-            return options[0], "single_option_acknowledgment"
-
         # 1. Direct custom answer override if configured (never match file/system keys by substring)
         text_norm = " ".join(text.lower().split())
         for key, val in self.custom_answers.items():
@@ -717,9 +716,15 @@ class KnowledgeBook:
             if cat_res is not None:
                 return cat_res
 
+        # 2b. Single-option acknowledgment checkbox (only for non-sensitive topics)
+        if options and len(options) == 1 and not is_sensitive_legal_topic(text):
+            return options[0], "single_option_acknowledgment"
+
         # 3. Check standard screening regex rules fallback
         for pattern, default_val, rule_name in DEFAULT_SCREENING_PATTERNS:
             if pattern.search(text):
+                if rule_name == "terms_consent" and is_sensitive_legal_topic(text):
+                    continue
                 if options:
                     matched = self._match_option(default_val, options)
                     if matched:
@@ -921,6 +926,11 @@ class KnowledgeBook:
             has_asked_cred = self._has_verified_cert(cert_match.group(1))
         elif is_cred_question:
             has_asked_cred = bool(self._verified_certifications())
+
+        # Never invoke LLM or heuristic guessing for sensitive legal, screening,
+        # citizenship, or demographic/EEO questions (Truth Guard non-inference).
+        if not is_cred_question and is_sensitive_legal_topic(text):
+            return None, "sensitive_question_requires_review"
 
         profile_summary = self._profile_context_summary()
         employers_phrase = self._employers_phrase()
@@ -1191,7 +1201,19 @@ class KnowledgeBook:
 
             # 1. Exact match across control key and vault_keys or system field map
             val = None
+            held_by_policy = False
             candidate_keys = [key, *(getattr(ctrl, "vault_keys", []) or [])]
+            is_sensitive_ctrl = bool(
+                getattr(ctrl, "sensitive", False)
+                or section in ("eeoc", "demographic")
+                or is_sensitive_legal_topic(label)
+                or (
+                    hasattr(ctrl, "key")
+                    and hasattr(ctrl, "vault_keys")
+                    and _has_sensitive_key(ctrl)
+                )
+            )
+            is_legal_ctrl = bool(getattr(ctrl, "legal", False))
             for ck in candidate_keys:
                 if not ck:
                     continue
@@ -1248,21 +1270,33 @@ class KnowledgeBook:
             # 3. Screening question resolver (for optional free-text/unknown prompts, only answer if mandatory or options exist)
             if val is None and (is_required or options):
                 val, _reason = self.resolve_screening_question(label, options)
+                if _reason.startswith("catalog_policy_held:"):
+                    held_by_policy = True
 
-            # 4. Checkbox / consent fallbacks
+            # 4. Checkbox / consent fallbacks (never auto-affirm sensitive legal/screening controls or policy-held items)
             ctype_str = str(getattr(ctrl, "control_type", "")).lower()
             if (
                 val is None
+                and not held_by_policy
+                and not is_sensitive_ctrl
                 and ctype_str in ("checkbox", "controltype.checkbox")
                 and (
-                    getattr(ctrl, "legal", False)
+                    is_legal_ctrl
                     or (is_required and any(p in label.lower() for p in ("agree", "consent", "terms", "privacy", "policy")))
                 )
             ):
                 val = True
 
             # 5. Local Ollama LLM (llama3.2:3b) + heuristic fallback for required custom role/scenario questions
-            if val is None and is_required and "file" not in ctype_str:
+            # Never infer or guess answers for sensitive, legal, demographic, or policy-held questions.
+            if (
+                val is None
+                and not held_by_policy
+                and not is_sensitive_ctrl
+                and not is_legal_ctrl
+                and is_required
+                and "file" not in ctype_str
+            ):
                 min_len = getattr(ctrl, "min_length", 0) or 0
                 max_len = getattr(ctrl, "max_length", None)
                 val, _reason = self.resolve_with_llm_or_fallback(
@@ -1276,13 +1310,20 @@ class KnowledgeBook:
                         matched_res = match_answers_to_options([str(v) for v in val], records, allow_multiple=True)
                         if matched_res.matched:
                             resolved[key] = [m.label for m in matched_res.matched]
-                        elif is_required:
+                        elif is_required and not is_sensitive_ctrl and not is_legal_ctrl:
                             resolved[key] = list(val)
                     else:
                         derived = derive_option(ctrl, val)
                         if isinstance(derived, list):
                             derived = derived[0] if derived else None
                         matched = derived or self._match_option(str(val), options)
+                        if not matched and not held_by_policy:
+                            scr_val, _scr_reason = self.resolve_screening_question(label, options)
+                            if scr_val is not None:
+                                scr_derived = derive_option(ctrl, scr_val)
+                                if isinstance(scr_derived, list):
+                                    scr_derived = scr_derived[0] if scr_derived else None
+                                matched = scr_derived or self._match_option(str(scr_val), options)
                         if (
                             not matched
                             and (section in ("eeoc", "demographic") or not is_required)
@@ -1294,7 +1335,7 @@ class KnowledgeBook:
                                     break
                         if matched:
                             resolved[key] = matched
-                        elif is_required:
+                        elif is_required and not is_sensitive_ctrl and not is_legal_ctrl:
                             resolved[key] = val
                 else:
                     resolved[key] = val

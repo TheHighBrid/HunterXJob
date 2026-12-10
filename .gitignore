@@ -22,6 +22,7 @@ data/
 v2/data/
 v2/logs/
 v2/run/
+extension/data/default_profile.json
 # Gate 1 reports and Playwright traces (uploaded as CI artifacts, never committed)
 v2/gate-artifacts/
 

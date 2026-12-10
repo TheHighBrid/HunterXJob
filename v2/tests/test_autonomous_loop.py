@@ -986,3 +986,156 @@ def test_autonomous_live_unresolved_captcha_routes_to_needs_review(test_db, tmp_
     ev = test_db.execute(select(SubmissionEvidence).where(SubmissionEvidence.application_id == app.id)).scalar_one()
     assert ev.sufficient is False
     assert ev.kind == "dry_run_review"
+
+
+def test_autonomous_run_job_blocks_duplicates_closed_and_terminal_stages(test_db, tmp_path, candidate_profile):
+    mock_provider = MagicMock()
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None, blacklisted_companies=" , "),
+        config=AutonomousConfig(allow_live_submission=False, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+
+    closed_job = Job(
+        id="job-closed-1",
+        source="greenhouse",
+        external_id="req-closed-1",
+        url="https://boards.greenhouse.io/acme/jobs/101",
+        company="GoodCo",
+        title="Fraud Analyst",
+        stage=PipelineStage.closed.value,
+        final_score=90.0,
+    )
+    dup_primary = Job(
+        id="job-primary-1",
+        source="greenhouse",
+        external_id="req-prim-1",
+        url="https://boards.greenhouse.io/acme/jobs/102",
+        company="GoodCo",
+        title="AML Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=90.0,
+    )
+    dup_child = Job(
+        id="job-dup-1",
+        source="ashby",
+        external_id="req-dup-1",
+        url="https://jobs.ashbyhq.com/acme/102",
+        company="GoodCo",
+        title="AML Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        duplicate_of_id="job-primary-1",
+        final_score=90.0,
+    )
+    submitted_job = Job(
+        id="job-submitted-1",
+        source="greenhouse",
+        external_id="req-sub-1",
+        url="https://boards.greenhouse.io/acme/jobs/103",
+        company="GoodCo",
+        title="Risk Specialist",
+        stage=PipelineStage.submitted.value,
+        final_score=90.0,
+    )
+    test_db.add_all([closed_job, dup_primary, dup_child, submitted_job])
+    test_db.commit()
+
+    rec_closed = runner.run_job(closed_job)
+    assert rec_closed.status == "job_closed"
+    assert rec_closed.submitted is False
+
+    rec_dup = runner.run_job(dup_child)
+    assert rec_dup.status == "duplicate_blocked"
+    assert rec_dup.submitted is False
+
+    rec_sub = runner.run_job(submitted_job)
+    assert rec_sub.status == "duplicate_blocked"
+    assert rec_sub.submitted is False
+    test_db.refresh(submitted_job)
+    assert submitted_job.stage == PipelineStage.submitted.value
+    assert mock_provider.fetch.call_count == 0
+
+
+def test_autonomous_process_job_fails_closed_on_truth_violations_live_pdf_error_and_bad_id(
+    test_db, tmp_path, candidate_profile, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    html_file = tmp_path / "guard_form.html"
+    html_file.write_text("<form><input name='first_name' required></form>", encoding="utf-8")
+
+    # 1. Path traversal job.id is blocked before creating directories
+    bad_job = Job(
+        id="../escape",
+        source="greenhouse",
+        external_id="req-esc-1",
+        url=f"file://{html_file}",
+        company="SafeCo",
+        title="Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=85.0,
+    )
+    test_db.add(bad_job)
+    test_db.commit()
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=False, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=MagicMock(),
+    )
+    rec_bad = runner.run_job(bad_job)
+    assert rec_bad.status == "fill_failed"
+    assert rec_bad.submitted is False
+    assert not (tmp_path.parent / "job_escape").exists()
+
+    # 2. Live PDF render failure fails closed without uploading stub PDF
+    job = Job(
+        id="job-live-pdf-err",
+        source="greenhouse",
+        external_id="req-live-pdf-err",
+        url=f"file://{html_file}",
+        company="SafeCo",
+        title="Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=90.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    set_flag(test_db, "allow_live_submission", True, "test")
+    set_flag(test_db, "adapter.greenhouse", True, "enable")
+    live_runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None, allow_live_submission=True, application_mode="autonomous"),
+        config=AutonomousConfig(allow_live_submission=True, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=MagicMock(
+            fetch=MagicMock(
+                return_value=RealForm(
+                    platform="greenhouse",
+                    source="greenhouse",
+                    url=f"file://{html_file}",
+                    title="Analyst",
+                    controls=[FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True)],
+                )
+            )
+        ),
+    )
+    mock_fill = AsyncMock()
+    monkeypatch.setattr("app.autonomous_loop.fill_application_form", mock_fill)
+    monkeypatch.setattr("app.autonomous_loop.render_pdf_bytes", MagicMock(side_effect=RuntimeError("reportlab crash")))
+    rec_pdf = live_runner.run_job(job)
+    assert rec_pdf.status == "render_failed"
+    assert rec_pdf.submitted is False
+    assert mock_fill.call_count == 0
+
+    # 3. Remaining Truth Guard violation after enforce_answer_truthfulness fails closed
+    monkeypatch.undo()
+    monkeypatch.setattr("app.autonomous_loop.fill_application_form", mock_fill)
+    monkeypatch.setattr("app.truth_guard.audit_form_answers", lambda *a, **kw: ["Residual unverified claim"])
+    monkeypatch.setattr("app.truth_guard.enforce_answer_truthfulness", lambda ans, *a, **kw: (ans, []))
+    rec_tg = live_runner.run_job(job)
+    assert rec_tg.status == "truth_guard_rejected"
+    assert rec_tg.submitted is False
+    assert mock_fill.call_count == 0
