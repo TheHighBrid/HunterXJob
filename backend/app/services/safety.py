@@ -44,6 +44,8 @@ def enforce_delay(db: Session, settings: RuntimeSettings) -> bool:
     last_submitted_at = db.execute(stmt).scalar_one_or_none()
     if last_submitted_at is None:
         return True
+    if last_submitted_at.tzinfo is None:
+        last_submitted_at = last_submitted_at.replace(tzinfo=dt.UTC)
     elapsed = (dt.datetime.now(dt.UTC) - last_submitted_at).total_seconds()
     return elapsed >= settings.min_delay_between_applications_seconds
 

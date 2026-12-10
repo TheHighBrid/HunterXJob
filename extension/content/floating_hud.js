@@ -44,9 +44,9 @@
       pill.appendChild(brand);
 
       // Platform
-      const platformDiv = this._el("div", { class: "hunterx-hud-platform", title: escapeHtml(platform.name) });
+      const platformDiv = this._el("div", { class: "hunterx-hud-platform", title: platform.name });
       platformDiv.appendChild(this._el("span", { class: "hx-pulse-dot" }));
-      platformDiv.appendChild(this._el("span", { class: "hx-platform-name" }, escapeHtml(platform.name)));
+      platformDiv.appendChild(this._el("span", { class: "hx-platform-name" }, platform.name));
       pill.appendChild(platformDiv);
 
       // Fill button
@@ -126,7 +126,11 @@
       const el = document.createElement(tag);
       for (const [key, value] of Object.entries(attrs)) {
         if (key === "style") {
-          Object.assign(el.style, value);
+          if (typeof value === "string") {
+            el.style.cssText = value;
+          } else if (value && typeof value === "object") {
+            Object.assign(el.style, value);
+          }
         } else {
           el.setAttribute(key, value);
         }
