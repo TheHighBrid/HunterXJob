@@ -29,7 +29,7 @@ def test_gap_categories_are_locked():
         "profile_names_links": (1, 13),
         "role_screening": (8, 3),
         "free_text_essay": (5, 4),
-        "legal_consent": (3, 0),
+        "legal_consent": (3, 1),
         "prior_employment": (1, 0),
         "sensitive_self_id": (1, 4),
         "option_mismatch": (2, 0),

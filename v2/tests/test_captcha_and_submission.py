@@ -427,3 +427,107 @@ def test_inject_captcha_token_rejects_unsafe_selector_and_avoids_html_execution(
             await browser.close()
 
     asyncio.run(_run())
+
+
+def test_live_submission_dry_run_skips_captcha_solver():
+    class _ForbiddenSolver:
+        def __init__(self):
+            self.calls = 0
+
+        async def solve(self, captcha_type, sitekey, url):
+            self.calls += 1
+            return "should-never-be-called"
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("""
+            <html><body>
+              <form id="apply">
+                <div class="g-recaptcha" data-sitekey="sitekey-paid"></div>
+                <textarea name="g-recaptcha-response"></textarea>
+                <button type="submit" id="submit_app">Submit Application</button>
+              </form>
+            </body></html>
+            """)
+            solver = _ForbiddenSolver()
+            res = await execute_live_submission(page, allow_live_submit=False, captcha_solver=solver)
+            assert res.status == "dry_run_prevented"
+            assert res.success is False
+            assert solver.calls == 0
+            await browser.close()
+
+    asyncio.run(_run())
+
+
+def test_live_submission_preserves_submitted_on_screenshot_error_and_records_trace(tmp_path):
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            trace_file = tmp_path / "trace.zip"
+            trace_file.write_bytes(b"trace-content-123")
+            real_target = tmp_path / "real.png"
+            real_target.write_bytes(b"original")
+            symlink_shot = tmp_path / "symlink_shot.png"
+            symlink_shot.symlink_to(real_target)
+
+            await page.set_content("""
+            <html><body>
+              <form id="job-app">
+                <button type="submit" id="submit_app">Submit Application</button>
+              </form>
+              <script>
+                document.getElementById('job-app').addEventListener('submit', function(e) {
+                  e.preventDefault();
+                  document.body.innerHTML = '<h1>Thank you for applying!</h1><p>Reference ID: TRACE-2026-1</p>';
+                });
+              </script>
+            </body></html>
+            """)
+            res = await execute_live_submission(
+                page,
+                allow_live_submit=True,
+                screenshot_path=symlink_shot,
+                trace_path=trace_file,
+                timeout_ms=2000,
+            )
+            assert res.status == "submitted"
+            assert res.success is True
+            assert res.candidate_id == "TRACE-2026-1"
+            assert res.screenshot_path is None
+            assert res.screenshot_sha256 is None
+            assert real_target.read_bytes() == b"original"
+            assert res.trace_path == str(trace_file)
+            assert res.trace_sha256 is not None
+            await browser.close()
+
+    asyncio.run(_run())
+
+
+def test_live_submission_rejects_spam_error_banner_and_hash_only_url_change():
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("""
+            <html><body>
+              <form id="job-app">
+                <button type="submit" id="submit_app">Submit Application</button>
+              </form>
+              <script>
+                document.getElementById('job-app').addEventListener('submit', function(e) {
+                  e.preventDefault();
+                  location.hash = 'confirmation';
+                  document.body.innerHTML = '<div class="error">Flagged as possible spam. Thank you for your interest.</div>';
+                });
+              </script>
+            </body></html>
+            """)
+            res = await execute_live_submission(page, allow_live_submit=True, timeout_ms=1000)
+            assert res.status == "submission_uncertain"
+            assert res.success is False
+            await browser.close()
+
+    asyncio.run(_run())

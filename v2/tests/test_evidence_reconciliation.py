@@ -274,3 +274,85 @@ def test_non_submission_ledger_and_slug_urls_never_classify_as_submission(db_ses
     unc_report = reconcile_application_evidence(db_session, app_unc)
     assert unc_report.classification is OutcomeClassification.UNCERTAIN_OUTCOME
     assert unc_report.confidence < 0.60
+
+
+def test_delayed_inbound_confirmation_handles_inbox_matcher_events_and_rejects_uncertain(db_session):
+    # 1. inbox_matcher emits "Email receipt confirmed ..." with payload intent="confirmation"
+    job = Job(
+        id="job-inbox-1",
+        title="Fraud Analyst",
+        company="Tangerine",
+        source="lever",
+        external_id="tg-1",
+        url="https://jobs.lever.co/tangerine/tg-1",
+    )
+    app = Application(id="app-inbox-1", job_id=job.id, stage=PipelineStage.submitted.value)
+    db_session.add_all([job, app])
+    db_session.commit()
+
+    db_session.add(PipelineEvent(
+        id="evnt-inbox-conf",
+        job_id=job.id,
+        from_stage=PipelineStage.submitted.value,
+        to_stage=PipelineStage.submitted.value,
+        message="Email receipt confirmed from no-reply@tangerine.ca: Application received",
+        payload_json=json.dumps({"intent": "confirmation", "subject": "Application received"}),
+    ))
+    # Negative/uncertain event containing "confirmation" must NOT be treated as positive email proof
+    db_session.add(PipelineEvent(
+        id="evnt-uncertain",
+        job_id=job.id,
+        from_stage=PipelineStage.applying.value,
+        to_stage=PipelineStage.submission_uncertain.value,
+        message="Submission confirmation uncertain: awaiting manual check",
+    ))
+    db_session.commit()
+
+    report = reconcile_application_evidence(db_session, app)
+    email_items = [i for i in report.evidence_items if i.evidence_type is EvidenceType.CONFIRMATION_EMAIL]
+    assert len(email_items) == 1
+    assert "evnt-inbox-conf" in email_items[0].id
+    assert report.classification is OutcomeClassification.CONFIRMED_SUBMISSION
+
+    # 2. Negative confirmation event alone never yields CONFIRMED_SUBMISSION
+    job_neg = Job(
+        id="job-neg-1",
+        title="AML Specialist",
+        company="EQB",
+        source="greenhouse",
+        external_id="eqb-1",
+        url="https://boards.greenhouse.io/eqb/jobs/1",
+    )
+    app_neg = Application(
+        id="app-neg-1",
+        job_id=job_neg.id,
+        stage=PipelineStage.submission_uncertain.value,
+        last_error="Flagged as possible spam",
+    )
+    db_session.add_all([job_neg, app_neg])
+    db_session.commit()
+    db_session.add(PipelineEvent(
+        id="evnt-neg-only",
+        job_id=job_neg.id,
+        from_stage=PipelineStage.applying.value,
+        to_stage=PipelineStage.submission_uncertain.value,
+        message="Submission confirmation uncertain",
+    ))
+    db_session.commit()
+
+    neg_report = reconcile_application_evidence(db_session, app_neg)
+    assert [i for i in neg_report.evidence_items if i.evidence_type is EvidenceType.CONFIRMATION_EMAIL] == []
+    assert neg_report.has_conflicts is True
+    assert neg_report.classification is OutcomeClassification.UNCERTAIN_OUTCOME
+
+    db_session.add(SubmissionEvidence(
+        id="ev-neg-only",
+        application_id=app_neg.id,
+        kind="submission",
+        sufficient=False,
+        confirmation_text="Flagged as possible spam",
+    ))
+    db_session.commit()
+
+    neg_report_with_ev = reconcile_application_evidence(db_session, app_neg)
+    assert neg_report_with_ev.classification is OutcomeClassification.CONFIRMED_NON_SUBMISSION

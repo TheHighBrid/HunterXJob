@@ -27,8 +27,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.evidence import CONFIRMATION_MARKERS, is_confirmation_url
-from app.models import Application, Job, PipelineEvent, SubmissionEvidence
+from app.evidence import CONFIRMATION_MARKERS, has_negative_confirmation_signal, is_confirmation_url
+from app.models import Application, Job, PipelineEvent, PipelineStage, SubmissionEvidence
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +178,9 @@ def classify_single_evidence(evidence: SubmissionEvidence) -> list[ClassifiedEvi
     # 2. Confirmation page text
     if evidence.confirmation_text and evidence.confirmation_text.strip():
         text_lower = evidence.confirmation_text.lower()
-        has_marker = any(m in text_lower for m in CONFIRMATION_MARKERS)
+        has_marker = (not has_negative_confirmation_signal(text_lower)) and any(
+            m in text_lower for m in CONFIRMATION_MARKERS
+        )
         payload = {
             "evidence_id": evidence.id,
             "application_id": evidence.application_id,
@@ -246,17 +248,54 @@ def classify_single_evidence(evidence: SubmissionEvidence) -> list[ClassifiedEvi
     return items
 
 
+_PENDING_CONFIRMATION_PHRASES = (
+    "uncertain",
+    "awaiting confirmation",
+    "pending confirmation",
+    "confirmation pending",
+    "manual check",
+    "manual review",
+)
+_NON_CONFIRMATION_EVENT_STAGES = frozenset({
+    PipelineStage.submission_uncertain.value,
+    PipelineStage.needs_review.value,
+    PipelineStage.failed.value,
+    PipelineStage.rejected.value,
+})
+
+
+def _is_confirmed_email_event(ev: PipelineEvent) -> bool:
+    """Return True only when a PipelineEvent represents a real inbound confirmation receipt."""
+    if ev.payload_json:
+        try:
+            payload = json.loads(ev.payload_json)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and "intent" in payload:
+            return payload.get("intent") == "confirmation"
+
+    if (ev.to_stage or "") in _NON_CONFIRMATION_EVENT_STAGES:
+        return False
+    msg_lower = (ev.message or "").lower()
+    if has_negative_confirmation_signal(msg_lower) or any(
+        phrase in msg_lower for phrase in _PENDING_CONFIRMATION_PHRASES
+    ):
+        return False
+    return "confirmation" in msg_lower or "receipt confirmed" in msg_lower
+
+
 def find_delayed_inbound_confirmations(db: Session, job: Job) -> list[ClassifiedEvidence]:
     """Find delayed confirmation receipts from inbound email events matching this job."""
     items: list[ClassifiedEvidence] = []
     events = db.execute(
-        select(PipelineEvent).where(
-            PipelineEvent.job_id == job.id,
-            PipelineEvent.message.like("%confirmation%"),
-        )
+        select(PipelineEvent)
+        .where(PipelineEvent.job_id == job.id)
+        .order_by(PipelineEvent.created_at.asc())
     ).scalars().all()
 
     for ev in events:
+        if not _is_confirmed_email_event(ev):
+            continue
         created_iso = ev.created_at.isoformat() if ev.created_at else datetime.now(UTC).isoformat()
         payload = {
             "event_id": ev.id,
@@ -315,7 +354,18 @@ def reconcile_application_evidence(db: Session, application: Application) -> Rec
     has_validation_failure = False
     has_positive_confirmation = any(item.is_sufficient and item.reliability >= 0.70 for item in classified_items)
 
-    if application.last_error and "validation" in application.last_error.lower():
+    last_err_lower = (application.last_error or "").lower()
+    if last_err_lower and any(
+        token in last_err_lower
+        for token in (
+            "validation",
+            "required field",
+            "flagged as possible spam",
+            "error verifying",
+            "submission failed",
+            "unable to submit",
+        )
+    ):
         has_validation_failure = True
         conflicts.append(f"Recorded validation error in last_error: {application.last_error[:120]}")
 

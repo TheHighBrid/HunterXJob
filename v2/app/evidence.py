@@ -38,6 +38,28 @@ CONFIRMATION_MARKERS = (
 )
 
 
+_NEGATIVE_CONFIRMATION_MARKERS = (
+    "not confirmed",
+    "not been confirmed",
+    "confirmation uncertain",
+    "not submitted",
+    "not been submitted",
+    "unable to submit",
+    "failed to submit",
+    "submission failed",
+    "error verifying your application",
+    "flagged as possible spam",
+    "submit your application again",
+    "please fix the errors",
+)
+
+
+def has_negative_confirmation_signal(text: str | None) -> bool:
+    """Return True when text contains explicit non-submission or submission-error phrasing."""
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _NEGATIVE_CONFIRMATION_MARKERS)
+
+
 _CONFIRMATION_PATH_SEGMENTS = frozenset({
     "confirmation",
     "confirmed",
@@ -64,6 +86,8 @@ def is_confirmation_url(url: str | None) -> bool:
     try:
         parsed = urlsplit(url.strip())
     except ValueError:
+        return False
+    if parsed.scheme and parsed.scheme.lower() not in {"http", "https"}:
         return False
     segments = [seg.strip().lower() for seg in (parsed.path or "").split("/") if seg.strip()]
     if segments:
@@ -92,11 +116,13 @@ def payload_hash(payload: dict[str, Any]) -> str:
 
 def evidence_is_sufficient(*, confirmation_text: str | None, candidate_id: str | None, final_url: str | None) -> bool:
     text = (confirmation_text or "").lower()
-    if candidate_id:
+    if (candidate_id or "").strip():
         return True
-    if any(marker in text for marker in CONFIRMATION_MARKERS):
+    if is_confirmation_url(final_url):
         return True
-    return is_confirmation_url(final_url)
+    if has_negative_confirmation_signal(text):
+        return False
+    return any(marker in text for marker in CONFIRMATION_MARKERS)
 
 
 def record_evidence(

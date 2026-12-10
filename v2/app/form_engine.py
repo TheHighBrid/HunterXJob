@@ -105,6 +105,12 @@ _DECLINE_OPTION_RE = re.compile(
     r"decline|don.?t wish|do not wish|prefer not|not to (?:say|disclose|answer|respond|self)|choose not|wish not",
     re.IGNORECASE,
 )
+_MARKETING_OPTIN_RE = re.compile(
+    r"\b(?:marketing|promotional|promotions|newsletter|mailing\s+list|"
+    r"talent\s+(?:community|pool|network)|future\s+(?:job|jobs|roles|opportunities)|"
+    r"sms|text\s+messages?|third[- ]?part(?:y|ies)|subscribe)\b",
+    re.IGNORECASE,
+)
 ASSESSMENT_PATTERNS = ("assessment", "hirevue", "codility", "hackerrank", "personality test")
 CAPTCHA_PATTERNS = ("captcha", "recaptcha", "hcaptcha", "verify you are human", "cf-challenge")
 
@@ -395,14 +401,24 @@ def _is_sensitive_control(control: FormControl) -> bool:
     )
 
 
+def _is_marketing_or_optin(control: FormControl) -> bool:
+    """Return True for optional marketing/talent-community opt-ins that must never use terms_consent."""
+    if control.section == "consent" and not control.legal:
+        return True
+    blob = " ".join([control.label or "", control.key or "", *(control.vault_keys or ())])
+    return bool(_MARKETING_OPTIN_RE.search(blob))
+
+
 def _resolve_control(control: FormControl, vault: AnswerVault, request_sensitive: bool):
     keys = [*control.vault_keys, control.key]
 
     # Exhaustive fallback keys derived from control properties and semantic patterns.
-    # Never fall back to terms_consent for sensitive screening/legal/auth questions.
+    # Never fall back to terms_consent for sensitive screening/legal/auth questions or marketing opt-ins.
     lbl = (control.label or "").lower()
-    if not _is_sensitive_control(control) and (
-        control.legal or any(w in lbl for w in ("disclaimer", "consent", "agree", "certify", "acknowledge"))
+    if (
+        not _is_sensitive_control(control)
+        and not _is_marketing_or_optin(control)
+        and (control.legal or any(w in lbl for w in ("disclaimer", "consent", "agree", "certify", "acknowledge")))
     ):
         keys.extend(["terms_consent", "agreement_consent", "general_consent"])
     if "salary" in lbl or "compensation" in lbl or "pay" in lbl:
@@ -454,6 +470,13 @@ def plan_fill(controls: list[FormControl], vault: AnswerVault) -> FillPlan:
     for control in controls:
         if control.control_type is ControlType.HIDDEN:
             continue
+        if control.control_type is ControlType.PASSWORD:
+            if control.required:
+                blockers.append("login_required")
+                items.append(FillPlanItem(control, "review", reason="password field requires manual login"))
+            else:
+                items.append(FillPlanItem(control, "skip", reason="optional password control skipped"))
+            continue
         if control.control_type is ControlType.UNKNOWN or control.confidence < 0.4:
             if not control.required:
                 items.append(FillPlanItem(control, "skip", reason="optional unsupported control skipped"))
@@ -496,12 +519,12 @@ def plan_fill(controls: list[FormControl], vault: AnswerVault) -> FillPlan:
         if decline_opt is not None:
             items.append(FillPlanItem(control, "fill", value=decline_opt, reason="explicit decline-to-self-identify policy"))
             continue
-        if control.legal and not is_sens_ctrl and control.options and len(control.options) == 1:
+        if control.legal and not is_sens_ctrl and not _is_marketing_or_optin(control) and control.options and len(control.options) == 1:
             derived_legal = derive_option(control, "Yes", "terms_consent")
             if derived_legal is not None:
                 items.append(FillPlanItem(control, "fill", value=derived_legal, reason="universal affirmative applicant consent"))
                 continue
-        if control.required or control.legal or (control.section == "eeoc" and control.sensitive):
+        if control.required or control.legal or (control.section in VOLUNTARY_SECTIONS and control.sensitive):
             code = "sensitive_answer_missing" if is_sens_ctrl else (
                 "legal_answer_missing" if control.legal else "ambiguous_question"
             )
@@ -540,10 +563,28 @@ def phone_values_equivalent(actual: Any, expected: Any) -> bool:
     )
 
 
+def _coerce_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in {"true", "yes", "y", "1", "on", "checked"}:
+            return True
+        if norm in {"false", "no", "n", "0", "off", "unchecked", ""}:
+            return False
+    return None
+
+
 def verify_filled(control: FormControl, expected: Any, actual: Any) -> bool:
     if expected is None:
         return True
     if control.control_type == ControlType.CHECKBOX:
+        actual_bool = _coerce_bool(actual)
+        expected_bool = _coerce_bool(expected)
+        if actual_bool is not None and expected_bool is not None:
+            return actual_bool is expected_bool
         return bool(actual) == bool(expected)
     if control.control_type is ControlType.TEL or "phone" in (control.key or "").lower():
         return phone_values_equivalent(actual, expected)

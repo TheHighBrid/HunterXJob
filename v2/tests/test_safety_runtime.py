@@ -285,3 +285,24 @@ def test_execute_apply_dedup_and_review_actions_enforce_safety_guards():
     assert "approve" not in available_actions(db, task)
     with pytest.raises(ReviewActionError, match="nothing to approve"):
         approve_task(db, settings, task.id)
+
+
+def test_evidence_rejects_unsafe_url_schemes_whitespace_ids_and_negative_markers():
+    for unsafe_url in (
+        "javascript:void(0)/confirmation",
+        "data:text/html,/thanks",
+        "file:///tmp/confirmation",
+    ):
+        assert is_confirmation_url(unsafe_url) is False, unsafe_url
+        assert evidence_is_sufficient(confirmation_text=None, candidate_id=None, final_url=unsafe_url) is False
+
+    assert evidence_is_sufficient(
+        confirmation_text="Submission not confirmed",
+        candidate_id="   ",
+        final_url=None,
+    ) is False
+    assert evidence_is_sufficient(
+        confirmation_text="Error verifying your application — thank you for applying",
+        candidate_id=None,
+        final_url=None,
+    ) is False

@@ -114,3 +114,78 @@ def test_bilingual_liveness_markers(body, expected_status):
     from app.liveness import classify_liveness
     res = classify_liveness(200, "https://example.com/job", body)
     assert res.status.value == expected_status
+
+
+# --- 6. Form engine consent, password, demographic, and checkbox safety -------
+
+def test_plan_fill_blocks_marketing_optin_from_terms_consent_and_guards_password_and_demographic():
+    from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
+    from app.form_engine import plan_fill
+
+    vault = AnswerVault([
+        AnswerRecord("terms_consent", "Yes", AnswerSource.USER),
+        AnswerRecord("password", "ShouldNeverBeUsed!", AnswerSource.USER),  # nosec B106
+    ])
+    marketing = FormControl(
+        key="consent[marketing]",
+        label="Northwind has my consent to contact me about future job opportunities.",
+        control_type=ControlType.CHECKBOX,
+        required=False,
+        legal=False,
+        section="consent",
+        options=["Yes"],
+    )
+    newsletter = FormControl(
+        key="talent_community",
+        label="I agree to join the talent community and receive marketing emails",
+        control_type=ControlType.CHECKBOX,
+        required=False,
+        legal=False,
+        section="application",
+        options=["Yes"],
+    )
+    legal_terms = FormControl(
+        key="privacy_policy",
+        label="I acknowledge and agree to the Privacy Notice and Terms.",
+        control_type=ControlType.CHECKBOX,
+        required=True,
+        legal=True,
+        section="legal",
+        options=["Yes"],
+    )
+    pwd_req = FormControl(
+        key="password",
+        label="Password",
+        control_type=ControlType.PASSWORD,
+        required=True,
+    )
+    demo_opt = FormControl(
+        key="ethnicity",
+        label="Race / Ethnicity",
+        control_type=ControlType.SELECT,
+        required=False,
+        sensitive=True,
+        section="demographic",
+        options=["Prefer not to say", "Other"],
+    )
+
+    plan = plan_fill([marketing, newsletter, legal_terms, pwd_req, demo_opt], vault)
+    by_key = {item.control.key: item for item in plan.items}
+    assert by_key["consent[marketing]"].status == "skip"
+    assert by_key["talent_community"].status == "skip"
+    assert by_key["privacy_policy"].status == "fill"
+    assert by_key["password"].status == "review"
+    assert by_key["ethnicity"].status == "review"
+    assert "login_required" in plan.blockers
+    assert "sensitive_answer_missing" in plan.blockers
+
+
+def test_verify_filled_checkbox_handles_string_booleans():
+    control = FormControl(key="agree", label="Agree", control_type=ControlType.CHECKBOX)
+    assert verify_filled(control, "false", True) is False
+    assert verify_filled(control, "no", True) is False
+    assert verify_filled(control, "0", True) is False
+    assert verify_filled(control, "false", False) is True
+    assert verify_filled(control, "yes", True) is True
+    assert verify_filled(control, False, "false") is True
+    assert verify_filled(control, True, "false") is False

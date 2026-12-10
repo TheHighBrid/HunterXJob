@@ -26,7 +26,12 @@ from app.captcha_bridge import (
     inject_captcha_token,
     is_captcha_challenge_visible,
 )
-from app.evidence import CONFIRMATION_MARKERS, evidence_is_sufficient, is_confirmation_url
+from app.evidence import (
+    CONFIRMATION_MARKERS,
+    evidence_is_sufficient,
+    has_negative_confirmation_signal,
+    is_confirmation_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +250,37 @@ def extract_confirmation_evidence(text: str, url: str) -> tuple[str | None, str 
     return confirmation_snippet, candidate_id
 
 
+def _base_url_without_fragment(url: str | None) -> str:
+    return (url or "").split("#", 1)[0]
+
+
+async def _read_body_text(page: Any) -> str:
+    try:
+        return await page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Body snapshot skipped: %s", exc)
+        return ""
+
+
+async def _reclick_submit_if_visible(page: Any, submit_loc: Any) -> Any:
+    """Re-click the final submit button, re-locating it if the DOM re-rendered."""
+    target = submit_loc
+    try:
+        if not await target.is_visible():
+            located = await locate_final_submit_button(page)
+            if not located:
+                return None
+            target = located[0]
+        await target.scroll_into_view_if_needed()
+        await target.hover()
+        await asyncio.sleep(0.3)
+        await target.click()
+        return target
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Submit retry click skipped: %s", exc)
+        return None
+
+
 async def execute_live_submission(
     page: Any,
     allow_live_submit: bool = False,
@@ -256,7 +292,16 @@ async def execute_live_submission(
     """Safely execute live submission with CAPTCHA handling and post-submit confirmation proof."""
     current_url = page.url
 
-    # 1. Check CAPTCHA status
+    # 1. Live submission safety gate (fail closed before paid CAPTCHA solving or DOM mutation)
+    if not allow_live_submit:
+        return SubmissionResult(
+            status="dry_run_prevented",
+            success=False,
+            final_url=current_url,
+            error="Live submission is locked (allow_live_submit=False)",
+        )
+
+    # 2. Check CAPTCHA status
     challenge = await detect_captcha(page)
     captcha_detected = challenge.detected
     captcha_resolved = challenge.resolved
@@ -293,17 +338,6 @@ async def execute_live_submission(
                 error="Unresolved CAPTCHA challenge detected on application form",
             )
 
-    # 2. Live submission safety gate
-    if not allow_live_submit:
-        return SubmissionResult(
-            status="dry_run_prevented",
-            success=False,
-            final_url=current_url,
-            captcha_detected=captcha_detected,
-            captcha_resolved=captcha_resolved,
-            error="Live submission is locked (allow_live_submit=False)",
-        )
-
     # 3. Locate the final submit button (never confuse wizard Next/Continue with Submit)
     located = await locate_final_submit_button(page)
     submit_loc = located[0] if located else None
@@ -327,25 +361,25 @@ async def execute_live_submission(
     # 4. Snapshot pre-submit page state, then click Submit and poll for confirmation
     try:
         initial_url = page.url
-        try:
-            initial_body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Pre-submit body snapshot failed: %s", exc)
-            initial_body_text = ""
-        initial_lower = (initial_body_text or "").lower()
+        initial_base_url = _base_url_without_fragment(initial_url)
+        initial_body_text = await _read_body_text(page)
+        initial_lower = initial_body_text.lower()
         initial_markers = {marker for marker in CONFIRMATION_MARKERS if marker in initial_lower}
-        _, initial_candidate_id = extract_confirmation_evidence(initial_body_text or "", initial_url)
+        _, initial_candidate_id = extract_confirmation_evidence(initial_body_text, initial_url)
 
         def _evaluate_post_submit(current_body: str, current_url: str) -> tuple[bool, str | None, str | None]:
             conf_text, cand_id = extract_confirmation_evidence(current_body, current_url)
             lower_cur = current_body.lower()
+            url_changed = _base_url_without_fragment(current_url) != initial_base_url
+            url_confirmed = url_changed and is_confirmation_url(current_url)
             new_markers = [m for m in CONFIRMATION_MARKERS if m in lower_cur and m not in initial_markers]
-            url_confirmed = (current_url != initial_url) and is_confirmation_url(current_url)
             new_cand_id = (
                 cand_id
-                if (cand_id and (cand_id != initial_candidate_id or current_url != initial_url))
+                if (cand_id and (cand_id != initial_candidate_id or url_changed))
                 else None
             )
+            if has_negative_confirmation_signal(lower_cur) and not url_confirmed and not new_cand_id:
+                return False, None, None
             effective_text: str | None = None
             if new_markers:
                 effective_text = _extract_marker_snippet(current_body, lower_cur, new_markers[0])
@@ -382,11 +416,7 @@ async def execute_live_submission(
             await asyncio.sleep(0.5)
             tick += 1
             final_url = page.url
-            try:
-                body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("Post-submit body poll skipped: %s", exc)
-                body_text = ""
+            body_text = await _read_body_text(page)
             sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)
             if sufficient:
                 break
@@ -422,19 +452,22 @@ async def execute_live_submission(
                 continue
 
             if captcha_popup_notified:
-                # CAPTCHA modal just closed; re-click submit on platforms like Lever where token is verified on click
+                # CAPTCHA modal just closed; verify submission did not already complete before re-clicking
                 captcha_resolved = True
                 captcha_popup_notified = False
                 max_ticks = max(max_ticks, tick + 30)
-                try:
-                    await asyncio.sleep(1.0)
-                    await submit_loc.scroll_into_view_if_needed()
-                    await submit_loc.click()
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("Post-CAPTCHA submit re-click skipped: %s", exc)
+                await asyncio.sleep(1.0)
+                final_url = page.url
+                body_text = await _read_body_text(page)
+                sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)
+                if sufficient:
+                    break
+                retried = await _reclick_submit_if_visible(page, submit_loc)
+                if retried is not None:
+                    submit_loc = retried
 
             # If Ashby shows "flagged as possible spam" or Lever shows "error verifying your application",
-            # wait 3.5s, scroll back to the Submit button, and click it again.
+            # wait 3.5s, re-check that confirmation hasn't arrived, and click Submit again.
             body_lower = body_text.lower()
             if (
                 ("flagged as possible spam" in body_lower or "submit your application again" in body_lower or "error verifying your application" in body_lower)
@@ -442,25 +475,41 @@ async def execute_live_submission(
             ):
                 spam_retries += 1
                 await asyncio.sleep(3.5)
-                try:
-                    await submit_loc.scroll_into_view_if_needed()
-                    await submit_loc.hover()
-                    await asyncio.sleep(0.4)
-                    await submit_loc.click()
-                    max_ticks = max(max_ticks, tick + 30)
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("Spam-flag retry click skipped: %s", exc)
+                final_url = page.url
+                body_text = await _read_body_text(page)
+                sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)
+                if sufficient:
+                    break
+                retried = await _reclick_submit_if_visible(page, submit_loc)
+                if retried is not None:
+                    submit_loc = retried
+                max_ticks = max(max_ticks, tick + 30)
 
-        # 5. Capture post-submission screenshot proof
-        sc_sha256 = None
-        if screenshot_path:
-            screenshot_path = Path(screenshot_path)
-            screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-            await page.screenshot(path=str(screenshot_path), full_page=True)
-            sc_sha256 = hashlib.sha256(screenshot_path.read_bytes()).hexdigest()
-
-        # Check sufficiency against post-submit delta
+        # Check sufficiency against post-submit delta before optional screenshot capture
         sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)
+
+        # 5. Capture post-submission screenshot proof (never downgrade a completed submit on screenshot error)
+        sc_sha256 = None
+        saved_screenshot_path: str | None = None
+        if screenshot_path:
+            sc_target = Path(screenshot_path)
+            try:
+                if sc_target.is_symlink():
+                    raise ValueError(f"Refusing symlink screenshot path: {sc_target}")
+                sc_target.parent.mkdir(parents=True, exist_ok=True)
+                await page.screenshot(path=str(sc_target), full_page=True)
+                sc_sha256 = hashlib.sha256(sc_target.read_bytes()).hexdigest()
+                saved_screenshot_path = str(sc_target)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Post-submit screenshot capture skipped: %s", exc)
+
+        trace_sha256 = None
+        saved_trace_path: str | None = None
+        if trace_path:
+            trace_file = Path(trace_path)
+            if trace_file.is_file() and not trace_file.is_symlink():
+                trace_sha256 = hashlib.sha256(trace_file.read_bytes()).hexdigest()
+                saved_trace_path = str(trace_file)
 
         status = "submitted" if sufficient else "submission_uncertain"
 
@@ -472,8 +521,10 @@ async def execute_live_submission(
             candidate_id=candidate_id,
             captcha_detected=captcha_detected,
             captcha_resolved=captcha_resolved,
-            screenshot_path=str(screenshot_path) if screenshot_path else None,
+            screenshot_path=saved_screenshot_path,
             screenshot_sha256=sc_sha256,
+            trace_path=saved_trace_path,
+            trace_sha256=trace_sha256,
         )
 
     except Exception as exc:  # noqa: BLE001
