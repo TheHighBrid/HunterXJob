@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden submission engine, evidence, reconciliation, and form engine safety gates",
+  "active_task": "Harden Truth Guard, Answer Vault, policy revalidation, and API/backup safety gates",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/submission-evidence-form-safety",
-  "commit": "198ad90ceed31470394fe60e4ca9f17b46eb24ae",
-  "description": "Harden submission_engine.py (check allow_live_submit before CAPTCHA solving, guard post-CAPTCHA/spam retries against double submission, prevent screenshot capture errors from downgrading confirmed submissions, reject error-banner/hash-only confirmation false positives, record trace_path/trace_sha256), evidence.py (validate confirmation URL schemes, strip whitespace candidate_ids, reject negative confirmation text), evidence_reconciliation.py (match inbox confirmation intents accurately while rejecting negative/uncertain confirmation events), and form_engine.py (block marketing/opt-in fallback to terms_consent, block password fields from vault resolution, cover all voluntary sections, and fix checkbox boolean readback verification).",
-  "started_at": "2026-12-10T14:36:18-05:00",
-  "last_updated": "2026-12-10T14:46:21-05:00",
+  "branch": "fix/vault-truth-guard-revalidation-api-safety",
+  "commit": "052884a0b794d3b1b9c28b03ead0600399422bfa",
+  "description": "Harden answer_vault.py (enforce ALWAYS_HIGH_SENSITIVITY floor regardless of stored sensitivity_level, finite confidence validation), vault_store.py (remove cross-consent escalation in _POLICY_KEY_ALIASES, validate key/confidence in upsert_answer), profile_vault.py (safe YYYY-MM date parsing, derive language_english/language_french and ottawa_commute from verified facts instead of blind defaults), truth_guard.py (safe format_date, catch qualified affirmative credential claims, reliability status coverage), manual_review_policy_revalidation.py (respect AnswerVault provenance/confidence/expiry and check all detail-mentioned keys), main.py (validate AnswerIn confidence/key, preserve REVIEW status in /api/vault/simulate, normalize naive received_at to UTC, enforce symlink containment on job artifacts), and backup.py (symlink-safe O_NOFOLLOW partial creation and failure cleanup).",
+  "started_at": "2026-12-10T15:10:00-05:00",
+  "last_updated": "2026-12-10T15:11:34-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T14:36:18-05:00",
-      "note": "Created branch fix/submission-evidence-form-safety from HEAD (f09e075). Audited submission_engine.py, evidence.py, evidence_reconciliation.py, and form_engine.py; baseline full v2 pytest passed (928 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-10T15:10:00-05:00",
+      "note": "Created branch fix/vault-truth-guard-revalidation-api-safety from ede7433; verified baseline v2 pytest (935 passed, 1 skipped, 8 deselected) and mobile jest (99 passed). Audited answer_vault.py, vault_store.py, profile_vault.py, truth_guard.py, manual_review_policy_revalidation.py, main.py, and backup.py."
     },
     {
-      "timestamp": "2026-12-10T14:46:21-05:00",
-      "note": "Landed 198ad90 on fix/submission-evidence-form-safety: hardened submission_engine.py (fail-closed allow_live_submit check before CAPTCHA solving, pre-reclick confirmation check on CAPTCHA/spam retries, isolated symlink-safe post-submit screenshot capture, trace_path/trace_sha256 recording, hash-only/error-banner rejection), evidence.py (HTTP/HTTPS scheme validation in is_confirmation_url, whitespace candidate_id stripping, shared has_negative_confirmation_signal helper), evidence_reconciliation.py (inbox_matcher intent='confirmation' matching and negative/uncertain event rejection in find_delayed_inbound_confirmations, expanded spam/error conflict detection), and form_engine.py (blocked marketing/opt-in fallback to terms_consent, blocked PASSWORD controls from vault resolution, included all VOLUNTARY_SECTIONS in review routing, fixed _coerce_bool checkbox verification in verify_filled), and regenerated fixture_answer_coverage/fixture_answer_gaps snapshots. Verified full v2 pytest (935 passed, 1 skipped, 8 deselected), ruff check (All checks passed), bandit (0 issues), and compileall."
+      "timestamp": "2026-12-10T15:11:34-05:00",
+      "note": "Landed 052884a on fix/vault-truth-guard-revalidation-api-safety: hardened answer_vault.py, vault_store.py, profile_vault.py, truth_guard.py, manual_review_policy_revalidation.py, main.py, and backup.py with 8 new regression tests across 6 test files. Verified full v2 pytest (943 passed, 1 skipped, 8 deselected), ruff check on all modified files (All checks passed), and python3 -m compileall -q v2/app v2/tests."
     }
   ]
 }
