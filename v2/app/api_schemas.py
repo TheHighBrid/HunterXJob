@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _all_required(schema: dict[str, Any]) -> None:
@@ -575,6 +575,13 @@ class ReviewResolveIn(BaseModel):
 
 class BatchTaskIdsIn(BaseModel):
     task_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("task_ids")
+    @classmethod
+    def _bound_task_ids(cls, value: list[str]) -> list[str]:
+        if len(value) > 200:
+            raise ValueError("at most 200 task_ids per batch request")
+        return list(dict.fromkeys(str(item).strip() for item in value if str(item).strip()))
 
 
 class BatchReviewResultOut(Out):

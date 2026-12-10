@@ -300,3 +300,95 @@ def test_inbox_deduplicates_message_id_and_rejection_dismisses_open_follow_ups()
     db.refresh(job)
     assert job.stage == PipelineStage.rejected.value
     assert follow_up_task.status == "dismissed"
+
+
+def test_inbox_matcher_word_boundaries_confirmation_safety_and_fingerprint_dedup():
+    db = memory_db()
+    short_co_job = Job(
+        id="greenhouse:td:801",
+        source="greenhouse",
+        external_id="801",
+        title="Software Engineer",
+        company="TD",
+        url="https://boards.greenhouse.io/td/jobs/801",
+        stage=PipelineStage.ready_to_apply.value,
+    )
+    short_co_app = Application(
+        id="app-801",
+        job_id=short_co_job.id,
+        stage=PipelineStage.ready_to_apply.value,
+        confirmation_json=json.dumps({"candidate_id": 12345}),
+    )
+    submitted_job = Job(
+        id="ashby:novacorp:802",
+        source="ashby",
+        external_id="802",
+        title="Fraud Analyst",
+        company="NovaCorp",
+        url="https://jobs.ashbyhq.com/novacorp/802",
+        stage=PipelineStage.submitted.value,
+    )
+    submitted_app = Application(
+        id="app-802",
+        job_id=submitted_job.id,
+        stage=PipelineStage.submitted.value,
+    )
+    db.add_all([short_co_job, short_co_app, submitted_job, submitted_app])
+    db.commit()
+
+    # 1. Short company name ("TD") must not false-match words like "updated" or "submitted"
+    unrelated = EmailMessage(
+        sender="noreply@otherco.com",
+        recipient="applicant@example.com",
+        subject="Profile updated and submitted",
+        body="Thank you for updating your profile details.",
+    )
+    unrelated_res = process_inbox_email(db, unrelated)
+    assert unrelated_res.matched is False
+
+    # 2. Confirmation auto-reply containing "Unfortunately, we cannot respond individually" must NOT reject
+    auto_ack = EmailMessage(
+        sender="no-reply@ashbyhq.com",
+        recipient="applicant@example.com",
+        subject="Thank you for applying to NovaCorp",
+        body=(
+            "We have received your application for Fraud Analyst. "
+            "Unfortunately, due to high volume we cannot respond to every applicant individually."
+        ),
+        message_id="<ack-802@ashbyhq.com>",
+    )
+    ack_res = process_inbox_email(db, auto_ack)
+    assert ack_res.matched is True
+    assert ack_res.intent == EmailIntent.CONFIRMATION
+    db.refresh(submitted_job)
+    assert submitted_job.stage == PipelineStage.submitted.value
+
+    # 3. Pre-submission job matched by a rejection-like email must NOT transition to terminal rejected
+    pre_submit_rej = EmailMessage(
+        sender="talent@td.com",
+        recipient="applicant@example.com",
+        subject="TD Software Engineer update",
+        body="Unfortunately, we are not moving forward with this role.",
+        message_id="<rej-801@td.com>",
+    )
+    pre_res = process_inbox_email(db, pre_submit_rej)
+    assert pre_res.matched is True
+    db.refresh(short_co_job)
+    assert short_co_job.stage == PipelineStage.ready_to_apply.value
+
+    # 4. Duplicate email without message_id is deduplicated via content fingerprint and trims trailing punctuation on URLs
+    invite_no_id = EmailMessage(
+        sender="talent@novacorp.com",
+        recipient="applicant@example.com",
+        subject="NovaCorp - Invitation to Interview",
+        body="We would like to invite you to interview! Book here: https://calendly.com/novacorp/chat.",
+    )
+    first = process_inbox_email(db, invite_no_id)
+    second = process_inbox_email(db, invite_no_id)
+    assert first.matched is True and first.deduplicated is False
+    assert first.extracted_links == ["https://calendly.com/novacorp/chat"]
+    assert second.matched is True and second.deduplicated is True
+    tasks = db.execute(
+        select(ReviewTask).where(ReviewTask.application_id == submitted_app.id, ReviewTask.reason_code == "interview_invitation")
+    ).scalars().all()
+    assert len(tasks) == 1

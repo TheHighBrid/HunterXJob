@@ -45,9 +45,12 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def sha256_file(path: str | None) -> str | None:
-    if not path or not Path(path).is_file():
+    if not path:
         return None
-    return sha256_bytes(Path(path).read_bytes())
+    target = Path(path)
+    if target.is_symlink() or not target.is_file():
+        return None
+    return sha256_bytes(target.read_bytes())
 
 
 def content_hash(text: str, document: dict[str, Any]) -> str:
@@ -143,8 +146,17 @@ def pending_drafts(db: Session, application_id: str) -> list[ApplicationMaterial
         ApplicationMaterial.application_id == application_id, ApplicationMaterial.status == DRAFT)).scalars())
 
 
+def _load_meta(row: ApplicationMaterial) -> dict[str, Any]:
+    try:
+        data = json.loads(row.content_json)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def facts_used(row: ApplicationMaterial) -> list[str]:
-    return list(json.loads(row.content_json).get("facts_used", []))
+    used = _load_meta(row).get("facts_used", [])
+    return [str(item) for item in used] if isinstance(used, list) else []
 
 
 def stale_facts(db: Session, row: ApplicationMaterial) -> list[str]:
@@ -158,7 +170,10 @@ def stale_facts(db: Session, row: ApplicationMaterial) -> list[str]:
 
 
 def integrity_problem(row: ApplicationMaterial) -> str | None:
-    document = json.loads(row.content_json).get("document", {})
+    meta = _load_meta(row)
+    document = meta.get("document")
+    if not isinstance(document, dict):
+        return "stored metadata is missing or unreadable"
     if content_hash(row.text, document) != row.content_sha256:
         return "stored text does not match its hash"
     for label, path, expected in (("PDF", row.pdf_path, row.pdf_sha256), ("DOCX", row.docx_path, row.docx_sha256)):
@@ -238,16 +253,19 @@ def vault_records(db: Session, application: Application) -> list[AnswerRecord]:
 
 
 def material_view(row: ApplicationMaterial, *, detail: bool = False) -> dict[str, Any]:
-    meta = json.loads(row.content_json)
+    meta = _load_meta(row)
+    llm_info = meta.get("llm")
+    llm_status = llm_info.get("status", "disabled") if isinstance(llm_info, dict) else "disabled"
     view: dict[str, Any] = {
         "id": row.id, "application_id": row.application_id, "job_id": row.job_id, "kind": row.kind,
         "version": row.version, "status": row.status, "generator": row.generator,
         "content_sha256": row.content_sha256, "pdf_sha256": row.pdf_sha256, "docx_sha256": row.docx_sha256,
         "profile_sha256": row.profile_sha256, "has_pdf": bool(row.pdf_path), "has_docx": bool(row.docx_path),
-        "llm": meta.get("llm", {}).get("status", "disabled"), "decision_note": row.decision_note,
+        "llm": llm_status, "decision_note": row.decision_note,
         "created_at": iso_utc(row.created_at), "decided_at": iso_utc(row.decided_at),
     }
     if detail:
-        view.update(text=row.text, facts_used=meta.get("facts_used", []), llm_report=meta.get("llm", {}),
-                    guard=meta.get("guard", {}), render_warnings=meta.get("render_warnings", []))
+        view.update(text=row.text, facts_used=facts_used(row), llm_report=llm_info if isinstance(llm_info, dict) else {},
+                    guard=meta.get("guard") if isinstance(meta.get("guard"), dict) else {},
+                    render_warnings=meta.get("render_warnings") if isinstance(meta.get("render_warnings"), list) else [])
     return view

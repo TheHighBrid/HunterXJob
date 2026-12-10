@@ -31,11 +31,11 @@ class BackupResult:
 
 def list_backups(backup_dir: Path) -> list[Path]:
     """Backups in ``backup_dir``, oldest first (names sort chronologically)."""
-    if not backup_dir.is_dir():
+    if backup_dir.is_symlink() or not backup_dir.is_dir():
         return []
     return sorted(
         path for path in backup_dir.iterdir()
-        if path.is_file() and path.name.startswith(BACKUP_PREFIX) and path.name.endswith(BACKUP_SUFFIX)
+        if not path.is_symlink() and path.is_file() and path.name.startswith(BACKUP_PREFIX) and path.name.endswith(BACKUP_SUFFIX)
     )
 
 

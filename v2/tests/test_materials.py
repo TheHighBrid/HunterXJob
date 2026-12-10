@@ -516,3 +516,67 @@ def test_material_store_rejects_traversal_application_id(tmp_path):
     for bad_id in ("", "../escape", "a/b", "a\\b", "x\x00y"):
         with pytest.raises(MaterialsError, match="invalid application_id"):
             _render(settings, bad_id, "resume", 1, {"kind": "resume", "name": "Avery Quinn"})
+
+
+def test_render_strips_xml_control_chars_and_rejects_symlink_write(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    from app.render import escape, write_file
+
+    cleaned = escape("Hello\x00World\x07 & <Test>\nLine2")
+    assert "\x00" not in cleaned and "\x07" not in cleaned
+    assert cleaned == "HelloWorld &amp; &lt;Test&gt;\nLine2"
+
+    doc = {
+        "kind": "resume",
+        "name": "Avery\x00 Quinn",
+        "contact": [{"text": "ottawa\x07@example.com"}],
+        "summary": {"text": "Fraud\x0b analyst"},
+        "skills": [{"text": "SQL\x1f"}],
+        "experience": [],
+        "education": [],
+        "certifications": [],
+        "languages": [],
+        "projects": [],
+    }
+    docx_bytes = render_docx_bytes(doc)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as archive:
+        ET.fromstring(archive.read("word/document.xml"))  # noqa: S314 - parsing bytes we just rendered
+    pdf_bytes = render_pdf_bytes(doc)
+    assert pdf_bytes.startswith(b"%PDF")
+
+    target = tmp_path / "outside.txt"
+    target.write_bytes(b"keep")
+    link = tmp_path / "link.pdf"
+    link.symlink_to(target)
+    with pytest.raises(OSError, match="symlink"):
+        write_file(link, b"overwrite")
+    assert target.read_bytes() == b"keep"
+
+
+def test_material_store_rejects_symlink_sha256_and_corrupt_metadata(tmp_path):
+    from app.material_store import integrity_problem, material_view, sha256_file
+
+    real_file = tmp_path / "real.pdf"
+    real_file.write_bytes(b"%PDF-1.4 real")
+    symlink_file = tmp_path / "link.pdf"
+    symlink_file.symlink_to(real_file)
+    assert sha256_file(str(real_file)) is not None
+    assert sha256_file(str(symlink_file)) is None
+
+    corrupt_row = ApplicationMaterial(
+        application_id="app-1",
+        job_id="job-1",
+        kind="resume",
+        version=1,
+        status="draft",
+        generator="template",
+        content_json="{not-valid-json",
+        text="hello",
+        content_sha256="0" * 64,
+        profile_sha256="0" * 64,
+    )
+    assert integrity_problem(corrupt_row) == "stored metadata is missing or unreadable"
+    view = material_view(corrupt_row, detail=True)
+    assert view["llm"] == "disabled"
+    assert view["facts_used"] == []

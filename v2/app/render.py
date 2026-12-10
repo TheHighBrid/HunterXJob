@@ -9,6 +9,8 @@ byte-for-byte reproducible for the same document (no timestamps).
 from __future__ import annotations
 
 import io
+import os
+import re
 import zipfile
 from html import escape as _html_escape
 from pathlib import Path
@@ -16,10 +18,13 @@ from typing import Any
 
 from app.materials import cover_letter_body, resume_lines
 
+_XML_INVALID_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
 
 def escape(text: str) -> str:
-    """Escape text for XML element content (ReportLab paragraphs and DOCX runs)."""
-    return _html_escape(text, quote=False)
+    """Strip XML-illegal control characters and escape text for XML element content."""
+    cleaned = _XML_INVALID_CONTROL_RE.sub("", text or "")
+    return _html_escape(cleaned, quote=False)
 
 
 class RenderUnavailable(RuntimeError):
@@ -178,5 +183,17 @@ def render_docx_bytes(doc: dict[str, Any]) -> bytes:
 
 
 def write_file(path: Path, data: bytes) -> None:
+    if path.is_symlink():
+        raise OSError(f"refusing to write through symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.unlink(missing_ok=True)
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp_path, open_flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise

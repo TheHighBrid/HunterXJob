@@ -284,3 +284,24 @@ def test_upsert_answer_validates_key_and_confidence():
         upsert_answer(db, key="k", value="Yes", confidence=1.5)
     with pytest.raises(ValueError, match="confidence"):
         upsert_answer(db, key="k", value="Yes", confidence=float("nan"))
+
+
+def test_resume_import_rejects_symlink_and_oversized_docx_stream(tmp_path, monkeypatch):
+    import zipfile
+
+    from app import resume_import
+    from app.profile import ProfileError
+
+    real = tmp_path / "real.txt"
+    real.write_text("Avery Quinn\navery@example.com\n", encoding="utf-8")
+    link = tmp_path / "resume_link.txt"
+    link.symlink_to(real)
+    with pytest.raises(ProfileError, match="symlink"):
+        resume_import.extract_text(link)
+
+    docx_path = tmp_path / "big.docx"
+    with zipfile.ZipFile(docx_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", "<w:document><w:p><w:t>" + ("A" * 500) + "</w:t></w:p></w:document>")
+    monkeypatch.setattr(resume_import, "MAX_RESUME_BYTES", 64)
+    with pytest.raises(ProfileError, match="too large"):
+        resume_import._docx_text(docx_path)

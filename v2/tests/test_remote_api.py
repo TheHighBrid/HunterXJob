@@ -746,3 +746,78 @@ def test_answers_validation_vault_simulate_review_inbox_naive_dt_and_artifact_sy
     assert fetch.status_code == 404
 
 
+def test_autonomous_mode_gate_batch_bounds_and_symlink_guards(env, monkeypatch):
+    client = env["client"]
+
+    # 1. Batch review endpoints bound task_ids to 200 and deduplicate
+    too_many = [f"task-{i}" for i in range(201)]
+    assert client.post("/api/review-tasks/batch-approve", headers=AUTH, json={"task_ids": too_many}).status_code == 422
+
+    # 2. /api/resume-facts refuses writing through a symlink
+    outside_facts = env["tmp"] / "outside_facts.txt"
+    outside_facts.write_text("original", encoding="utf-8")
+    symlink_facts = env["tmp"] / "resume_facts_link.txt"
+    symlink_facts.symlink_to(outside_facts)
+    monkeypatch.setattr(main, "RESUME_FACTS_PATH", symlink_facts)
+    assert client.put("/api/resume-facts", headers=AUTH, json={"text": "hijacked"}).status_code == 409
+    assert outside_facts.read_text(encoding="utf-8") == "original"
+
+    # 3. /api/backups skips symlinked .db files
+    backup_dir = env["tmp"] / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    secret_db = env["tmp"] / "secret.db"
+    secret_db.write_bytes(b"SQLite format 3\x00secret")
+    (backup_dir / f"{BACKUP_PREFIX}20261210T000000000000Z{BACKUP_SUFFIX}").symlink_to(secret_db)
+    assert client.get("/api/backups", headers=AUTH).json()["items"] == []
+
+    # 4. /api/autonomous/run and /api/jobs/{id}/run-autonomous stay dry-run unless application_mode == "autonomous"
+    captured_live: list[bool] = []
+
+    class _FakeRunner:
+        def __init__(self, db, settings, config):
+            captured_live.append(config.allow_live_submission)
+
+        def run(self):
+            return SimpleNamespace(
+                started_at="2026-12-10T00:00:00Z",
+                finished_at="2026-12-10T00:00:01Z",
+                aborted_by_kill_switch=False,
+                candidates_considered=0,
+                shortlisted=0,
+                submitted_live=0,
+                verified_dry_runs=0,
+                skipped_duplicates=0,
+                errors=0,
+            )
+
+        def run_job(self, job):
+            return SimpleNamespace(
+                job_id=job.id,
+                status="dry_run_verified",
+                submitted=False,
+                platform=job.platform,
+                stage=job.stage,
+                evidence_sha256=None,
+                error=None,
+            )
+
+    from app import autonomous_loop
+
+    monkeypatch.setattr(autonomous_loop, "AutonomousRunner", _FakeRunner)
+    env["settings"].allow_live_submission = True
+    env["settings"].application_mode = "dry_run"
+    with env["Session"]() as db:
+        set_flag(db, "allow_live_submission", True)
+        set_flag(db, "global_kill_switch", False)
+        set_flag(db, "global_submit_kill_switch", False)
+        job_id = _job(db, stage=PipelineStage.ready_to_apply.value).id
+
+    assert client.post("/api/autonomous/run?live=true", headers=AUTH).status_code == 200
+    assert client.post(f"/api/jobs/{job_id}/run-autonomous?dry_run=false", headers=AUTH).status_code == 200
+    assert captured_live == [False, False]
+
+    env["settings"].application_mode = "autonomous"
+    assert client.post("/api/autonomous/run?live=true", headers=AUTH).status_code == 200
+    assert captured_live[-1] is True
+
+

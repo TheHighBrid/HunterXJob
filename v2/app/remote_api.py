@@ -299,7 +299,7 @@ def batch_approve_reviews(
     payload: BatchTaskIdsIn | None = None,
 ) -> dict[str, object]:
     """Batch approve review tasks. Never applies or submits."""
-    task_ids = (payload.task_ids if payload else []) or []
+    task_ids = list(dict.fromkeys((payload.task_ids if payload else []) or []))
     results: list[dict[str, object]] = []
     succeeded = 0
     failed = 0
@@ -330,7 +330,7 @@ def batch_resolve_reviews(
     payload: BatchTaskIdsIn | None = None,
 ) -> dict[str, object]:
     """Batch resolve review tasks."""
-    task_ids = (payload.task_ids if payload else []) or []
+    task_ids = list(dict.fromkeys((payload.task_ids if payload else []) or []))
     results: list[dict[str, object]] = []
     succeeded = 0
     failed = 0
@@ -361,7 +361,7 @@ def batch_reject_reviews(
     payload: BatchTaskIdsIn | None = None,
 ) -> dict[str, object]:
     """Batch reject review tasks."""
-    task_ids = (payload.task_ids if payload else []) or []
+    task_ids = list(dict.fromkeys((payload.task_ids if payload else []) or []))
     results: list[dict[str, object]] = []
     succeeded = 0
     failed = 0
@@ -395,7 +395,7 @@ def revalidate_reviews(
     """Re-evaluate review tasks against candidate profile facts and answer vault."""
     from app.manual_review_policy_revalidation import revalidate_open_tasks
 
-    task_ids = payload.task_ids if payload and payload.task_ids else None
+    task_ids = list(dict.fromkeys(payload.task_ids)) if payload and payload.task_ids else None
     return revalidate_open_tasks(db, settings=current, task_ids=task_ids)
 
 

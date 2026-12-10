@@ -8,6 +8,7 @@ Analyzes incoming email messages (via IMAP, webhook, or polling feeds) and:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -15,11 +16,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.dedup import normalize_company, normalize_title
+from app.dedup import _LEGAL_SUFFIXES, _words, normalize_company, normalize_title
 from app.models import Application, Job, PipelineEvent, PipelineStage, ReviewTask
 
 logger = logging.getLogger(__name__)
@@ -53,7 +55,13 @@ REJECTION_PATTERNS = [
     re.compile(r"not\s+moving\s+forward", re.IGNORECASE),
     re.compile(r"pursue\s+other\s+candidates", re.IGNORECASE),
     re.compile(r"decided\s+to\s+move\s+forward\s+with\s+other", re.IGNORECASE),
-    re.compile(r"unfortunately.*(?:cannot|not|unable)", re.IGNORECASE),
+    re.compile(r"decided\s+not\s+to\s+(?:move\s+forward|proceed|advance)", re.IGNORECASE),
+    re.compile(r"regret\s+to\s+inform\s+you", re.IGNORECASE),
+    re.compile(
+        r"unfortunately.{0,80}(?:cannot|unable\s+to|will\s+not|not\s+able\s+to)\s+"
+        r"(?:move\s+forward|proceed|offer|advance|consider|select)",
+        re.IGNORECASE,
+    ),
     re.compile(r"will\s+not\s+be\s+moving\s+forward", re.IGNORECASE),
 ]
 
@@ -66,6 +74,8 @@ ASSESSMENT_PATTERNS = [
 ]
 
 URL_PATTERN = re.compile(r"https?://[^\s<>\"']+")
+_TITLE_STOP_WORDS = frozenset({"the", "and", "or", "for", "of", "in", "to", "a", "an", "at", "with", "on"})
+_PRIORITY_LINK_TOKENS = ("calendly", "goodtime", "interview", "schedule", "hackerrank", "codesignal")
 
 
 @dataclass
@@ -114,17 +124,68 @@ def classify_email_intent(subject: str, body: str) -> EmailIntent:
     return EmailIntent.GENERAL
 
 
+def _word_boundary_match(needle: str, haystack: str) -> bool:
+    if not needle or not haystack:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])", haystack))
+
+
+def _company_match_score(job_company: str, subject: str, body: str, sender: str) -> float:
+    raw = (job_company or "").strip()
+    if not raw:
+        return 0.0
+    content_lower = f"{subject} \n {body}".lower()
+    raw_lower = raw.lower()
+    stripped_words = [w for w in _words(raw) if w not in _LEGAL_SUFFIXES]
+    spaced_norm = " ".join(stripped_words)
+    compact_norm = normalize_company(raw)
+
+    if _word_boundary_match(raw_lower, content_lower) or (
+        spaced_norm and _word_boundary_match(spaced_norm, content_lower)
+    ):
+        return 0.50
+
+    if len(compact_norm) >= 4:
+        if compact_norm in normalize_company(subject):
+            return 0.50
+        sender_domain = sender.split("@", 1)[-1].lower() if "@" in (sender or "") else ""
+        domain_label = re.sub(r"[^a-z0-9]", "", sender_domain.split(".")[0]) if sender_domain else ""
+        if domain_label and compact_norm in domain_label:
+            return 0.45
+
+    return 0.0
+
+
+def _extract_priority_links(body: str) -> list[str]:
+    links: list[str] = []
+    seen: set[str] = set()
+    for raw in URL_PATTERN.findall(body or ""):
+        cleaned = raw.rstrip(".,;:!?)\"'\\]")
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            continue
+        parsed = urlparse(cleaned)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            continue
+        lowered = cleaned.lower()
+        if any(token in lowered for token in _PRIORITY_LINK_TOKENS) and cleaned not in seen:
+            seen.add(cleaned)
+            links.append(cleaned)
+    return links
+
+
+def _message_fingerprint(email: EmailMessage, intent: EmailIntent) -> str:
+    basis = f"{email.sender.strip().lower()}|{email.subject.strip()}|{intent.value}|{(email.body or '')[:500]}"
+    return hashlib.sha256(basis.encode("utf-8", errors="replace")).hexdigest()
+
+
 def match_email_to_application(db: Session, email: EmailMessage) -> EmailMatchResult:
     """Find the best matching application for an incoming email."""
     intent = classify_email_intent(email.subject, email.body)
     content = f"{email.subject} \n {email.body}".lower()
+    sender_lower = (email.sender or "").lower()
 
-    # Extract any scheduling or assessment URLs
-    all_urls = URL_PATTERN.findall(email.body)
-    priority_links = [
-        u for u in all_urls
-        if any(token in u.lower() for token in ("calendly", "goodtime", "interview", "schedule", "hackerrank", "codesignal"))
-    ]
+    # Extract any validated scheduling or assessment URLs
+    priority_links = _extract_priority_links(email.body)
 
     # Query all active or submitted applications
     stmt = select(Application, Job).join(Job, Job.id == Application.job_id)
@@ -137,43 +198,43 @@ def match_email_to_application(db: Session, email: EmailMessage) -> EmailMatchRe
 
     for app, job in candidates:
         score = 0.0
+        candidate_ref: str | None = None
 
-        # 1. Company match
-        norm_job_co = normalize_company(job.company or "")
-        norm_email_co = normalize_company(email.subject)
-        if norm_job_co and (norm_job_co in norm_email_co or norm_job_co in normalize_company(email.body)):
-            score += 0.50
-        elif job.company and job.company.lower() in content:
-            score += 0.40
+        # 1. Company match (word-boundary safe so short names like "TD" don't false-match)
+        score += _company_match_score(job.company or "", email.subject or "", email.body or "", email.sender or "")
 
-        # 2. Title match
+        # 2. Title match (exclude generic stop words)
         norm_title = normalize_title(job.title or "")
         if norm_title:
-            title_words = set(norm_title.split())
-            body_words = set(content.split())
-            overlap = title_words & body_words
-            if overlap:
-                score += 0.30 * (len(overlap) / max(len(title_words), 1))
+            title_words = {w for w in norm_title.split() if w not in _TITLE_STOP_WORDS}
+            if title_words:
+                body_words = set(_words(content))
+                overlap = title_words & body_words
+                if overlap:
+                    score += 0.30 * (len(overlap) / len(title_words))
 
         # 3. Exact Candidate/Reference ID match if stored on application
         if app.confirmation_json:
             try:
                 conf = json.loads(app.confirmation_json)
-                cid = conf.get("candidate_id")
-                if cid and cid.lower() in content:
-                    score += 0.50
-                    matched_ref = cid
+                cid = conf.get("candidate_id") if isinstance(conf, dict) else None
+                if isinstance(cid, str):
+                    cid_clean = cid.strip()
+                    if len(cid_clean) >= 3 and cid_clean.lower() in content:
+                        score += 0.50
+                        candidate_ref = cid_clean
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
                 logger.debug("Skipping unreadable confirmation_json on %s: %s", app.id, exc)
 
         # 4. ATS domain match (Greenhouse, Lever, Ashby, etc.)
-        if job.platform and job.platform in email.sender.lower():
+        if job.platform and job.platform.lower() in sender_lower:
             score += 0.15
 
         if score > best_score:
             best_score = score
             best_app = app
             best_job = job
+            matched_ref = candidate_ref
 
     # Threshold for a positive match
     if best_app and best_job and best_score >= 0.50:
@@ -202,10 +263,24 @@ _TERMINAL_NO_REJECTION_STAGES = frozenset({
     PipelineStage.closed.value,
     PipelineStage.withdrawn.value,
 })
+_REJECTION_ELIGIBLE_STAGES = frozenset({
+    PipelineStage.submitted.value,
+    PipelineStage.confirmed.value,
+    PipelineStage.submit_pending.value,
+    PipelineStage.submission_unknown.value,
+    PipelineStage.submission_uncertain.value,
+    PipelineStage.applying.value,
+    PipelineStage.needs_review.value,
+})
 
 
-def _already_processed_message(db: Session, job_id: str, message_id: str | None) -> bool:
-    if not message_id:
+def _already_processed_message(
+    db: Session,
+    job_id: str,
+    message_id: str | None,
+    fingerprint: str | None = None,
+) -> bool:
+    if not message_id and not fingerprint:
         return False
     events = db.execute(
         select(PipelineEvent).where(
@@ -218,7 +293,11 @@ def _already_processed_message(db: Session, job_id: str, message_id: str | None)
             payload = json.loads(event.payload_json or "{}")
         except ValueError:
             continue
-        if isinstance(payload, dict) and payload.get("message_id") == message_id:
+        if not isinstance(payload, dict):
+            continue
+        if message_id and payload.get("message_id") == message_id:
+            return True
+        if not message_id and fingerprint and payload.get("fingerprint") == fingerprint:
             return True
     return False
 
@@ -234,7 +313,8 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
     if not app or not job:
         return result
 
-    if _already_processed_message(db, job.id, email.message_id):
+    fingerprint = _message_fingerprint(email, result.intent)
+    if _already_processed_message(db, job.id, email.message_id, fingerprint=fingerprint):
         result.deduplicated = True
         result.summary = f"{result.summary} (already processed)"
         return result
@@ -243,6 +323,7 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
         "sender": email.sender,
         "subject": email.subject,
         "intent": result.intent.value,
+        "fingerprint": fingerprint,
     }
     if email.message_id:
         base_payload["message_id"] = email.message_id
@@ -296,9 +377,9 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
         ))
         db.commit()
 
-    # 4. Rejection
+    # 4. Rejection: only transition applications that have entered submission/active review
     elif result.intent == EmailIntent.REJECTION:
-        if job.stage not in _TERMINAL_NO_REJECTION_STAGES:
+        if job.stage in _REJECTION_ELIGIBLE_STAGES:
             old_stage = job.stage
             app.stage = PipelineStage.rejected.value
             job.stage = PipelineStage.rejected.value
@@ -318,6 +399,15 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
                 from_stage=old_stage,
                 to_stage=PipelineStage.rejected.value,
                 message=f"Rejection email received from {job.company}",
+                payload_json=json.dumps(base_payload),
+            ))
+            db.commit()
+        elif job.stage not in _TERMINAL_NO_REJECTION_STAGES:
+            db.add(PipelineEvent(
+                job_id=job.id,
+                from_stage=job.stage,
+                to_stage=job.stage,
+                message=f"Rejection-like email ignored for pre-submission stage '{job.stage}' from {job.company}",
                 payload_json=json.dumps(base_payload),
             ))
             db.commit()

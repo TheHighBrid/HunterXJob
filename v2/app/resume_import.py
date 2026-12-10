@@ -58,12 +58,17 @@ _HEADINGS = {alias: section for section, aliases in _SECTIONS.items() for alias 
 
 
 def _docx_text(path: Path) -> str:
+    max_xml_bytes = MAX_RESUME_BYTES * 4
     try:
         with zipfile.ZipFile(path) as archive:
             info = archive.getinfo("word/document.xml")
-            if info.file_size > MAX_RESUME_BYTES * 4:
+            if info.file_size > max_xml_bytes:
                 raise ProfileError("DOCX document is too large")
-            xml = archive.read(info).decode("utf-8", errors="replace")
+            with archive.open(info) as stream:
+                raw = stream.read(max_xml_bytes + 1)
+            if len(raw) > max_xml_bytes:
+                raise ProfileError("DOCX document is too large")
+            xml = raw.decode("utf-8", errors="replace")
     except (KeyError, zipfile.BadZipFile) as exc:
         raise ProfileError("not a readable DOCX file") from exc
     paragraphs = []
@@ -89,6 +94,8 @@ def _pdf_text(path: Path) -> str:
 
 def extract_text(path: Path) -> tuple[str, str]:
     """Return (text, source) for a .txt/.md/.pdf/.docx résumé."""
+    if path.is_symlink():
+        raise ProfileError(f"{path} cannot be a symlink")
     if not path.is_file():
         raise ProfileError(f"{path} is not a file")
     if path.stat().st_size > MAX_RESUME_BYTES:

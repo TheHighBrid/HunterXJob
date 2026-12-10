@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -304,8 +305,20 @@ def save_resume_facts(payload: ResumeFactsIn) -> dict[str, object]:
     text = payload.text.strip()
     if len(text.encode("utf-8")) > 512_000:
         raise HTTPException(413, "resume facts text exceeds 512,000 bytes")
+    if RESUME_FACTS_PATH.is_symlink():
+        raise HTTPException(409, "resume facts path cannot be a symlink")
     RESUME_FACTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    RESUME_FACTS_PATH.write_text(text, encoding="utf-8")
+    tmp_path = RESUME_FACTS_PATH.with_name(f".{RESUME_FACTS_PATH.name}.tmp")
+    tmp_path.unlink(missing_ok=True)
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp_path, open_flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, RESUME_FACTS_PATH)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return {"saved": True, "characters": len(text)}
 
 
@@ -536,6 +549,7 @@ def trigger_autonomous_run(
         can_live = bool(
             want_live
             and current.allow_live_submission
+            and current.application_mode == "autonomous"
             and is_enabled(db, "allow_live_submission")
             and not kill_switch_engaged(db)
             and not submit_kill_switch_engaged(db)
@@ -579,12 +593,12 @@ def get_certification_dossier() -> dict[str, object]:
 
     from app.certification_system import DEFAULT_DOSSIER_PATH, build_certification_dossier
 
-    if DEFAULT_DOSSIER_PATH.exists():
+    if DEFAULT_DOSSIER_PATH.exists() and not DEFAULT_DOSSIER_PATH.is_symlink():
         try:
             return json.loads(DEFAULT_DOSSIER_PATH.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             logger.debug("Failed to read cached certification dossier: %s", exc)
-    return build_certification_dossier()
+    return build_certification_dossier(output_path=None)
 
 
 @api.get("/api/vault/catalog")
@@ -668,6 +682,7 @@ def run_job_autonomous(
         live = bool(
             not dry_run
             and current.allow_live_submission
+            and current.application_mode == "autonomous"
             and is_enabled(db, "allow_live_submission")
             and not kill_switch_engaged(db)
             and not submit_kill_switch_engaged(db)
