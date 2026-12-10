@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden Truth Guard, Answer Vault, policy revalidation, and API/backup safety gates",
+  "active_task": "Harden CAPTCHA/human-intervention fail-closed gates, redirect SSRF, credential/material symlink safety, and autofill/follow-up guards",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/vault-truth-guard-revalidation-api-safety",
-  "commit": "052884a0b794d3b1b9c28b03ead0600399422bfa",
-  "description": "Harden answer_vault.py (enforce ALWAYS_HIGH_SENSITIVITY floor regardless of stored sensitivity_level, finite confidence validation), vault_store.py (remove cross-consent escalation in _POLICY_KEY_ALIASES, validate key/confidence in upsert_answer), profile_vault.py (safe YYYY-MM date parsing, derive language_english/language_french and ottawa_commute from verified facts instead of blind defaults), truth_guard.py (safe format_date, catch qualified affirmative credential claims, reliability status coverage), manual_review_policy_revalidation.py (respect AnswerVault provenance/confidence/expiry and check all detail-mentioned keys), main.py (validate AnswerIn confidence/key, preserve REVIEW status in /api/vault/simulate, normalize naive received_at to UTC, enforce symlink containment on job artifacts), and backup.py (symlink-safe O_NOFOLLOW partial creation and failure cleanup).",
-  "started_at": "2026-12-10T15:10:00-05:00",
-  "last_updated": "2026-12-10T15:11:34-05:00",
+  "branch": "fix/intervention-ssrf-credential-verification-safety",
+  "commit": "d102ca5f55399fe68016f4f145c212aa464e9890",
+  "description": "Audit and harden captcha_bridge.py (avoid invisible-reCAPTCHA short-circuiting hCaptcha/Turnstile, widget-scoped data-callback, checked DOM probe distinguishing eval errors from clean state, bounded poll intervals), human_intervention.py (prevent page.evaluate exceptions or unmounted challenges from falsely resolving CAPTCHA interventions, preserve banner prefix on update, bounded polling), redirect_validator.py (block non-global IPv4/IPv6 such as CGNAT 100.64.0.0/10 and IPv6 zone-IDs like %25eth0, validate max_redirects >= 0), credential_store.py & credentials_api.py (O_NOFOLLOW on restricted storage/index writes, reject symlinks in isolated profile dirs, validate unmapped portal sign_in_origin against public HTTPS), autonomous_material_verification.py (reject symlinks in inspect_resume_artifact, stop blindly verifying ungrounded empty-fact cover letter paragraphs), and autofill_api.py & follow_up.py (prevent email/phone/URL heuristics on checkbox/radio/select or consent fields, preserve AnswerPolicy confidence, filter expired/untrusted policies from bundle, validate SMTP port bounds and pass SSLContext).",
+  "started_at": "2026-12-10T18:10:00-05:00",
+  "last_updated": "2026-12-10T18:23:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T15:10:00-05:00",
-      "note": "Created branch fix/vault-truth-guard-revalidation-api-safety from ede7433; verified baseline v2 pytest (935 passed, 1 skipped, 8 deselected) and mobile jest (99 passed). Audited answer_vault.py, vault_store.py, profile_vault.py, truth_guard.py, manual_review_policy_revalidation.py, main.py, and backup.py."
+      "timestamp": "2026-12-10T18:10:00-05:00",
+      "note": "Created branch fix/intervention-ssrf-credential-verification-safety from e84e4d4. Audited captcha_bridge.py, human_intervention.py, redirect_validator.py, credential_store.py, credentials_api.py, autonomous_material_verification.py, autofill_api.py, and follow_up.py."
     },
     {
-      "timestamp": "2026-12-10T15:11:34-05:00",
-      "note": "Landed 052884a on fix/vault-truth-guard-revalidation-api-safety: hardened answer_vault.py, vault_store.py, profile_vault.py, truth_guard.py, manual_review_policy_revalidation.py, main.py, and backup.py with 8 new regression tests across 6 test files. Verified full v2 pytest (943 passed, 1 skipped, 8 deselected), ruff check on all modified files (All checks passed), and python3 -m compileall -q v2/app v2/tests."
+      "timestamp": "2026-12-10T18:23:00-05:00",
+      "note": "Landed d102ca5 on fix/intervention-ssrf-credential-verification-safety with 7 new regression tests across 7 test files. Verified full v2 pytest suite (950 passed, 1 skipped, 8 deselected), compileall on app and tests, ruff check on all modified files (All checks passed!), and bandit on all modified app files."
     }
   ]
 }
