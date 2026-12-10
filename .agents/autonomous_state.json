@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden CAPTCHA/human-intervention fail-closed gates, redirect SSRF, credential/material symlink safety, and autofill/follow-up guards",
+  "active_task": "Harden inbox_matcher classification/transitions, main.py autonomy & symlink gates, render/material_store/resume_import/backup safety, and batch API bounds",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/intervention-ssrf-credential-verification-safety",
-  "commit": "d102ca5f55399fe68016f4f145c212aa464e9890",
-  "description": "Audit and harden captcha_bridge.py (avoid invisible-reCAPTCHA short-circuiting hCaptcha/Turnstile, widget-scoped data-callback, checked DOM probe distinguishing eval errors from clean state, bounded poll intervals), human_intervention.py (prevent page.evaluate exceptions or unmounted challenges from falsely resolving CAPTCHA interventions, preserve banner prefix on update, bounded polling), redirect_validator.py (block non-global IPv4/IPv6 such as CGNAT 100.64.0.0/10 and IPv6 zone-IDs like %25eth0, validate max_redirects >= 0), credential_store.py & credentials_api.py (O_NOFOLLOW on restricted storage/index writes, reject symlinks in isolated profile dirs, validate unmapped portal sign_in_origin against public HTTPS), autonomous_material_verification.py (reject symlinks in inspect_resume_artifact, stop blindly verifying ungrounded empty-fact cover letter paragraphs), and autofill_api.py & follow_up.py (prevent email/phone/URL heuristics on checkbox/radio/select or consent fields, preserve AnswerPolicy confidence, filter expired/untrusted policies from bundle, validate SMTP port bounds and pass SSLContext).",
-  "started_at": "2026-12-10T18:10:00-05:00",
-  "last_updated": "2026-12-10T18:23:00-05:00",
+  "branch": "fix/inbox-matcher-api-material-safety",
+  "commit": "894090cbdf2c56fd567e4de2cf86be75ac618586",
+  "description": "Audit and harden inbox_matcher.py (word-boundary company matching, non-string candidate_id guard, stop confirmation auto-replies from triggering REJECTION, prevent auto-rejecting pre-submission jobs, URL trailing punctuation/http validation, content-fingerprint dedup when message_id is omitted), main.py (require application_mode == 'autonomous' on /api/autonomous/run and /api/jobs/{id}/run-autonomous, reject symlinks on /api/resume-facts and /api/certification/dossier), backup.py (exclude symlinks in list_backups), api_schemas.py & remote_api.py (bound and deduplicate BatchTaskIdsIn.task_ids), render.py (strip XML-1.0-illegal control characters in escape(), atomic no-symlink write_file), material_store.py (reject symlinks in sha256_file, fail closed on malformed content_json), and resume_import.py (reject symlinks in extract_text and bound uncompressed DOCX read).",
+  "started_at": "2026-12-10T18:37:03-05:00",
+  "last_updated": "2026-12-10T18:43:20-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T18:10:00-05:00",
-      "note": "Created branch fix/intervention-ssrf-credential-verification-safety from e84e4d4. Audited captcha_bridge.py, human_intervention.py, redirect_validator.py, credential_store.py, credentials_api.py, autonomous_material_verification.py, autofill_api.py, and follow_up.py."
+      "timestamp": "2026-12-10T18:37:03-05:00",
+      "note": "Created branch fix/inbox-matcher-api-material-safety from 32ff185. Audited inbox_matcher.py, main.py, remote_api.py, api_schemas.py, backup.py, render.py, material_store.py, and resume_import.py."
     },
     {
-      "timestamp": "2026-12-10T18:23:00-05:00",
-      "note": "Landed d102ca5 on fix/intervention-ssrf-credential-verification-safety with 7 new regression tests across 7 test files. Verified full v2 pytest suite (950 passed, 1 skipped, 8 deselected), compileall on app and tests, ruff check on all modified files (All checks passed!), and bandit on all modified app files."
+      "timestamp": "2026-12-10T18:43:20-05:00",
+      "note": "Landed 894090c on fix/inbox-matcher-api-material-safety with regression tests across test_phase4_lifecycle.py, test_remote_api.py, test_materials.py, and test_profile.py. Verified full v2 pytest suite (.venv/bin/pytest -q -m 'not live_browser': 963 passed, 1 skipped), ruff check (All checks passed!), bandit, and compileall."
     }
   ]
 }
