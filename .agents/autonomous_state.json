@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden autonomous_loop.py and knowledge_book.py safety gates, Truth Guard fail-closed enforcement, and path/input guards",
+  "active_task": "Harden scheduler, cycle runner, pipeline, dedup, and review safety gates",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/autonomous-loop-and-knowledge-book-safety",
-  "commit": "7829b8580399e18cb1a095f79f50165d82420c33",
-  "description": "Enforce duplicate/terminal-stage guards in AutonomousRunner.run_job_async, post-correction Truth Guard fail-closed check, live PDF render fail-closed guard, job_dir path containment, safe JSON serialization, and KnowledgeBook non-inference on sensitive/legal/EEO controls (blocking single-option consent auto-accept, terms_consent/recording_consent hijack on sensitive topics, consent checkbox fallback, and LLM/heuristic guessing on sensitive/legal fields), plus ResumeFactsIn size cap and material_store path safety.",
-  "started_at": "2026-12-10T13:40:00-05:00",
-  "last_updated": "2026-12-10T13:51:00-05:00",
+  "branch": "fix/scheduler-cycle-pipeline-safety",
+  "commit": "ba5b7bfcdfd786eabf2af63ec08b97bc14f795de",
+  "description": "Harden scheduler quiet-hours parsing (fail-closed on malformed values), daily submission cap accounting (include submit_pending/submission_unknown/submission_uncertain), unattended job eligibility/duplicate/terminal guards, digest secret scrubbing, CycleRunner blacklist/duplicate/submit-kill-switch/mid-cycle quiet-hours/live-lock rollback safety, pipeline blacklist/attempt-claim guards, dedup stage guards, and review_actions submission-stage protection.",
+  "started_at": "2026-12-10T14:05:00-05:00",
+  "last_updated": "2026-12-10T14:15:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T13:40:00-05:00",
-      "note": "Verified baseline (v2 pytest 918 passed / 1 skipped / 8 deselected, ruff 0 errors, bandit 0 issues; mobile tsc + 99 jest tests passed). Created branch fix/autonomous-loop-and-knowledge-book-safety and audited autonomous_loop.py, knowledge_book.py, main.py, and material_store.py."
+      "timestamp": "2026-12-10T14:05:00-05:00",
+      "note": "Created branch fix/scheduler-cycle-pipeline-safety from HEAD (89e931e). Audited scheduler.py, cycle.py, pipeline.py, dedup.py, and review_actions.py; verified 81 targeted baseline tests pass."
     },
     {
-      "timestamp": "2026-12-10T13:51:00-05:00",
-      "note": "Landed 7829b85 on fix/autonomous-loop-and-knowledge-book-safety: hardened KnowledgeBook (blocked terms_consent/recording_consent hijacking on criminal/sensitive topics, blocked single_option_acknowledgment on sensitive legal topics, blocked checkbox auto-agree and LLM/heuristic guessing on sensitive/legal/EEO/policy-held fields, added screening-resolver fallback when vault-key options don't match), AutonomousRunner (duplicate_guard + closed/terminal stage checks in run_job_async, post-correction audit_form_answers fail-closed check, live PDF render fail-closed guard, job_dir path containment, empty blacklist filtering, safe json.dumps, terminal-stage dry-run preservation), main.py (512KB cap on PUT /api/resume-facts), material_store.py (application_id path traversal guard), and .gitignore (extension/data/default_profile.json). Verified full v2 pytest (923 passed, 1 skipped, 8 deselected), test_remote_api.py (34 passed), ruff (All checks passed), bandit (0 issues), compileall, and mobile api:check."
+      "timestamp": "2026-12-10T14:15:00-05:00",
+      "note": "Landed ba5b7bf on fix/scheduler-cycle-pipeline-safety: hardened scheduler.py (fail-closed HH:MM quiet-hours parsing, word-boundary is_company_blacklisted helper, include_pending daily cap accounting, duplicate/stage/blacklist checks in can_run_unattended, smtp_password/captcha_api_key redaction in build_daily_digest), cycle.py (blacklist & duplicate filtering before prepare/dry_run limits, submit kill switch & mid-cycle quiet-hours guards in _dry_run_budget, db.rollback() before engaging kill switch on LiveSubmissionLockViolation, dynamic cycle_interval_minutes in _loop), pipeline.py (blacklist guard in _apply_adapter, submission-stage and claimed/unknown attempt guards in execute_apply), dedup.py (submit_pending/submission_unknown/submission_uncertain stage checks across Job and Application in duplicate_guard), review_actions.py (submit_pending/submission_unknown in _SUBMISSION_STAGES and normalized blacklist check), and autonomous_loop.py (include_pending=True in daily cap check). Verified full v2 pytest (928 passed, 1 skipped, 8 deselected), ruff check (All checks passed), bandit (0 issues), and compileall."
     }
   ]
 }
