@@ -121,7 +121,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
 
       const { meta, platform, inputCount } = response;
-      if (platform && platform.name) {
+      if (platform?.name) {
         platformBadge.textContent = platform.name;
       }
       if (meta) {

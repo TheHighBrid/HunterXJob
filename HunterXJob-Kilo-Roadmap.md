@@ -57,7 +57,7 @@ cd /Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2
 
 ## Phase 1 — Application Hardening and Answer Vault
 
-### Objectives
+### Phase 1 Objectives
 1. Extend the answer vault with canonical question key, typed value or approved template, source fact IDs, scope (global/jurisdiction/employer/posting), EN/FR aliases, version, verification date, expiry, sensitivity.
 2. Normalize each form control using accessible label, locale, help text, required status, visible option IDs and labels, conditional dependencies, and constraints.
 3. Resolve from the most relevant approved rule and verified facts; route unknown/conflicting/expired/low-confidence required answers to review queue.
@@ -65,7 +65,7 @@ cd /Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2
 5. Transactional attempt key per applicant + requisition, cross-post alias table, atomic submit claim.
 6. Exit gate: test booleans (including false), EN/FR, negation ("prefer not to answer"), ambiguous options, stale/conflicting evidence, reactive fields, uploads, older records, concurrent workers, interrupted submit.
 
-### Files to touch
+### Phase 1 Files to touch
 - `v2/app/migrations.py` — add Migration(7, ...) extending AnswerPolicy + new tables
 - `v2/app/models.py` — extend AnswerPolicy, add ApplicationAttempt, CrossPostAlias
 - `v2/app/answer_vault.py` — typed values, EN/FR aliases, version/expiry, sensitivity levels, review routing
@@ -90,7 +90,7 @@ cd /Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2
 
 ## Phase 2 — Adaptive Learning and Operating Continuity
 
-### Objectives
+### Phase 2 Objectives
 1. Persist local state machine: discovered → ranked → drafted → validated → ready/review → submit pending → confirmed/unknown/blocked.
 2. Track application outcomes: acknowledgement, screening, interview, rejection, withdrawal, pending.
 3. Cluster execution failures by portal, schema fingerprint, stage, error code.
@@ -102,7 +102,7 @@ cd /Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2
 9. Local dashboard as default forwarding destination; optional redacted alerts to owner destination.
 10. 72-hour shadow soak with no external submissions.
 
-### Files to touch
+### Phase 2 Files to touch
 - `v2/app/state_machine.py` — extend PipelineStage with new stages
 - `v2/app/models.py` — ApplicationOutcome, FailureCluster, CircuitBreaker, JobCursor, SchedulerLease
 - `v2/app/scheduler.py` — extend with singleton, lease, heartbeat
@@ -114,7 +114,7 @@ cd /Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2
 
 ## Phase 3 — Precision Targeting and Résumé Alignment
 
-### Objectives
+### Phase 3 Objectives
 1. Local evidence index from candidate-approved résumé and profile (verified job families, dated roles, skills, achievements, seniority, examples, language evidence).
 2. Priority A: banking/payments fraud prevention, fraud detection, fraud investigations, card fraud operations, disputes/chargebacks, fraud team leadership.
 3. Priority B: collections, lending/credit operations, financial investigations, risk operations (mandatory requirements must match verified history).
@@ -125,7 +125,7 @@ cd /Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2
 8. 80+ = application-ready (all policy gates pass), 65–79 = review, <65 = archive.
 9. Holdout: 50 realistic postings (mixed EN/FR); ≥90% relevant in top 20, zero hard-gate violations, zero unsupported claims.
 
-### Files to touch
+### Phase 3 Files to touch
 - `v2/app/evidence_index.py` — new: local evidence index from résumé/profile
 - `v2/app/decisioning.py` — extend Decision with fit rubric, hard gates, Priority A/B
 - `v2/app/targeting.py` — new: seed queries, location filtering, compensation gating
@@ -135,14 +135,14 @@ cd /Users/tyf12/Downloads/Repositories_Projects/HunterXJob/v2
 
 ## Phase 4 — Platform Rollout and Account Security
 
-### Objectives
+### Phase 4 Objectives
 1. Wave rollout: Ashby → Lever/Greenhouse → SmartRecruiters → Banks (TD/RBC/BMO/Scotiabank) → Government (GC Jobs/CRA/Ottawa/Gatineau/OPS).
 2. Capability record per tenant: public discovery, authenticated status, draft fill, review, submit, receipt verification.
 3. Credential onboarding: unique passwords in macOS Keychain/OS credential store; portal-supported tokens or dedicated local browser profile; JIT credential retrieval for permitted password flows.
 4. Global submit kill switch; per-portal disable; challenge handoff; receipt matching.
 5. Default: discovery or dry-run. Automatic submission only after verified flow + shadow + test + confirmed receipt under owner authorization.
 
-### Files to touch
+### Phase 4 Files to touch
 - `v2/app/adapter_capability.py` — new: capability record per tenant
 - `v2/app/credential_store.py` — new: macOS Keychain / OS credential store integration
 - `v2/app/kill_switch.py` — extend flags with global submit kill switch, per-portal disable

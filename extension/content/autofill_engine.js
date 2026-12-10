@@ -96,14 +96,14 @@
       if (el.id && typeof document !== "undefined") {
         const escapedId = escapeCssSelectorValue(el.id);
         const explicitLabel = document.querySelector(`label[for="${escapedId}"]`);
-        if (explicitLabel && explicitLabel.textContent.trim()) {
+        if (explicitLabel?.textContent?.trim()) {
           return explicitLabel.textContent.trim();
         }
       }
 
       // 2. Parent <label>
       const parentLabel = typeof el.closest === "function" ? el.closest("label") : null;
-      if (parentLabel && parentLabel.textContent.trim()) {
+      if (parentLabel?.textContent?.trim()) {
         return parentLabel.textContent.trim();
       }
 
@@ -130,7 +130,7 @@
         : null;
       if (fieldset) {
         const legend = fieldset.querySelector("legend, h2, h3, h4, span.label-text, [class*='label'], [class*='title']");
-        if (legend && legend.textContent.trim()) {
+        if (legend?.textContent?.trim()) {
           return legend.textContent.trim();
         }
       }
@@ -534,7 +534,7 @@
     /**
      * Mark an element visually so the user can easily review what was filled.
      */
-    applyReviewHighlight(el, label, match) {
+    applyReviewHighlight(el, _label, match) {
       if (!el || !el.classList) return;
       el.classList.add("hunterx-autofilled");
       if (match.review_required) {
@@ -697,7 +697,7 @@
 
       if (item.kind === "radio") {
         const best = this.findBestOption(item.radios, String(targetVal));
-        if (best && best.element) {
+        if (best?.element) {
           best.element.click();
           best.element.checked = true;
           best.element.dispatchEvent(new Event("change", { bubbles: true }));
@@ -737,7 +737,7 @@
 
       if (item.kind === "select") {
         const best = this.findBestOption(item.options, String(targetVal));
-        if (best && best.element) {
+        if (best?.element) {
           item.element.value = best.element.value;
           item.element.dispatchEvent(new Event("change", { bubbles: true }));
           this.applyReviewHighlight(item.element, label, { ...match, value: best.text });

@@ -49,9 +49,10 @@ jobs:
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Stage APK outputs
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.release_tag || github.ref_name || 'v1.1.0' }}
         run: |
           mkdir -p ../apk-out
-          RELEASE_TAG="${{ github.event.release.tag_name || github.event.inputs.release_tag || github.ref_name || 'v1.1.0' }}"
           cp android/app/build/outputs/apk/release/app-release.apk "../apk-out/HunterXJob-${RELEASE_TAG}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk ../apk-out/HunterXJob-latest.apk
           cd ../apk-out
@@ -63,7 +64,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name || 'v1.2.0' }}
         run: |
-          RELEASE_TAG="${{ github.event.inputs.release_tag || github.ref_name || 'v1.2.0' }}"
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "HunterXJob ${RELEASE_TAG}" --notes "HunterXJob ${RELEASE_TAG} Android Release"
           gh release upload "$RELEASE_TAG" ../apk-out/* --clobber

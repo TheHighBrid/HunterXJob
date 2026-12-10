@@ -111,14 +111,14 @@ def isolated_profile_dir(base_dir: Path, portal: str, account: str) -> Path:
     account_slug = _safe_slug(account, "account")
     resolved_base = base_dir.resolve()
     resolved_base.mkdir(parents=True, exist_ok=True)
-    os.chmod(resolved_base, 0o700)
+    os.chmod(resolved_base, 0o700)  # nosec: owner-only directory for browser profile isolation
     profile_dir = (resolved_base / portal_slug / account_slug).resolve()
     if not profile_dir.is_relative_to(resolved_base):
         raise ValueError("isolated profile path escaped base directory")
     profile_dir.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(profile_dir.parent, 0o700)
+    os.chmod(profile_dir.parent, 0o700)  # nosec: owner-only directory for browser profile isolation
     profile_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(profile_dir, 0o700)
+    os.chmod(profile_dir, 0o700)  # nosec: owner-only directory for browser profile isolation
     return profile_dir
 
 

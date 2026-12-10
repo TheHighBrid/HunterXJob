@@ -24,57 +24,121 @@
       this.hudEl = document.createElement("div");
       this.hudEl.id = "hunterx-floating-hud";
       this.hudEl.className = "hunterx-hud-container";
-      this.hudEl.innerHTML = `
-        <div class="hunterx-hud-pill" id="hunterx-hud-handle">
-          <div class="hunterx-hud-brand">
-            <span class="hunterx-hud-logo">⚡</span>
-            <span class="hunterx-hud-title">HunterX</span>
-          </div>
-          <div class="hunterx-hud-platform" title="${escapeHtml(platform.name)}">
-            <span class="hx-pulse-dot"></span>
-            <span class="hx-platform-name">${escapeHtml(platform.name)}</span>
-          </div>
-          <button class="hunterx-hud-btn hunterx-hud-btn-primary" id="hunterx-btn-fill" title="Autofill Foreground Form (Alt+Shift+F)">
-            <span>Fill Form</span>
-            <kbd class="hx-kbd">⌥⇧F</kbd>
-          </button>
-          <button class="hunterx-hud-btn hunterx-hud-btn-secondary" id="hunterx-btn-review" title="Review filled fields before submitting" style="display:none;">
-            <span>Review (<span id="hunterx-count-filled">0</span>)</span>
-          </button>
-          <button class="hunterx-hud-btn-icon" id="hunterx-btn-minimize" title="Minimize / Expand">
-            −
-          </button>
-        </div>
 
-        <!-- Pre-Submission Review Drawer -->
-        <div class="hunterx-review-drawer" id="hunterx-review-drawer" style="display: none;">
-          <div class="hunterx-drawer-header">
-            <div class="hunterx-drawer-title">
-              <span class="hx-check-icon">✓</span>
-              <span>Pre-Submission Review</span>
-            </div>
-            <span class="hunterx-drawer-badge" id="hunterx-review-badge">Ready to Review</span>
-            <button class="hunterx-drawer-close" id="hunterx-drawer-close">✕</button>
-          </div>
-          <div class="hunterx-drawer-alert">
-            <strong>Truth Guard Active:</strong> Review all answers before submitting. HunterXJob never auto-submits your applications.
-          </div>
-          <div class="hunterx-drawer-content" id="hunterx-review-list">
-            <!-- Items injected dynamically -->
-          </div>
-          <div class="hunterx-drawer-footer">
-            <div class="hunterx-drawer-actions">
-              <button class="hunterx-drawer-btn" id="hunterx-drawer-btn-refill">↻ Re-scan Form</button>
-              <button class="hunterx-drawer-btn hunterx-drawer-btn-log" id="hunterx-drawer-btn-log">✓ Log Applied</button>
-            </div>
-            <span class="hx-ready-hint">✓ Ready to send? Review above and click Submit in the form.</span>
-          </div>
-        </div>
-      `;
+      // Build HUD using DOM methods to avoid innerHTML security issues
+      this.hudEl.appendChild(this._createHUDPill(platform));
+      this.hudEl.appendChild(this._createReviewDrawer());
 
       document.body.appendChild(this.hudEl);
       this.reviewDrawerEl = this.hudEl.querySelector("#hunterx-review-drawer");
       this.makeDraggable(this.hudEl.querySelector("#hunterx-hud-handle"));
+    }
+
+    _createHUDPill(platform) {
+      const pill = this._el("div", { class: "hunterx-hud-pill", id: "hunterx-hud-handle" });
+
+      // Brand
+      const brand = this._el("div", { class: "hunterx-hud-brand" });
+      brand.appendChild(this._el("span", { class: "hunterx-hud-logo" }, "⚡"));
+      brand.appendChild(this._el("span", { class: "hunterx-hud-title" }, "HunterX"));
+      pill.appendChild(brand);
+
+      // Platform
+      const platformDiv = this._el("div", { class: "hunterx-hud-platform", title: escapeHtml(platform.name) });
+      platformDiv.appendChild(this._el("span", { class: "hx-pulse-dot" }));
+      platformDiv.appendChild(this._el("span", { class: "hx-platform-name" }, escapeHtml(platform.name)));
+      pill.appendChild(platformDiv);
+
+      // Fill button
+      const fillBtn = this._el("button", {
+        class: "hunterx-hud-btn hunterx-hud-btn-primary",
+        id: "hunterx-btn-fill",
+        title: "Autofill Foreground Form (Alt+Shift+F)"
+      });
+      fillBtn.appendChild(this._el("span", {}, "Fill Form"));
+      fillBtn.appendChild(this._el("kbd", { class: "hx-kbd" }, "⌥⇧F"));
+      pill.appendChild(fillBtn);
+
+      // Review button
+      const reviewBtn = this._el("button", {
+        class: "hunterx-hud-btn hunterx-hud-btn-secondary",
+        id: "hunterx-btn-review",
+        title: "Review filled fields before submitting",
+        style: "display:none;"
+      });
+      const reviewSpan = this._el("span", {}, "Review (");
+      reviewSpan.appendChild(this._el("span", { id: "hunterx-count-filled" }, "0"));
+      reviewSpan.appendChild(document.createTextNode(")"));
+      reviewBtn.appendChild(reviewSpan);
+      pill.appendChild(reviewBtn);
+
+      // Minimize button
+      const minBtn = this._el("button", {
+        class: "hunterx-hud-btn-icon",
+        id: "hunterx-btn-minimize",
+        title: "Minimize / Expand"
+      }, "−");
+      pill.appendChild(minBtn);
+
+      return pill;
+    }
+
+    _createReviewDrawer() {
+      const drawer = this._el("div", {
+        class: "hunterx-review-drawer",
+        id: "hunterx-review-drawer",
+        style: "display: none;"
+      });
+
+      // Header
+      const header = this._el("div", { class: "hunterx-drawer-header" });
+      const titleDiv = this._el("div", { class: "hunterx-drawer-title" });
+      titleDiv.appendChild(this._el("span", { class: "hx-check-icon" }, "✓"));
+      titleDiv.appendChild(this._el("span", {}, "Pre-Submission Review"));
+      header.appendChild(titleDiv);
+      header.appendChild(this._el("span", { class: "hunterx-drawer-badge", id: "hunterx-review-badge" }, "Ready to Review"));
+      header.appendChild(this._el("button", { class: "hunterx-drawer-close", id: "hunterx-drawer-close" }, "✕"));
+      drawer.appendChild(header);
+
+      // Alert
+      const alertDiv = this._el("div", { class: "hunterx-drawer-alert" });
+      const strong = this._el("strong", {}, "Truth Guard Active: ");
+      alertDiv.appendChild(strong);
+      alertDiv.appendChild(document.createTextNode("Review all answers before submitting. HunterXJob never auto-submits your applications."));
+      drawer.appendChild(alertDiv);
+
+      // Content
+      drawer.appendChild(this._el("div", { class: "hunterx-drawer-content", id: "hunterx-review-list" }));
+
+      // Footer
+      const footer = this._el("div", { class: "hunterx-drawer-footer" });
+      const actions = this._el("div", { class: "hunterx-drawer-actions" });
+      actions.appendChild(this._el("button", { class: "hunterx-drawer-btn", id: "hunterx-drawer-btn-refill" }, "↻ Re-scan Form"));
+      actions.appendChild(this._el("button", { class: "hunterx-drawer-btn hunterx-drawer-btn-log", id: "hunterx-drawer-btn-log" }, "✓ Log Applied"));
+      footer.appendChild(actions);
+      footer.appendChild(this._el("span", { class: "hx-ready-hint" }, "✓ Ready to send? Review above and click Submit in the form."));
+      drawer.appendChild(footer);
+
+      return drawer;
+    }
+
+    _el(tag, attrs = {}, ...children) {
+      const el = document.createElement(tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        if (key === "style") {
+          Object.assign(el.style, value);
+        } else {
+          el.setAttribute(key, value);
+        }
+      }
+      for (const child of children) {
+        if (typeof child === "string") {
+          el.appendChild(document.createTextNode(child));
+        } else if (child instanceof Node) {
+          el.appendChild(child);
+        }
+      }
+      return el;
     }
 
     attachEvents() {

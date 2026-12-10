@@ -275,7 +275,7 @@
       ];
       for (const sel of titleSelectors) {
         const el = document.querySelector(sel);
-        if (el && el.textContent.trim()) {
+        if (el?.textContent?.trim()) {
           title = el.textContent.trim();
           break;
         }
@@ -291,7 +291,7 @@
       ];
       for (const sel of companySelectors) {
         const el = document.querySelector(sel);
-        if (el && el.textContent.trim()) {
+        if (el?.textContent?.trim()) {
           company = el.textContent.trim().split("\n")[0];
           break;
         }
