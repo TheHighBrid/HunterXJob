@@ -123,6 +123,10 @@ def clean_html(value: str) -> str:
 
 MAX_DISCOVERY_BYTES = 4_000_000
 
+_SENSITIVE_QUERY_RE = re.compile(
+    r"([?&](?:app_key|app_id|api_key|apikey|token|key|secret|password)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
 _REMOTE_TERM_RE = re.compile(r"\b(?:remote|télétravail|work from home|wfh)\b", re.IGNORECASE)
 _NEGATED_REMOTE_RE = re.compile(
     r"\b(?:not|non|no|pas\s+de|aucun)\s+(?:a\s+)?(?:remote|télétravail|work\s+from\s+home|wfh)\b",
@@ -130,8 +134,43 @@ _NEGATED_REMOTE_RE = re.compile(
 )
 
 
+def _sanitize_error_text(exc_or_msg: BaseException | str) -> str:
+    """Redact secret query parameters (e.g. Adzuna app_id/app_key) from error text."""
+    return _SENSITIVE_QUERY_RE.sub(r"\1[REDACTED]", str(exc_or_msg))
+
+
+def _is_safe_rel_path(path: str) -> bool:
+    """Return True when ``path`` is a relative '/...' path with no traversal, query, fragment, or control chars."""
+    if not path.startswith("/") or path.startswith("//"):
+        return False
+    if any(ord(ch) < 32 or ch.isspace() for ch in path):
+        return False
+    if "\\" in path or "?" in path or "#" in path:
+        return False
+    return ".." not in path.split("/")
+
+
+def _is_safe_path_segment(value: str) -> bool:
+    """Return True when ``value`` is safe to interpolate as a single URL path segment."""
+    if not value or value in {".", ".."}:
+        return False
+    if any(ord(ch) < 32 or ch.isspace() for ch in value):
+        return False
+    return not any(ch in value for ch in ("/", "\\", "?", "#"))
+
+
 def _decode_json_payload(response: Any, *, source: str) -> Any:
     """Decode JSON response with an upper payload-size bound."""
+    headers = getattr(response, "headers", None)
+    if headers is not None and hasattr(headers, "get"):
+        raw_len = headers.get("content-length")
+        if raw_len is not None:
+            try:
+                content_length = int(raw_len)
+            except (TypeError, ValueError):
+                content_length = None
+            if content_length is not None and content_length > MAX_DISCOVERY_BYTES:
+                raise ValueError(f"{source} response exceeded {MAX_DISCOVERY_BYTES} bytes")
     content = getattr(response, "content", None)
     if isinstance(content, (bytes, bytearray)) and len(content) > MAX_DISCOVERY_BYTES:
         raise ValueError(f"{source} response exceeded {MAX_DISCOVERY_BYTES} bytes")
@@ -146,14 +185,14 @@ def _is_remote_text(header_text: str, desc_head: str = "") -> bool:
 
 
 def _safe_public_url(candidate: Any, fallback: str) -> str:
-    """Return ``candidate`` when it is a safe public HTTPS URL, else ``fallback``."""
-    raw = str(candidate or "").strip()
-    if raw:
-        try:
-            validate_public_https_url(raw)
-            return raw
-        except RedirectOriginError:
-            pass
+    """Return ``candidate`` when it is a safe public HTTPS URL, else validated ``fallback``."""
+    for raw in (str(candidate or "").strip(), fallback):
+        if raw:
+            try:
+                validate_public_https_url(raw)
+                return raw
+            except RedirectOriginError:
+                continue
     return fallback
 
 
@@ -162,15 +201,21 @@ def greenhouse_jobs(token: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
     response = _safe_httpx_get(url, timeout=timeout)
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="greenhouse")
     items = payload.get("jobs", []) if isinstance(payload, dict) else []
     records: list[JobRecord] = []
     for item in items:
         if not isinstance(item, dict) or item.get("id") is None:
             continue
-        ext_id = str(item["id"])
+        ext_id = str(item["id"]).strip()
+        if not ext_id:
+            continue
         location = (item.get("location") or {}).get("name", "") if isinstance(item.get("location"), dict) else ""
-        fallback_url = f"https://boards.greenhouse.io/{slug}/jobs/{ext_id}"
+        fallback_url = (
+            f"https://boards.greenhouse.io/{slug}/jobs/{ext_id}"
+            if _is_safe_path_segment(ext_id)
+            else f"https://boards.greenhouse.io/{slug}"
+        )
         records.append(JobRecord(
             source="greenhouse",
             external_id=ext_id,
@@ -190,20 +235,26 @@ def lever_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
     response = _safe_httpx_get(url, timeout=timeout)
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="lever")
     items = payload if isinstance(payload, list) else []
     records: list[JobRecord] = []
     for item in items:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("id") is None:
             continue
-        ext_id = str(item.get("id", ""))
+        ext_id = str(item.get("id") or "").strip()
+        if not ext_id:
+            continue
         categories = item.get("categories") if isinstance(item.get("categories"), dict) else {}
         location = str(categories.get("location", ""))
         description = "\n".join([
             clean_html(str(item.get("description", ""))),
             clean_html(str(item.get("additional", ""))),
         ]).strip()
-        fallback_url = f"https://jobs.lever.co/{slug}/{ext_id}" if ext_id else f"https://jobs.lever.co/{slug}"
+        fallback_url = (
+            f"https://jobs.lever.co/{slug}/{ext_id}"
+            if _is_safe_path_segment(ext_id)
+            else f"https://jobs.lever.co/{slug}"
+        )
         records.append(JobRecord(
             source="lever",
             external_id=ext_id,
@@ -235,11 +286,17 @@ def ashby_record(org: str, item: dict[str, Any]) -> JobRecord | None:
     """Normalize one posting from Ashby's public job-board API (None for unlisted postings)."""
     if item.get("isListed") is False or not item.get("id"):
         return None
-    ext_id = str(item["id"])
+    ext_id = str(item["id"]).strip()
+    if not ext_id:
+        return None
     location = _ashby_location(item)
     remote = bool(item.get("isRemote")) or str(item.get("workplaceType") or "").lower() == "remote" or "remote" in location.lower()
     description = str(item.get("descriptionPlain") or "").strip() or clean_html(str(item.get("descriptionHtml") or ""))
-    fallback_url = f"https://jobs.ashbyhq.com/{org}/{ext_id}"
+    fallback_url = (
+        f"https://jobs.ashbyhq.com/{org}/{ext_id}"
+        if _is_safe_path_segment(org) and _is_safe_path_segment(ext_id)
+        else "https://jobs.ashbyhq.com"
+    )
     return JobRecord(
         source="ashby",
         external_id=ext_id,
@@ -263,7 +320,7 @@ def ashby_jobs(org: str, timeout: float = 30.0) -> list[JobRecord]:
         headers={"Accept": "application/json"},
     )
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="ashby")
     if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
         raise ValueError("Ashby job board response has no jobs list")
     records = [ashby_record(org, item) for item in payload["jobs"] if isinstance(item, dict)]
@@ -275,7 +332,7 @@ def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://apply.workable.com/api/v1/widget/accounts/{slug}"
     response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="workable")
     items = payload.get("jobs", []) if isinstance(payload, dict) else []
     records: list[JobRecord] = []
     for item in items:
@@ -285,8 +342,15 @@ def workable_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
         country = item.get("country") or ""
         location = f"{city}, {country}".strip(", ")
         telecommuting = bool(item.get("telecommuting") or False)
-        shortcode = str(item.get("shortcode") or item.get("id") or "")
-        fallback_url = f"https://apply.workable.com/{slug}/j/{shortcode}/"
+        raw_code = item.get("shortcode") if item.get("shortcode") is not None else item.get("id")
+        shortcode = str(raw_code or "").strip()
+        if not shortcode:
+            continue
+        fallback_url = (
+            f"https://apply.workable.com/{slug}/j/{shortcode}/"
+            if _is_safe_path_segment(shortcode)
+            else f"https://apply.workable.com/{slug}/"
+        )
         records.append(JobRecord(
             source="workable",
             external_id=shortcode,
@@ -306,17 +370,23 @@ def breezy_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://{slug}.breezy.hr/json"
     response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="breezy")
     items = payload if isinstance(payload, list) else []
     records: list[JobRecord] = []
     for item in items:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("id") is None:
             continue
         loc_obj = item.get("location") if isinstance(item.get("location"), dict) else {}
         loc_name = str(loc_obj.get("name") or "")
         is_remote = bool(loc_obj.get("is_remote") or "remote" in loc_name.lower())
-        pos_id = str(item.get("id") or "")
-        fallback_url = f"https://{slug}.breezy.hr/p/{pos_id}"
+        pos_id = str(item.get("id") or "").strip()
+        if not pos_id:
+            continue
+        fallback_url = (
+            f"https://{slug}.breezy.hr/p/{pos_id}"
+            if _is_safe_path_segment(pos_id)
+            else f"https://{slug}.breezy.hr"
+        )
         records.append(JobRecord(
             source="breezy",
             external_id=pos_id,
@@ -336,16 +406,23 @@ def recruitee_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]:
     url = f"https://{slug_company}.recruitee.com/api/offers"
     response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="recruitee")
     items = payload.get("offers", []) if isinstance(payload, dict) else []
     records: list[JobRecord] = []
     for item in items:
         if not isinstance(item, dict):
             continue
-        slug = str(item.get("slug") or item.get("id") or "")
+        raw_slug = item.get("slug") if item.get("slug") is not None else item.get("id")
+        slug = str(raw_slug or "").strip()
+        if not slug:
+            continue
         location = str(item.get("location") or item.get("city") or "")
         remote = bool(item.get("remote") or "remote" in location.lower())
-        fallback_url = f"https://{slug_company}.recruitee.com/o/{slug}"
+        fallback_url = (
+            f"https://{slug_company}.recruitee.com/o/{slug}"
+            if _is_safe_path_segment(slug)
+            else f"https://{slug_company}.recruitee.com"
+        )
         records.append(JobRecord(
             source="recruitee",
             external_id=slug,
@@ -366,13 +443,14 @@ def smartrecruiters_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]
     url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
     response = _safe_httpx_get(url, timeout=timeout, headers={"Accept": "application/json"})
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="smartrecruiters")
     items = payload.get("content", []) if isinstance(payload, dict) else []
     records: list[JobRecord] = []
     for item in items:
         if not isinstance(item, dict):
             continue
-        ext_id = str(item.get("id") or item.get("uuid") or "")
+        raw_id = item.get("id") if item.get("id") is not None else item.get("uuid")
+        ext_id = str(raw_id or "").strip()
         if not ext_id:
             continue
         loc_obj = item.get("location") if isinstance(item.get("location"), dict) else {}
@@ -380,7 +458,11 @@ def smartrecruiters_jobs(company: str, timeout: float = 30.0) -> list[JobRecord]
         location = ", ".join(loc_parts)
         is_remote = bool(loc_obj.get("remote")) or "remote" in location.lower()
         comp_name = str((item.get("company") or {}).get("name") or company) if isinstance(item.get("company"), dict) else company
-        fallback_url = f"https://jobs.smartrecruiters.com/{slug}/{ext_id}"
+        fallback_url = (
+            f"https://jobs.smartrecruiters.com/{slug}/{ext_id}"
+            if _is_safe_path_segment(ext_id)
+            else f"https://jobs.smartrecruiters.com/{slug}"
+        )
         posting_url = _safe_public_url(item.get("postingUrl"), fallback_url)
         job_ad = item.get("jobAd") if isinstance(item.get("jobAd"), dict) else {}
         sections = job_ad.get("sections") if isinstance(job_ad.get("sections"), dict) else {}
@@ -419,7 +501,7 @@ def generic_feed_jobs(feed_url: str, timeout: float = 30.0) -> list[JobRecord]:
         allow_loopback_http=True,
     )
     response.raise_for_status()
-    payload = response.json()
+    payload = _decode_json_payload(response, source="generic")
     if isinstance(payload, list):
         items = payload
     elif isinstance(payload, dict):
@@ -486,11 +568,14 @@ def _fetch_workday_detail(
     timeout: float,
 ) -> tuple[dict[str, Any], bool]:
     """Best-effort fetch of Workday CXS job detail. Returns ``(info_dict, rate_limited)``."""
-    if not ext_path.startswith("/") or ext_path.startswith("//"):
+    if not _is_safe_rel_path(ext_path):
         return {}, False
-    detail_url = f"https://{tenant}.{cluster}.myworkdayjobs.com/wday/cxs/{tenant}/{site}{ext_path}"
+    expected_host = f"{tenant}.{cluster}.myworkdayjobs.com".lower()
+    detail_url = f"https://{expected_host}/wday/cxs/{tenant}/{site}{ext_path}"
     try:
         validate_public_https_url(detail_url)
+        if (urlsplit(detail_url).hostname or "").lower() != expected_host:
+            return {}, False
         resp = _safe_httpx_get(detail_url, timeout=timeout, headers=_WORKDAY_HEADERS, max_redirects=0)
         if resp.status_code == 429:
             return {}, True
@@ -548,10 +633,7 @@ def workday_jobs(
             ext_id = bullets[0] if bullets else ext_path
             if not ext_id or ext_id in seen_ids:
                 continue
-            if ext_path.startswith("/") and not ext_path.startswith("//"):
-                job_url = f"{base_url}{ext_path}"
-            else:
-                job_url = base_url
+            job_url = f"{base_url}{ext_path}" if _is_safe_rel_path(ext_path) else base_url
             try:
                 validate_public_https_url(job_url)
             except RedirectOriginError:
@@ -562,7 +644,7 @@ def workday_jobs(
             remote_type = str(item.get("remoteType") or "").strip()
             description = " | ".join(x for x in [title, location, *bullets] if x)
 
-            if fetch_details and not detail_rate_limited and ext_path.startswith("/") and not ext_path.startswith("//"):
+            if fetch_details and not detail_rate_limited and _is_safe_rel_path(ext_path):
                 if query_delay > 0:
                     time.sleep(min(0.15, query_delay))
                 info, detail_rate_limited = _fetch_workday_detail(tenant, cluster, site, ext_path, timeout)
@@ -624,22 +706,32 @@ def adzuna_jobs(
     for idx, term in enumerate(query_list):
         if idx > 0 and query_delay > 0:
             time.sleep(query_delay)
-        resp = _safe_httpx_get(
-            f"https://api.adzuna.com/v1/api/jobs/{cc}/search/1",
-            params={
-                "app_id": app_id,
-                "app_key": app_key,
-                "what": term,
-                "results_per_page": results_per_page,
-                "content-type": "application/json",
-            },
-            timeout=timeout,
-            headers={"Accept": "application/json"},
-        )
-        if resp.status_code == 429 and records:
-            logger.warning("Adzuna %s rate-limited (429) on query %r; keeping %d records", cc, term, len(records))
-            break
-        resp.raise_for_status()
+        try:
+            resp = _safe_httpx_get(
+                f"https://api.adzuna.com/v1/api/jobs/{cc}/search/1",
+                params={
+                    "app_id": app_id,
+                    "app_key": app_key,
+                    "what": term,
+                    "results_per_page": results_per_page,
+                    "content-type": "application/json",
+                },
+                timeout=timeout,
+                headers={"Accept": "application/json"},
+                max_redirects=0,
+            )
+            if resp.status_code == 429 and records:
+                logger.warning("Adzuna %s rate-limited (429) on query %r; keeping %d records", cc, term, len(records))
+                break
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise httpx.HTTPStatusError(
+                _sanitize_error_text(exc),
+                request=exc.request,
+                response=exc.response,
+            ) from None
+        except httpx.RequestError as exc:
+            raise httpx.RequestError(_sanitize_error_text(exc), request=exc.request) from None
         payload = _decode_json_payload(resp, source="adzuna")
         raw_results = payload.get("results", []) if isinstance(payload, dict) else []
         if not isinstance(raw_results, list):
@@ -763,7 +855,8 @@ def discover_run(
                 sleep_fn=sleep_fn,
             )
         except SOURCE_FAILURES as exc:
-            message = f"{source}:{board}: {type(exc).__name__}: {exc}"
+            safe_exc = _sanitize_error_text(exc)
+            message = f"{source}:{board}: {type(exc).__name__}: {safe_exc}"
             logger.warning("discovery failed for %s", message)
             run.errors.append(message)
             if db is not None:
@@ -775,7 +868,7 @@ def discover_run(
                     "discover",
                     retryable=retryable,
                     now=now,
-                    normalized_error=f"{type(exc).__name__}: {exc}",
+                    normalized_error=f"{type(exc).__name__}: {safe_exc}",
                 )
                 advance_cursor(db, cursor_key, success=False, now=now)
             continue

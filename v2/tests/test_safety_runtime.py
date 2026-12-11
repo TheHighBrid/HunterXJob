@@ -306,3 +306,41 @@ def test_evidence_rejects_unsafe_url_schemes_whitespace_ids_and_negative_markers
         candidate_id=None,
         final_url=None,
     ) is False
+
+
+def test_cli_autonomous_live_gate_and_profile_symlink_guards(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app import cli
+    from app import db as app_db
+    from app.flags import ensure_flags, is_enabled
+
+    db_path = tmp_path / "cli_safety.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session() as s:
+        ensure_flags(s)
+
+    settings = Settings(_env_file=None, database_file=str(db_path), allow_live_submission=False, application_mode="dry_run")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(app_db, "SessionLocal", Session)
+    monkeypatch.setattr(app_db, "init_db", lambda: None)
+
+    assert cli.main(["autonomous-run", "--live"]) == 1
+    with Session() as s:
+        assert is_enabled(s, "allow_live_submission") is False
+
+    real_yaml = tmp_path / "real.yaml"
+    real_yaml.write_text("contact:\n  first_name: Avery\n", encoding="utf-8")
+    link_yaml = tmp_path / "link.yaml"
+    link_yaml.symlink_to(real_yaml)
+    assert cli.main(["profile", "import", str(link_yaml)]) == 1
+    assert cli.main(["autonomous-run", "--profile", str(link_yaml)]) == 1
+
+    desc = tmp_path / "desc.txt"
+    desc.write_text("Fraud analyst role", encoding="utf-8")
+    desc_link = tmp_path / "desc-link.txt"
+    desc_link.symlink_to(desc)
+    assert cli.main(["materials", "preview", "--title", "Fraud Analyst", "--description-file", str(desc_link)]) == 1

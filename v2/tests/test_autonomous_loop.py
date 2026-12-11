@@ -485,6 +485,7 @@ def test_api_autonomous_run_respects_live_and_headed_query_params(monkeypatch, t
     KEY = "k" * 40
     db_path = tmp_path / "api_loop.db"
     settings = Settings(
+        _env_file=None,
         api_key=KEY,
         database_file=str(db_path),
         allow_live_submission=False,
@@ -551,6 +552,7 @@ def test_api_autonomous_run_respects_live_and_headed_query_params(monkeypatch, t
 
         # 2. Unlock locally -> ?live=false forces dry-run; omitted defaults to live=True
         settings.allow_live_submission = True
+        settings.application_mode = "autonomous"
         with Session() as s:
             set_flag(s, "allow_live_submission", True)
 

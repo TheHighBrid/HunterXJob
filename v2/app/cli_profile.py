@@ -40,11 +40,15 @@ def _fail(message: str) -> int:
 
 
 def _profile_import(args: argparse.Namespace) -> int:
-    from app.profile import ProfileError, import_profile_document, parse_profile_text
+    from app.profile import MAX_IMPORT_BYTES, ProfileError, import_profile_document, parse_profile_text
 
     path = Path(args.file)
+    if path.is_symlink():
+        return _fail(f"import failed: refusing symlinked profile file {path}")
     fmt = "json" if path.suffix.lower() == ".json" else "yaml"
     try:
+        if path.is_file() and path.stat().st_size > MAX_IMPORT_BYTES:
+            return _fail(f"import failed: profile file exceeds {MAX_IMPORT_BYTES} bytes")
         document = parse_profile_text(path.read_text(encoding="utf-8"), fmt)
         with _session() as db:
             result = import_profile_document(db, document, origin=path.name)
@@ -150,11 +154,18 @@ def _materials_decide(args: argparse.Namespace, approve: bool) -> int:
 def _materials_preview(args: argparse.Namespace) -> int:
     """Build a résumé + cover letter for a hypothetical job from the verified profile (files only, nothing stored)."""
     from app.materials import JobContext, build_cover_letter, build_resume, cover_letter_text, resume_text
-    from app.profile import readiness, verified_profile
+    from app.profile import MAX_IMPORT_BYTES, readiness, verified_profile
     from app.render import render_docx_bytes, render_pdf_bytes, write_file
     from app.truth_guard import check_cover_letter, check_resume
 
-    description = Path(args.description_file).read_text(encoding="utf-8") if args.description_file else ""
+    description = ""
+    if args.description_file:
+        desc_path = Path(args.description_file)
+        if desc_path.is_symlink():
+            return _fail(f"preview failed: refusing symlinked description file {desc_path}")
+        if desc_path.is_file() and desc_path.stat().st_size > MAX_IMPORT_BYTES:
+            return _fail(f"preview failed: description file exceeds {MAX_IMPORT_BYTES} bytes")
+        description = desc_path.read_text(encoding="utf-8")
     job = JobContext(title=args.title, company=args.company, description=description)
     with _session() as db:
         profile = verified_profile(db)

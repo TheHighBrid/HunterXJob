@@ -189,10 +189,16 @@ def material_file(material_id: str, fmt: Literal["pdf", "docx"], db: DbSession, 
     except MaterialsError as exc:
         raise _http(exc) from exc
     raw = row.pdf_path if fmt == "pdf" else row.docx_path
+    raw_path = Path(raw).expanduser() if raw else None
     root = Path(current.materials_dir).expanduser().resolve()
-    path = Path(raw).resolve() if raw else None
-    if path is None or not path.is_file() or not path.is_relative_to(root):
+    path = raw_path.resolve() if raw_path is not None else None
+    if raw_path is None or raw_path.is_symlink() or path is None or not path.is_file() or not path.is_relative_to(root):
         raise HTTPException(404, f"no {fmt} file for this material")
+    cursor = root
+    for part in path.relative_to(root).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise HTTPException(404, f"no {fmt} file for this material")
     media = "application/pdf" if fmt == "pdf" else (
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     return FileResponse(path, media_type=media, filename=path.name)

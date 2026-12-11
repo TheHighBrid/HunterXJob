@@ -135,3 +135,25 @@ def test_review_task_approval_approves_pending_drafts(env):
     assert body["action"] == "approve_application" and body["job_stage"] == "ready_to_apply" and body["submitted"] is False
     statuses = {item["kind"]: item["status"] for item in client.get(f"/api/jobs/{job_id}/materials", headers=AUTH).json()["items"]}
     assert statuses == {"resume": "approved", "cover_letter": "approved"}
+
+
+def test_material_file_download_rejects_symlinks(env):
+    from pathlib import Path
+
+    from app.models import ApplicationMaterial
+
+    client, job_id = env["client"], env["job_id"]
+    _import(client, verified=True)
+    generated = client.post(f"/api/jobs/{job_id}/materials/generate", headers=AUTH).json()
+    resume_id = next(item["id"] for item in generated["items"] if item["kind"] == "resume")
+
+    with env["Session"]() as db:
+        row = db.get(ApplicationMaterial, resume_id)
+        original = Path(row.pdf_path)
+        symlink_path = original.with_name("symlink-resume.pdf")
+        symlink_path.symlink_to(original)
+        row.pdf_path = str(symlink_path)
+        db.commit()
+
+    resp = client.get(f"/api/materials/{resume_id}/file/pdf", headers=AUTH)
+    assert resp.status_code == 404

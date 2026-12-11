@@ -91,6 +91,7 @@ def _cmd_autonomous_run(args: argparse.Namespace) -> int:
 
     from app.autonomous_loop import AutonomousConfig, AutonomousRunner
     from app.db import SessionLocal, init_db
+    from app.profile import MAX_IMPORT_BYTES
     from app.runtime_settings import apply_stored_overrides
 
     init_db()
@@ -100,14 +101,29 @@ def _cmd_autonomous_run(args: argparse.Namespace) -> int:
     profile_data = None
     if getattr(args, "profile", None):
         profile_path = Path(args.profile)
+        if profile_path.is_symlink():
+            print(f"refusing symlinked profile file: {profile_path}", file=sys.stderr)
+            return 1
         if profile_path.is_file():
-            profile_data = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
+            if profile_path.stat().st_size > MAX_IMPORT_BYTES:
+                print(f"profile file exceeds {MAX_IMPORT_BYTES} bytes: {profile_path}", file=sys.stderr)
+                return 1
+            loaded = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
+            if loaded is not None and not isinstance(loaded, dict):
+                print("profile YAML must contain a top-level mapping", file=sys.stderr)
+                return 1
+            profile_data = loaded
 
-    is_live = bool(getattr(args, "live", False)) or (
-        bool(settings.allow_live_submission) and settings.application_mode == "autonomous"
-    )
+    want_live = bool(getattr(args, "live", False))
+    env_allows_live = bool(settings.allow_live_submission) and settings.application_mode == "autonomous"
+    if want_live and not env_allows_live:
+        print(
+            "refusing --live: requires ALLOW_LIVE_SUBMISSION=true and APPLICATION_MODE=autonomous",
+            file=sys.stderr,
+        )
+        return 1
+    is_live = env_allows_live
     if is_live:
-        settings.allow_live_submission = True
         with SessionLocal() as db:
             from app.flags import set_flag
             set_flag(db, "allow_live_submission", True, "enabled via CLI / environment")
@@ -200,6 +216,9 @@ def openapi_text() -> str:
 def _cmd_openapi(args: argparse.Namespace) -> int:
     text = openapi_text()
     target = Path(args.output) if args.output else OPENAPI_SNAPSHOT
+    if target.is_symlink():
+        print(f"refusing symlinked openapi target: {target}", file=sys.stderr)
+        return 1
     if args.check:
         if not target.is_file() or target.read_text(encoding="utf-8") != text:
             print(f"{target} is out of date; run: ./hunterx openapi", file=sys.stderr)
@@ -216,6 +235,9 @@ def _cmd_certify(args: argparse.Namespace) -> int:
 
     db_path = Path(args.db) if getattr(args, "db", None) else DEFAULT_DB_PATH
     output_path = Path(args.output) if getattr(args, "output", None) else DEFAULT_DOSSIER_PATH
+    if db_path.is_symlink() or output_path.is_symlink():
+        print("refusing symlinked database or dossier path", file=sys.stderr)
+        return 1
     dossier = build_certification_dossier(db_path=db_path, output_path=output_path)
 
     print("\n" + "=" * 68)

@@ -364,6 +364,49 @@ def test_cover_letter_llm_fabrication_is_rejected(profile):
     assert report["status"] == "rejected" and result is letter
 
 
+def test_material_llm_rejects_oversized_redirects_and_redacts_query_urls(monkeypatch, profile):
+    import httpx
+
+    from app.material_llm import MAX_LLM_RESPONSE_BYTES, OllamaClient, OpenAICompatibleClient
+
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            content=b'{"response": "' + b"a" * MAX_LLM_RESPONSE_BYTES + b'"}',
+            request=httpx.Request("POST", url),
+        ),
+    )
+    ollama = OllamaClient("http://127.0.0.1:11434", "llama3.2:3b", 5.0)
+    with pytest.raises(ValueError, match="exceeded"):
+        ollama.complete("hi")
+
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: httpx.Response(302, headers={"Location": "https://evil.example"}, request=httpx.Request("POST", url)),
+    )
+    openai = OpenAICompatibleClient("https://api.openai.com/v1", "gpt-4o-mini", "sk-test", 5.0)
+    with pytest.raises(ValueError, match="redirected"):
+        openai.complete("hi")
+
+    class QueryLeakClient:
+        name = "leak"
+
+        def complete(self, prompt: str) -> str:
+            raise ValueError("failed calling https://llm.example/v1/chat?api_key=secret-token")
+
+    doc = _resume(profile)
+    same, report = reword_resume(doc, profile, QueryLeakClient())
+    assert same is doc and report["status"] == "error"
+    assert "secret-token" not in report["error"] and "[REDACTED]" in report["error"]
+
+    empty_letter = {"paragraphs": []}
+    out_letter, empty_report = reword_cover_letter(empty_letter, profile, QueryLeakClient(), JOB.text)
+    assert out_letter is empty_letter and empty_report == {"status": "nothing_to_reword"}
+
+
 # --------------------------------------------------------------------- rendering
 
 

@@ -44,7 +44,13 @@ from app.lever_form import LEVER_API_HOST, USER_AGENT, lever_ref_for_job
 from app.liveness import Liveness, classify_liveness
 from app.models import Job, LivenessCheck, PipelineStage, ReviewTask
 from app.recruitee_form import RECRUITEE_HOST_SUFFIX, recruitee_ref_for_job
-from app.redirect_validator import RedirectOriginError, safe_https_get, validate_public_https_url
+from app.redirect_validator import (
+    RedirectOriginError,
+    extract_public_https_host,
+    host_matches_domain,
+    safe_https_get,
+    validate_public_https_url,
+)
 from app.review_queue import open_task
 from app.smartrecruiters_form import smartrecruiters_ref_for_job
 from app.workable_form import WORKABLE_HOST, workable_ref_for_job
@@ -101,6 +107,8 @@ def _transient(status: int) -> Observation:
 
 
 def _json_probe(http: httpx.Client, url: str, host: str) -> Observation:
+    if getattr(http, "follow_redirects", False):
+        return Observation(UNKNOWN, "refused", None, "refusing redirect-following liveness client")
     request = http.build_request("GET", url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
     if (
         request.method != "GET"
@@ -132,6 +140,8 @@ def _json_probe(http: httpx.Client, url: str, host: str) -> Observation:
 
 
 def _workday_probe(http: httpx.Client, ref: WorkdayJobRef) -> Observation:
+    if getattr(http, "follow_redirects", False):
+        return Observation(UNKNOWN, "refused", None, "refusing redirect-following liveness client")
     cxs_url = ref.cxs_job_url
     try:
         validate_public_https_url(cxs_url)
@@ -160,8 +170,8 @@ def _workday_probe(http: httpx.Client, ref: WorkdayJobRef) -> Observation:
     return Observation(UNKNOWN, "unexpected_payload", 200, "Workday CXS answered without jobPostingInfo")
 
 
-def _ashby_probe(http: httpx.Client, job: Job) -> Observation:
-    ref = ashby_ref_for_job(job)
+def _ashby_probe(http: httpx.Client, job: Job, *, ref: Any = None) -> Observation:
+    ref = ref if ref is not None else ashby_ref_for_job(job)
     if ref is None:
         return Observation(UNKNOWN, "unidentified", None, "could not identify the Ashby posting")
     try:
@@ -210,14 +220,16 @@ def probe_posting(job: Job, *, client: httpx.Client | None = None, timeout: floa
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
-        greenhouse = ref_for_job(job) if job.source == "greenhouse" or "greenhouse" in (job.url or "") else None
+        greenhouse = ref_for_job(job)
         if greenhouse is not None:
             return _json_probe(http, greenhouse.api_url, httpx.URL(api_base()).host)
         lever = lever_ref_for_job(job)
         if lever is not None:
             return _json_probe(http, lever.api_url, LEVER_API_HOST)
-        if job.source == "ashby" or "ashbyhq.com" in (job.url or ""):
-            return _ashby_probe(http, job)
+        ashby = ashby_ref_for_job(job)
+        url_host = extract_public_https_host(job.url or "") or ""
+        if ashby is not None or job.source == "ashby" or host_matches_domain(url_host, "ashbyhq.com"):
+            return _ashby_probe(http, job, ref=ashby)
         workable = workable_ref_for_job(job)
         if workable is not None:
             return _json_probe(http, workable.api_url, WORKABLE_HOST)
@@ -234,8 +246,10 @@ def probe_posting(job: Job, *, client: httpx.Client | None = None, timeout: floa
         if workday is not None and workday.posting_id != "job":
             return _workday_probe(http, workday)
         return _page_probe(http, job)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         return Observation(UNKNOWN, "network_error", None, f"{exc.__class__.__name__}: {exc}"[:300])
+    except (RedirectOriginError, ValueError) as exc:
+        return Observation(UNKNOWN, "refused", None, str(exc)[:300])
     finally:
         if owns_client:
             http.close()
@@ -344,7 +358,12 @@ def ensure_live(db: Session, settings: Settings, job: Job, *, action: str,
     max_age = (timedelta(hours=settings.liveness_max_age_prepare_hours) if action == "prepare"
                else timedelta(minutes=settings.liveness_max_age_dry_run_minutes))
     checked = _utc(job.liveness_checked_at)
-    if job.liveness == LIVE and checked is not None and now - checked <= max_age:
+    if (
+        job.stage != PipelineStage.closed.value
+        and job.liveness == LIVE
+        and checked is not None
+        and now - checked <= max_age
+    ):
         return LivenessDecision(True, LIVE, "cached", "recently confirmed live")
     check = check_job(db, settings, job, CheckContext(f"pre_{action}", ctx.probe if ctx else None, now))
     if check.outcome == LIVE:

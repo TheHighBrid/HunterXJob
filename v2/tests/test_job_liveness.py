@@ -372,3 +372,42 @@ def test_dry_run_refuses_linked_duplicates():
     db.commit()
     with pytest.raises(RuntimeError, match="duplicate of"):
         execute_apply(db, _settings(), application.id)
+
+
+def test_liveness_url_routing_invalid_url_redirect_client_and_closed_cache():
+    # 1. Generic URL mentioning ashbyhq.com in query falls back to _page_probe instead of failing as Ashby
+    generic_job = _job(
+        _db(),
+        source="generic",
+        board="careers",
+        external_id="1",
+        url="https://careers.example.com/jobs/1?via=ashbyhq.com",
+    )
+    obs = probe_posting(generic_job, client=_client(lambda r: httpx.Response(200, text="<button>Apply now</button>")))
+    assert (obs.outcome, obs.signal) == (LIVE, "page_apply_markers")
+
+    # 2. Malformed URL (InvalidURL / RedirectOriginError) returns UNKNOWN instead of raising
+    bad_url_job = _job(_db(), source="generic", board="x", external_id="2", url="https://[invalid-host/job")
+    bad_obs = probe_posting(bad_url_job, client=_client(lambda r: httpx.Response(200)))
+    assert bad_obs.outcome == UNKNOWN
+
+    # 3. Redirect-following client is refused in JSON/Workday probes
+    redirect_client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"id": 101})), follow_redirects=True)
+    refused = probe_posting(_job(_db()), client=redirect_client)
+    assert (refused.outcome, refused.signal) == (UNKNOWN, "refused")
+
+    # 4. ensure_live never returns cached allowed=True when job stage is closed
+    db = _db()
+    settings = _settings()
+    closed_job = _job(db, PipelineStage.closed)
+    closed_job.liveness = LIVE
+    closed_job.liveness_checked_at = T0
+    db.commit()
+    decision = ensure_live(
+        db,
+        settings,
+        closed_job,
+        action="dry_run",
+        ctx=CheckContext(probe=lambda item: GONE_OBS, now=T0 + timedelta(minutes=1)),
+    )
+    assert decision.allowed is False

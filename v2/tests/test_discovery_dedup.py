@@ -663,3 +663,102 @@ def test_workday_detail_enrichment_rate_limit_and_negated_remote(monkeypatch):
     oversized_rows = workday_jobs("bmo:wd3:External", queries=["aml"], query_delay=0.0)
     assert len(oversized_rows) == 1
     assert oversized_rows[0].title == "AML Analyst"
+
+
+def test_discovery_redacts_adzuna_secrets_bounds_payloads_and_sanitizes_ids(monkeypatch):
+    import httpx
+
+    from app.discovery import (
+        MAX_DISCOVERY_BYTES,
+        adzuna_jobs,
+        breezy_jobs,
+        discover_run,
+        greenhouse_jobs,
+        lever_jobs,
+        recruitee_jobs,
+        workable_jobs,
+        workday_jobs,
+    )
+    from app.redirect_validator import RedirectOriginError
+
+    db = _db()
+    adzuna_cred = "test-adzuna-cred-value"
+
+    def fail_adzuna(url, **kwargs):
+        assert kwargs.get("max_redirects") is None or kwargs.get("follow_redirects") is False
+        req = httpx.Request("GET", url, params=kwargs.get("params"))
+        resp = httpx.Response(500, request=req)
+        resp.raise_for_status()
+        return resp
+
+    monkeypatch.setattr(httpx, "get", fail_adzuna)
+    settings = Settings(_env_file=None, adzuna_app_id="my-app-id", adzuna_app_key=adzuna_cred, adzuna_countries="ca")
+    run = discover_run(settings, db=db, max_retries=0)
+    assert run.errors
+    assert adzuna_cred not in run.errors[0]
+    assert "my-app-id" not in run.errors[0]
+    assert "[REDACTED]" in run.errors[0]
+
+    # Adzuna refuses redirects rather than leaking credentials via Location
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, **kwargs: httpx.Response(302, headers={"Location": "https://evil.example/leak"}, request=httpx.Request("GET", url)),
+    )
+    with pytest.raises(RedirectOriginError):
+        adzuna_jobs("ca", "my-app-id", adzuna_cred, queries=["fraud"], query_delay=0.0)
+
+    # Oversized responses fail closed across JSON fetchers
+    oversized = httpx.Response(
+        200,
+        content=b"{}" + b" " * MAX_DISCOVERY_BYTES,
+        request=httpx.Request("GET", "https://boards-api.greenhouse.io"),
+    )
+    monkeypatch.setattr(httpx, "get", lambda url, **kwargs: oversized)
+    for fn in (greenhouse_jobs, lever_jobs, workable_jobs, breezy_jobs, recruitee_jobs):
+        with pytest.raises(ValueError, match="exceeded"):
+            fn("northwind")
+
+    # Empty/None ids are skipped and unsafe ids do not traverse fallback URLs
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            json=[
+                {"id": None, "text": "Skip None"},
+                {"id": "   ", "text": "Skip Blank"},
+                {"id": "../admin?x=1", "text": "Keep Id Safe Url"},
+            ],
+            request=httpx.Request("GET", url),
+        ),
+    )
+    lever_rows = lever_jobs("northwind")
+    assert len(lever_rows) == 1
+    assert lever_rows[0].url == "https://jobs.lever.co/northwind"
+
+    # Workday rejects traversal/query in externalPath for job_url and skips detail GET
+    detail_gets = []
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            json={
+                "jobPostings": [
+                    {
+                        "title": "Fraud Analyst",
+                        "externalPath": "/job/../admin?leak=1",
+                        "locationsText": "Ottawa",
+                        "bulletFields": ["R9"],
+                    }
+                ]
+            },
+            request=httpx.Request("POST", url),
+        ),
+    )
+    monkeypatch.setattr(httpx, "get", lambda url, **kwargs: detail_gets.append(url) or oversized)
+    wd_rows = workday_jobs("bmo:wd3:External", queries=["fraud"], query_delay=0.0)
+    assert len(wd_rows) == 1
+    assert wd_rows[0].url == "https://bmo.wd3.myworkdayjobs.com/External"
+    assert detail_gets == []

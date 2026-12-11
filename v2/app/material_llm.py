@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 from typing import Any, Protocol
 
 import httpx
@@ -27,6 +28,8 @@ from app.redirect_validator import RedirectOriginError, validate_public_https_ur
 from app.truth_guard import check_cover_letter, check_resume
 
 logger = logging.getLogger(__name__)
+MAX_LLM_RESPONSE_BYTES = 1_000_000
+_URL_QUERY_RE = re.compile(r"(https?://[^\s?'\"#]+)\?[^\s'\"]+", re.IGNORECASE)
 
 _RULES = (
     "Rewrite each item for clarity and concision. Hard rules: keep the same meaning; do not add any fact, "
@@ -40,6 +43,33 @@ class LLMClient(Protocol):
     name: str
 
     def complete(self, prompt: str) -> str: ...
+
+
+def _decode_llm_json(response: httpx.Response, provider: str) -> dict[str, Any]:
+    if response.is_redirect:
+        raise ValueError(f"{provider} redirected the request (HTTP {response.status_code})")
+    response.raise_for_status()
+    headers = getattr(response, "headers", None)
+    if headers is not None and hasattr(headers, "get"):
+        raw_len = headers.get("content-length")
+        if raw_len is not None:
+            try:
+                content_length = int(raw_len)
+            except (TypeError, ValueError):
+                content_length = None
+            if content_length is not None and content_length > MAX_LLM_RESPONSE_BYTES:
+                raise ValueError(f"{provider} response exceeded {MAX_LLM_RESPONSE_BYTES} bytes")
+    content = getattr(response, "content", None)
+    if isinstance(content, (bytes, bytearray)) and len(content) > MAX_LLM_RESPONSE_BYTES:
+        raise ValueError(f"{provider} response exceeded {MAX_LLM_RESPONSE_BYTES} bytes")
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError(f"{provider} response must be a JSON object")
+    return data
+
+
+def _sanitize_error(exc: BaseException) -> str:
+    return _URL_QUERY_RE.sub(r"\1?[REDACTED]", f"{exc.__class__.__name__}: {exc}")[:300]
 
 
 class OllamaClient:
@@ -57,8 +87,8 @@ class OllamaClient:
             timeout=self.timeout,
             follow_redirects=False,
         )
-        response.raise_for_status()
-        return str(response.json().get("response", ""))
+        data = _decode_llm_json(response, "ollama")
+        return str(data.get("response", ""))
 
 
 class OpenAICompatibleClient:
@@ -78,8 +108,8 @@ class OpenAICompatibleClient:
             timeout=self.timeout,
             follow_redirects=False,
         )
-        response.raise_for_status()
-        return str(response.json()["choices"][0]["message"]["content"])
+        data = _decode_llm_json(response, "openai")
+        return str(data["choices"][0]["message"]["content"])
 
 
 def llm_client(settings: Settings) -> LLMClient | None:
@@ -148,7 +178,7 @@ def reword_resume(doc: dict[str, Any], profile: VerifiedProfile, client: LLMClie
     try:
         candidate = _apply_resume(doc, _ask(client, items))
     except _FAILURES as exc:
-        return doc, {"status": "error", "llm": client.name, "error": f"{exc.__class__.__name__}: {exc}"[:300]}
+        return doc, {"status": "error", "llm": client.name, "error": _sanitize_error(exc)}
     violations = check_resume(candidate, profile)
     if violations:
         return doc, {"status": "rejected", "llm": client.name, "violations": violations[:20]}
@@ -160,10 +190,12 @@ def reword_cover_letter(doc: dict[str, Any], profile: VerifiedProfile, client: L
     if client is None:
         return doc, {"status": "disabled"}
     items = {f"p{index}": paragraph["text"] for index, paragraph in enumerate(doc["paragraphs"])}
+    if not items:
+        return doc, {"status": "nothing_to_reword"}
     try:
         reworded = _ask(client, items)
     except _FAILURES as exc:
-        return doc, {"status": "error", "llm": client.name, "error": f"{exc.__class__.__name__}: {exc}"[:300]}
+        return doc, {"status": "error", "llm": client.name, "error": _sanitize_error(exc)}
     candidate = copy.deepcopy(doc)
     for index, paragraph in enumerate(candidate["paragraphs"]):
         paragraph["text"] = reworded[f"p{index}"]
