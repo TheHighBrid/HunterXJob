@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden CLI entrypoints, atomic file rendering & fixture reports, smoke/dryrun scripts, dashboard safety/accuracy, and extension worker/options",
+  "active_task": "Harden browser extension PII isolation, Truth Guard fail-closed coverage, DOM/React form controls, and popup/HUD/options reliability",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/cli-render-dashboard-scripts-extension-safety",
-  "commit": "9b9509b401bfe9541b28a2d64b5c0bee0c391ab0",
-  "description": "Hardened cli.py (--profile fail-closed & YAML/bounds validation, symlink/atomic openapi writes, backup --keep >= 1 validation), cli_profile.py (non-UTF8/OSError handling, symlinked output dir & missing/symlinked description file guards), render.py (symlinked parent guard & mkstemp 0o600 atomic write_file), fixture_answer_coverage.py & fixture_answer_gaps.py (symlink-safe atomic JSON writes), scripts/run_dryrun_units.py & scripts/greenhouse_smoke.py (symlink/size/type/pause guards & atomic writes), dashboard_template.py (kill-switch disarm confirmation & note field, res.ok check in applyDirect, accurate badge-ledger-count), and extension/ (service_worker removeAll & injectable URL guard, options.js sensitive masking).",
-  "started_at": "2026-12-11T00:12:00-05:00",
-  "last_updated": "2026-12-11T00:26:00-05:00",
+  "branch": "fix/extension-pii-truthguard-dom-hud-safety",
+  "commit": "ee7d3546b01736328ef56bf27004398a6c9b897b",
+  "description": "Removed web-accessible exposure of extension/data/* in manifest.json, normalized trailing-dot loopback hosts in daemon_url.js, scoped daemon bundle sync in content.js to job/form pages and rejected tab-originated runtime control messages, expanded Truth Guard & sensitive/French EEO blocks and added React <select>/combobox/date/search/checkbox hardening in autofill_engine.js, fixed position:fixed modal detection and company selector precision in detectors.js, and hardened popup.js, options.js, and floating_hud.js error handling and viewport clamping.",
+  "started_at": "2026-12-11T00:38:00-05:00",
+  "last_updated": "2026-12-11T00:46:53-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-11T00:12:00-05:00",
-      "note": "Created branch fix/cli-render-dashboard-scripts-extension-safety from 590dbec and audited cli.py, cli_profile.py, render.py, fixture_answer_coverage.py, fixture_answer_gaps.py, scripts/run_dryrun_units.py, scripts/greenhouse_smoke.py, dashboard_template.py, and extension/."
+      "timestamp": "2026-12-11T00:38:00-05:00",
+      "note": "Created branch fix/extension-pii-truthguard-dom-hud-safety from f19f0ab and audited extension/manifest.json, content/{daemon_url,detectors,autofill_engine,floating_hud,content}.js, popup/popup.js, and options/options.js."
     },
     {
-      "timestamp": "2026-12-11T00:26:00-05:00",
-      "note": "Landed 9b9509b on fix/cli-render-dashboard-scripts-extension-safety with regression tests across test_materials.py, test_profile.py, test_fixture_answer_coverage.py, test_dryrun_new_units.py, test_dashboard_api.py, and test_extension_safety_and_parity.py. Verified ruff check v2/ (All checks passed!), compileall, targeted suite (194 passed), and full v2 pytest suite (1004 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-11T00:46:53-05:00",
+      "note": "Landed ee7d354 on fix/extension-pii-truthguard-dom-hud-safety with regression tests in test_extension_safety_and_parity.py. Verified node -c across all extension/*.js, ruff check v2/ (All checks passed!), python -m compileall, targeted suite (50 passed), and full v2 pytest suite (1006 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
