@@ -160,8 +160,18 @@ def health(request: Request, db: DbSession, current: CurrentSettings) -> dict[st
         "open_review_tasks": db.execute(select(func.count(ReviewTask.id)).where(ReviewTask.status == "open")).scalar_one(),
         "flags": snapshot(db),
         "ai": LocalAI(current).health(),
-        "resume_loaded": RESUME_FACTS_PATH.exists(),
+        "resume_loaded": RESUME_FACTS_PATH.is_file() and not RESUME_FACTS_PATH.is_symlink(),
     }
+
+
+ALLOWED_KERNEL_PROJECTS = frozenset({"hunterxjob", "allo", "fidelis", "pedit", "agent_gang"})
+
+
+def _validated_kernel_project(project: str) -> str:
+    norm = (project or "").strip().lower()
+    if norm not in ALLOWED_KERNEL_PROJECTS:
+        raise HTTPException(status_code=400, detail=f"unsupported project: {project}")
+    return norm
 
 
 @api.get("/api/agent/champion")
@@ -174,6 +184,7 @@ def get_agent_champion(
 
     from improvement_kernel.storage.db import get_current_champion
 
+    project = _validated_kernel_project(project)
     champion = get_current_champion(db, project=project)
     config_dict = {}
     if champion.harness_config_json:
@@ -246,6 +257,9 @@ async def record_telemetry_trace(
     project: str = "allo",
 ) -> dict[str, object]:
     """Receive and evaluate live conversation telemetry traces emitted by client apps."""
+    from app.diagnostics import scrub_pii
+
+    project = _validated_kernel_project(project)
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
@@ -296,7 +310,7 @@ async def record_telemetry_trace(
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("Error evaluating incoming telemetry trace for %s: %s", project, exc)
-        return {"status": "error", "project": project, "message": str(exc)}
+        return {"status": "error", "project": project, "message": scrub_pii(str(exc))[:200]}
 
 
 

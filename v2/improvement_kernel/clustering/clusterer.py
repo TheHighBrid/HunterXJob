@@ -43,12 +43,15 @@ def cluster_run_failure(
     ).scalar_one_or_none()
 
     if cluster:
-        cluster.occurrences_count += 1
-        run_ids = []
+        run_ids: list[str] = []
         with contextlib.suppress(json.JSONDecodeError, TypeError):
-            run_ids = json.loads(cluster.example_run_ids_json)
-        if run_id not in run_ids:
-            run_ids.append(run_id)
+            loaded = json.loads(cluster.example_run_ids_json)
+            if isinstance(loaded, list):
+                run_ids = [str(item) for item in loaded]
+        if run_id in run_ids:
+            return cluster
+        cluster.occurrences_count += 1
+        run_ids.append(run_id)
         cluster.example_run_ids_json = json.dumps(run_ids[-10:])
         session.commit()
     else:
@@ -86,6 +89,8 @@ def cluster_run_failure(
 
 def _record_replay_case(run: Any, diagnosis: Any, target_path: Path) -> None:
     """Append a regression replay case to target_path."""
+    if target_path.parent.is_symlink() or target_path.is_symlink():
+        raise ValueError(f"refusing symlinked replay cases path: {target_path}")
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
     replay_entry = {

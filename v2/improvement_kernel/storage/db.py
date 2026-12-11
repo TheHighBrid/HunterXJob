@@ -36,7 +36,7 @@ def get_current_champion(session: Session, project: str = "hunterxjob") -> Agent
         .where(AgentVersion.project == project, AgentVersion.status == VersionStatus.champion.value)
         .order_by(AgentVersion.created_at.desc())
     )
-    champion = session.execute(stmt).scalar_one_or_none()
+    champion = session.execute(stmt).scalars().first()
     if champion:
         return champion
 

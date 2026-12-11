@@ -1141,3 +1141,126 @@ def test_autonomous_process_job_fails_closed_on_truth_violations_live_pdf_error_
     assert rec_tg.status == "truth_guard_rejected"
     assert rec_tg.submitted is False
     assert mock_fill.call_count == 0
+
+
+def test_autonomous_blacklist_word_boundary_stage_guards_symlink_and_dry_run_failure(
+    test_db, tmp_path, candidate_profile, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.browser_filler import FormFillResult
+    from app.models import SubmissionEvidence
+
+    # 1. Word-boundary blacklist: "td" blocks "TD Bank" but does NOT block "United Rentals"
+    mock_provider = MagicMock()
+    mock_provider.fetch.return_value = RealForm(
+        platform="greenhouse",
+        source="greenhouse",
+        url="https://boards.greenhouse.io/united/jobs/1",
+        title="Analyst",
+        controls=[FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True)],
+    )
+    monkeypatch.setattr(
+        "app.autonomous_loop.fill_application_form",
+        AsyncMock(
+            return_value=FormFillResult(
+                url="https://boards.greenhouse.io/united/jobs/1",
+                success=False,
+                fields_attempted=1,
+                fields_filled=0,
+                error="Simulated dry-run failure",
+            )
+        ),
+    )
+
+    td_job = Job(
+        id="job-td-1",
+        source="greenhouse",
+        external_id="td-1",
+        url="https://boards.greenhouse.io/td/jobs/1",
+        company="TD Bank",
+        title="AML Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=90.0,
+    )
+    united_job = Job(
+        id="job-united-1",
+        source="greenhouse",
+        external_id="united-1",
+        url="https://boards.greenhouse.io/united/jobs/1",
+        company="United Rentals",
+        title="Risk Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=90.0,
+    )
+    uncertain_job = Job(
+        id="job-uncertain-2",
+        source="greenhouse",
+        external_id="unc-2",
+        url="https://boards.greenhouse.io/safe/jobs/2",
+        company="SafeCo",
+        title="Risk Analyst",
+        stage=PipelineStage.submission_unknown.value,
+        final_score=90.0,
+    )
+    gone_job = Job(
+        id="job-gone-1",
+        source="greenhouse",
+        external_id="gone-1",
+        url="https://boards.greenhouse.io/safe/jobs/3",
+        company="SafeCo",
+        title="Risk Analyst",
+        stage=PipelineStage.ready_to_apply.value,
+        liveness="gone",
+        final_score=90.0,
+    )
+    test_db.add_all([td_job, united_job, uncertain_job, gone_job])
+    test_db.commit()
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None, blacklisted_companies="td"),
+        config=AutonomousConfig(allow_live_submission=False, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+
+    with pytest.raises(RuntimeError, match="blacklisted"):
+        runner.run_job(td_job)
+
+    assert runner.run_job(uncertain_job).status == "duplicate_blocked"
+    assert runner.run_job(gone_job).status == "job_closed"
+
+    # Dry-run failure on United Rentals records review task, event, and evidence
+    rec_fail = runner.run_job(united_job)
+    assert rec_fail.status == "fill_failed"
+    assert rec_fail.submitted is False
+    test_db.refresh(united_job)
+    assert united_job.stage == PipelineStage.needs_review.value
+    open_tasks = test_db.execute(select(ReviewTask).where(ReviewTask.job_id == united_job.id, ReviewTask.status == "open")).scalars().all()
+    assert len(open_tasks) == 1
+    ev = test_db.execute(select(SubmissionEvidence).where(SubmissionEvidence.application_id == united_job.application.id)).scalars().all()
+    assert any(e.kind == "dry_run_review" and not e.sufficient for e in ev)
+
+    # 2. Symlinked artifact directory / resume PDF fails closed without overwriting target
+    outside_target = tmp_path / "outside.pdf"
+    outside_target.write_bytes(b"KEEP_ME")
+    sym_dir = tmp_path / "sym_out"
+    sym_dir.symlink_to(tmp_path)
+    sym_runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=False, profile_data=candidate_profile, output_dir=sym_dir),
+        form_provider=mock_provider,
+    )
+    united_job.stage = PipelineStage.ready_to_apply.value
+    test_db.commit()
+    assert sym_runner.run_job(united_job).status == "fill_failed"
+
+    job_dir = tmp_path / f"job_{united_job.id}"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "tailored_resume.pdf").unlink(missing_ok=True)
+    (job_dir / "tailored_resume.pdf").symlink_to(outside_target)
+    rec_sym_pdf = runner.run_job(united_job)
+    assert rec_sym_pdf.status == "render_failed"
+    assert outside_target.read_bytes() == b"KEEP_ME"
+

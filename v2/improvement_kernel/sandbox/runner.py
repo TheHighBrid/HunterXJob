@@ -45,7 +45,7 @@ class SandboxRunner:
 
     def load_test_cases(self, file_path: str | Path) -> list[dict[str, Any]]:
         path = Path(file_path)
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             return []
         cases: list[dict[str, Any]] = []
         with open(path, encoding="utf-8") as f:

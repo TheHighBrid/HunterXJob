@@ -821,3 +821,43 @@ def test_autonomous_mode_gate_batch_bounds_and_symlink_guards(env, monkeypatch):
     assert captured_live[-1] is True
 
 
+def test_resume_facts_symlink_kernel_project_allowlist_like_escape_and_submission_unknown(env, monkeypatch):
+    from app.resume_facts import read_resume_facts
+    from improvement_kernel.storage.models import AgentVersion
+
+    client = env["client"]
+
+    # 1. Symlinked resume_facts.txt is refused by read_resume_facts and health()
+    outside = env["tmp"] / "secret_facts.txt"
+    outside.write_text("SECRET_DATA", encoding="utf-8")
+    symlink_facts = env["tmp"] / "resume_link.txt"
+    symlink_facts.symlink_to(outside)
+    monkeypatch.setattr(main, "RESUME_FACTS_PATH", symlink_facts)
+    assert read_resume_facts(symlink_facts) == ""
+    health = client.get("/api/health", headers=AUTH).json()
+    assert health["resume_loaded"] is False
+
+    # 2. /api/agent/champion and /api/telemetry/trace reject unsupported projects without DB writes
+    assert client.get("/api/agent/champion?project=rogue_project", headers=AUTH).status_code == 400
+    assert client.post("/api/telemetry/trace?project=rogue_project", headers=AUTH, json={"x": 1}).status_code == 400
+    with env["Session"]() as db:
+        assert db.execute(select(AgentVersion).where(AgentVersion.project == "rogue_project")).scalars().all() == []
+
+    # 3. /api/jobs?q=... escapes SQL LIKE wildcards (% and _)
+    with env["Session"]() as db:
+        _job(db, title="Fraud Analyst", company="Acme")
+        pct_job = _job(db, title="100% Remote Risk Analyst", company="Globex")
+        unknown_job = _job(db, title="Unknown Submit Role", company="SafeBank", stage=PipelineStage.submission_unknown.value)
+        _application(db, unknown_job, PipelineStage.submission_unknown.value)
+        pct_id, unknown_id = pct_job.id, unknown_job.id
+
+    pct_rows = client.get("/api/jobs?q=%25", headers=AUTH).json()
+    assert [row["id"] for row in pct_rows] == [pct_id]
+
+    # 4. submission_unknown application surfaces as submission_uncertain in form_status
+    detail = client.get(f"/api/jobs/{unknown_id}", headers=AUTH).json()
+    assert detail["form_status"]["state"] == "submission_uncertain"
+    assert "submission_confirmation_uncertain" in detail["form_status"]["blockers"]
+
+
+

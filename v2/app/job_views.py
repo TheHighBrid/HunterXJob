@@ -72,8 +72,15 @@ def list_jobs(
             Job.stage.notin_([PipelineStage.closed.value, PipelineStage.withdrawn.value])
         )
     if q:
-        needle = f"%{q.strip()}%"
-        query = query.where(or_(Job.title.ilike(needle), Job.company.ilike(needle), Job.location.ilike(needle)))
+        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        needle = f"%{escaped}%"
+        query = query.where(
+            or_(
+                Job.title.ilike(needle, escape="\\"),
+                Job.company.ilike(needle, escape="\\"),
+                Job.location.ilike(needle, escape="\\"),
+            )
+        )
     query = query.order_by(Job.final_score.desc().nullslast(), Job.discovered_at.desc())
     jobs = list(db.execute(query.offset(max(offset, 0)).limit(max(1, min(limit, MAX_PAGE)))).scalars())
     counts = dict(db.execute(
@@ -123,7 +130,11 @@ def _form_outcome(validation: dict[str, Any], open_tasks: list[ReviewTask], appl
     """State and blockers for an application that has been dry-run at least once."""
     task_reasons = [task.reason_code for task in open_tasks]
     blockers = list(validation.get("blockers") or [])
-    if application_stage == "submission_uncertain" or "submission_confirmation_uncertain" in blockers or "submission_confirmation_uncertain" in task_reasons:
+    if (
+        application_stage in ("submission_uncertain", "submission_unknown")
+        or "submission_confirmation_uncertain" in blockers
+        or "submission_confirmation_uncertain" in task_reasons
+    ):
         return {
             "state": "submission_uncertain",
             "blockers": blockers or task_reasons or ["submission_confirmation_uncertain"],
@@ -148,7 +159,7 @@ def form_status(application: Application | None, open_tasks: list[ReviewTask]) -
         return {"state": "no_application", "blockers": [], "blocked_fields": []}
     validation = _loads(application.validation_json)
     base = _form_base(application, validation)
-    if application.stage == "submission_uncertain":
+    if application.stage in ("submission_uncertain", "submission_unknown"):
         return {
             **base,
             "state": "submission_uncertain",

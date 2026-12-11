@@ -4,7 +4,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from app.adapters import AdapterRegistry, FieldSpec, PlatformAdapter, SubmissionResult, ValidationResult
 from app.answer_vault import AnswerVault
@@ -33,7 +33,7 @@ def detect_platform(url: str) -> str:
     path = parsed.path.lower()
     query = parsed.query.lower()
     hay = f"{host}{path}?{query}"
-    if host_matches_domain(host, "greenhouse.io") or "gh_jid=" in query:
+    if host_matches_domain(host, "greenhouse.io") or "gh_jid" in parse_qs(parsed.query):
         return "greenhouse"
     if host_matches_domain(host, "lever.co"):
         return "lever"
@@ -90,8 +90,9 @@ def detect_platform(url: str) -> str:
 
 def platform_for_job(job: Any) -> str:
     """Platform for a stored job; discovery source beats URL heuristics."""
-    if getattr(job, "platform", None):
-        return str(job.platform)
+    raw_platform = (getattr(job, "platform", None) or "").strip().lower()
+    if raw_platform:
+        return raw_platform
     source = (getattr(job, "source", "") or "").lower()
     if source in {
         "greenhouse",

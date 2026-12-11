@@ -54,6 +54,7 @@ from app.scheduler import (
     day_start_utc,
     in_quiet_hours,
     is_circuit_open,
+    is_company_blacklisted,
     local_now,
     record_failure,
     record_success,
@@ -149,17 +150,16 @@ class AutonomousRunner:
         if kill_switch_engaged(self.db):
             raise RuntimeError("Autonomous run aborted: global kill-switch is engaged")
 
-        comp_norm = (job.company or "").strip().lower()
-        if self.settings and getattr(self.settings, "blacklisted_company_list", None):
-            blacklisted = {name.strip().lower() for name in self.settings.blacklisted_company_list if name and name.strip()}
-            if any(b in comp_norm for b in blacklisted):
-                raise RuntimeError(f"Cannot process job: company '{job.company}' is blacklisted")
+        if self.settings and is_company_blacklisted(self.settings, job.company):
+            raise RuntimeError(f"Cannot process job: company '{job.company}' is blacklisted")
 
         platform = platform_for_job(job)
         if job.stage in {
             PipelineStage.submitted.value,
             PipelineStage.confirmed.value,
             PipelineStage.duplicate.value,
+            PipelineStage.submission_uncertain.value,
+            PipelineStage.submission_unknown.value,
         }:
             return AutonomousApplicationRecord(
                 job_id=job.id,
@@ -177,7 +177,8 @@ class AutonomousRunner:
             PipelineStage.closed.value,
             PipelineStage.withdrawn.value,
             PipelineStage.rejected.value,
-        } or (getattr(job, "liveness", None) or "").lower() == "closed":
+            PipelineStage.failed.value,
+        } or (getattr(job, "liveness", None) or "").lower() in {"closed", "gone"}:
             return AutonomousApplicationRecord(
                 job_id=job.id,
                 company=job.company,
@@ -208,6 +209,19 @@ class AutonomousRunner:
 
         book = KnowledgeBook.from_database(self.db, profile_override=self.config.profile_data)
         out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR)
+        if out_dir.is_symlink():
+            return AutonomousApplicationRecord(
+                job_id=job.id,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="fill_failed",
+                submitted=False,
+                error="Artifact output directory cannot be a symlink",
+            )
         out_dir.mkdir(parents=True, exist_ok=True)
         return await self._process_job(job, book, out_dir)
 
@@ -301,6 +315,8 @@ class AutonomousRunner:
 
         summary.candidates_considered = len(candidates)
         out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR)
+        if out_dir.is_symlink():
+            raise RuntimeError("Artifact output directory cannot be a symlink")
         out_dir.mkdir(parents=True, exist_ok=True)
         submitted_companies_in_cycle: set[str] = set()
 
@@ -336,11 +352,13 @@ class AutonomousRunner:
                         continue
 
                     comp_norm = (job.company or "").strip().lower()
-                    if self.settings and getattr(self.settings, "blacklisted_company_list", None):
-                        blacklisted = {name.strip().lower() for name in self.settings.blacklisted_company_list if name and name.strip()}
-                        if any(b in comp_norm for b in blacklisted):
-                            logger.info("Skipping blacklisted company '%s' for job '%s'", job.company, job.title)
-                            continue
+                    if self.settings and is_company_blacklisted(self.settings, job.company):
+                        logger.info("Skipping blacklisted company '%s' for job '%s'", job.company, job.title)
+                        continue
+
+                    if (getattr(job, "liveness", None) or "").lower() in {"closed", "gone"}:
+                        logger.info("Skipping closed/gone job '%s' (liveness=%s)", job.title, job.liveness)
+                        continue
 
                     # 5a. Company-level submission rate limiter (anti-bot cooldown)
                     if comp_norm and comp_norm in submitted_companies_in_cycle:
@@ -363,7 +381,12 @@ class AutonomousRunner:
 
                     # 6. Liveness check (skip for local test file fixtures)
                     if not (getattr(job, "url", "") or "").startswith("file://"):
-                        liveness_gate = ensure_live(self.db, self.settings, job, action="dry_run")
+                        liveness_gate = ensure_live(
+                            self.db,
+                            self.settings,
+                            job,
+                            action="submit" if can_submit_live else "dry_run",
+                        )
                         if not liveness_gate.allowed:
                             logger.info("Skipping dead job: %s (status: %s)", job.title, liveness_gate.status)
                             continue
@@ -447,8 +470,35 @@ class AutonomousRunner:
                 submitted=False,
                 error="Invalid job_id for artifact directory",
             )
+        if out_dir.is_symlink():
+            return AutonomousApplicationRecord(
+                job_id=job_id_str,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="fill_failed",
+                submitted=False,
+                error="Artifact output directory cannot be a symlink",
+            )
         out_root = out_dir.resolve()
-        job_dir = (out_root / f"job_{job_id_str}").resolve()
+        raw_job_dir = out_root / f"job_{job_id_str}"
+        if raw_job_dir.is_symlink():
+            return AutonomousApplicationRecord(
+                job_id=job_id_str,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform=platform,
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="fill_failed",
+                submitted=False,
+                error="Job artifact directory cannot be a symlink",
+            )
+        job_dir = raw_job_dir.resolve()
         if not job_dir.is_relative_to(out_root) or job_dir == out_root:
             return AutonomousApplicationRecord(
                 job_id=job_id_str,
@@ -519,6 +569,21 @@ class AutonomousRunner:
             )
             resume_doc = build_resume(book.profile, job_ctx)
             resume_pdf = job_dir / "tailored_resume.pdf"
+            if resume_pdf.is_symlink():
+                err = "Refusing symlinked resume artifact path"
+                run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
+                return AutonomousApplicationRecord(
+                    job_id=job.id,
+                    company=job.company,
+                    title=job.title,
+                    url=job.url,
+                    platform=platform,
+                    score=float(job.final_score or 0.0),
+                    stage=job.stage,
+                    status="render_failed",
+                    submitted=False,
+                    error=err,
+                )
             try:
                 resume_bytes = render_pdf_bytes(resume_doc)
                 resume_pdf.write_bytes(resume_bytes)
@@ -643,6 +708,21 @@ class AutonomousRunner:
             # 4. Resolve Portal Mapping & Enforce Live Safety + Idempotency Gates
             sc_path = job_dir / "pre_submit.png"
             post_sc_path = job_dir / "post_submit.png"
+            if sc_path.is_symlink() or post_sc_path.is_symlink():
+                err = "Refusing symlinked screenshot artifact path"
+                run_ctx.fail_run("WORKFLOW_ARTIFACT_SYMLINK", err)
+                return AutonomousApplicationRecord(
+                    job_id=job.id,
+                    company=job.company,
+                    title=job.title,
+                    url=job.url,
+                    platform=real_form.platform,
+                    score=float(job.final_score or 0.0),
+                    stage=job.stage,
+                    status="fill_failed",
+                    submitted=False,
+                    error=err,
+                )
 
             matched_portal_key: str | None = None
             portal_key: str | None = None
@@ -1107,10 +1187,73 @@ class AutonomousRunner:
                         error=err,
                     )
             elif not fill_res.success:
+                from app.evidence import record_evidence
+                from app.models import ReviewTask
+                from app.review_queue import open_task
+
                 err = fill_res.error or "Form fill verification failed"
+                terminal_stages = {
+                    PipelineStage.submitted.value,
+                    PipelineStage.confirmed.value,
+                    PipelineStage.duplicate.value,
+                    PipelineStage.closed.value,
+                    PipelineStage.withdrawn.value,
+                    PipelineStage.rejected.value,
+                    PipelineStage.failed.value,
+                    PipelineStage.submission_uncertain.value,
+                    PipelineStage.submission_unknown.value,
+                }
                 application.last_error = err
-                application.stage = PipelineStage.needs_review.value
-                job.stage = PipelineStage.needs_review.value
+                application.answers_json = json.dumps(answers, default=str)
+                application.validation_json = json.dumps(
+                    {
+                        "ok": False,
+                        "form": form_summary,
+                        "blockers": ["dry_run_fill_failed"],
+                        "blocked_fields": [],
+                        "planned": answers,
+                        "last_error": err,
+                    },
+                    default=str,
+                )
+                prev_stage = job.stage
+                if application.stage not in terminal_stages:
+                    application.stage = PipelineStage.needs_review.value
+                if job.stage not in terminal_stages:
+                    job.stage = PipelineStage.needs_review.value
+                    self.db.add(
+                        PipelineEvent(
+                            job_id=job.id,
+                            from_stage=prev_stage,
+                            to_stage=PipelineStage.needs_review.value,
+                            message=f"Dry-run form fill stopped for review: {err[:200]}",
+                        )
+                    )
+                existing_open = self.db.execute(
+                    select(ReviewTask).where(ReviewTask.job_id == job.id, ReviewTask.status == "open")
+                ).scalars().first()
+                if existing_open is None:
+                    open_task(
+                        self.db,
+                        reason_code="form_fetch_failed",
+                        title=f"Dry-run form fill failed for {job.title}",
+                        detail=err,
+                        application=application,
+                        job=job,
+                        url=job.url,
+                    )
+                record_evidence(
+                    self.db,
+                    application,
+                    kind="dry_run_review",
+                    confirmation_text=f"Dry-run verification failed: {err[:200]}",
+                    final_url=job.url,
+                    screenshot_path=str(sc_path) if sc_path.exists() else None,
+                    payload={"planned": answers, "error": err},
+                    adapter_name=real_form.platform,
+                    allow_sufficient=False,
+                    update_application=False,
+                )
                 self.db.commit()
                 record_failure(
                     self.db,
@@ -1167,6 +1310,9 @@ class AutonomousRunner:
                 PipelineStage.closed.value,
                 PipelineStage.withdrawn.value,
                 PipelineStage.rejected.value,
+                PipelineStage.failed.value,
+                PipelineStage.submission_uncertain.value,
+                PipelineStage.submission_unknown.value,
             }
             if application.stage not in terminal_stages:
                 application.stage = PipelineStage.ready_to_apply.value

@@ -14,12 +14,21 @@ from typing import Any
 
 # Compiled regex patterns for secret tokens and high-risk PII
 SECRET_PATTERNS = [
-    # OpenAI, Anthropic, Gemini, AWS, GitHub tokens
+    # OpenAI, Anthropic, Gemini, AWS, GitHub, Slack tokens
     (re.compile(r"\b(sk-[a-zA-Z0-9_-]{20,})\b"), "<REDACTED_API_KEY>"),
     (re.compile(r"\b(Bearer\s+[a-zA-Z0-9._~+/=-]{20,})\b", re.IGNORECASE), "<REDACTED_BEARER_TOKEN>"),
+    (re.compile(r"\b(Basic\s+[a-zA-Z0-9+/=]{8,})\b", re.IGNORECASE), "<REDACTED_BASIC_AUTH>"),
     (re.compile(r"\b(ghp_[a-zA-Z0-9]{36,})\b"), "<REDACTED_GITHUB_TOKEN>"),
     (re.compile(r"\b(AIzaSy[a-zA-Z0-9_-]{33})\b"), "<REDACTED_GEMINI_KEY>"),
-    (re.compile(r"(?i)(password|secret|passwd|token)\s*[:=]\s*['\"]?([^\s'\"]{6,})['\"]?"), r"\1=<REDACTED_SECRET>"),
+    (re.compile(r"\b(xox[baprs]-[a-zA-Z0-9-]{10,})\b"), "<REDACTED_SLACK_TOKEN>"),
+    (re.compile(r"\b(AKIA[0-9A-Z]{16})\b"), "<REDACTED_AWS_KEY>"),
+    (re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1<REDACTED_CREDENTIALS>@"),
+    (
+        re.compile(
+            r"(?i)(api_?key|access_?token|auth_?token|refresh_?token|client_?secret|password|secret|passwd|token)\s*[:=]\s*['\"]?(?!<REDACTED_|<EMAIL_HASH_)([^\s'\"]{2,})['\"]?"
+        ),
+        r"\1=<REDACTED_SECRET>",
+    ),
 ]
 
 PII_PATTERNS = [

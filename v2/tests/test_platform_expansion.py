@@ -373,3 +373,11 @@ def test_workable_breezy_recruitee_block_ssrf_redirects_and_fail_closed():
     assert gender_q.sensitive is True
     assert gender_q.accessible_label == "What is your gender?"
     assert gender_q.constraints == {"required": False}
+
+
+def test_platform_for_job_normalization_and_gh_jid_query_boundary():
+    """platform_for_job normalizes casing/whitespace and detect_platform parses gh_jid strictly."""
+    assert platform_for_job(MockJob(platform=" Greenhouse ", source="manual", url="https://example.com")) == "greenhouse"
+    assert detect_platform("https://careers.example.com/apply?gh_jid=12345") == "greenhouse"
+    assert detect_platform("https://evil.example.com/redirect?next=https://x.com/?gh_jid=12345") == "generic"
+

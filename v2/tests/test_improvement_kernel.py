@@ -353,3 +353,62 @@ def test_allo_adapter_3_tier_real_trace_evaluation(in_memory_db):
     k_res = adapter.evaluate_session_trace(kingston_trace)
     assert k_res["overall_passed"] is False
     assert k_res["tier1"]["checks"]["banned_topics_clean"]["passed"] is False
+
+
+def test_redactor_extra_secrets_idempotent_clustering_and_symlink_guards(in_memory_db, tmp_path):
+    from improvement_kernel.storage.models import AgentVersion, ImprovementJob
+
+    redactor = TraceRedactor()
+    sample = (
+        "slack=xoxb-1234567890-abcdef123456 aws=AKIAIOSFODNN7EXAMPLE "
+        "auth=Basic dXNlcjpwYXNz url=https://alice:hunter2@api.example.com/hook "
+        "client_secret=ab api_key=sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
+    )
+    scrubbed = redactor.scrub_text(sample)
+    assert "xoxb-" not in scrubbed and "<REDACTED_SLACK_TOKEN>" in scrubbed
+    assert "AKIAIOSFODNN7EXAMPLE" not in scrubbed and "<REDACTED_AWS_KEY>" in scrubbed
+    assert "dXNlcjpwYXNz" not in scrubbed and "<REDACTED_BASIC_AUTH>" in scrubbed
+    assert "alice:hunter2" not in scrubbed and "https://<REDACTED_CREDENTIALS>@api.example.com/hook" in scrubbed
+    assert "client_secret=<REDACTED_SECRET>" in scrubbed
+    assert "<REDACTED_API_KEY>" in scrubbed
+
+    session, engine = in_memory_db
+    init_kernel_db(engine)
+
+    # Duplicate champion rows do not raise MultipleResultsFound
+    session.add(AgentVersion(project="hunterxjob", version="v2.0.1-champion", status=VersionStatus.champion.value))
+    session.commit()
+    assert get_current_champion(session, "hunterxjob").status == VersionStatus.champion.value
+
+    # Clustering the same run_id twice is idempotent
+    runtime = ImprovementRuntime(engine=engine, session=session)
+    with runtime.start_run(task_type="apply_ashby", inputs={"company": "Cohere"}) as ctx:
+        with ctx.span("execute_tool", "fill_location") as span:
+            span.record_error("SELECTOR_NOT_FOUND", "Unmatched fields: ['_systemfield_location']")
+        ctx.fail_run("WORKFLOW_FORM_FILL_FAILED", "Failed on location input")
+
+    replay_file = tmp_path / "replay_cases.jsonl"
+    clusterer = DefectClusterer(session=session, project="hunterxjob", replay_cases_path=replay_file)
+    c1 = clusterer.cluster_run(ctx.run_id)
+    c2 = clusterer.cluster_run(ctx.run_id)
+    assert c1.id == c2.id
+    assert c2.occurrences_count == 1
+    synth_jobs = session.query(ImprovementJob).filter_by(job_type="synthesize_candidate").all()
+    assert len(synth_jobs) == 1
+
+    # Symlinked dataset and replay paths are refused
+    outside_jsonl = tmp_path / "outside.jsonl"
+    outside_jsonl.write_text('{"case_id": "x"}\n', encoding="utf-8")
+    sym_jsonl = tmp_path / "sym_golden.jsonl"
+    sym_jsonl.symlink_to(outside_jsonl)
+    sandbox = SandboxRunner(session=session, project="hunterxjob")
+    assert sandbox.load_test_cases(sym_jsonl) == []
+
+    sym_replay = tmp_path / "sym_replay.jsonl"
+    sym_replay.symlink_to(outside_jsonl)
+    sym_clusterer = DefectClusterer(session=session, project="hunterxjob", replay_cases_path=sym_replay)
+    with runtime.start_run(task_type="apply_lever", inputs={"company": "Acme"}) as ctx2:
+        ctx2.fail_run("WORKFLOW_FORM_FILL_FAILED", "Unique failure for symlink test")
+    with pytest.raises(ValueError, match="symlink"):
+        sym_clusterer.cluster_run(ctx2.run_id)
+
