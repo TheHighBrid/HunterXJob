@@ -413,6 +413,8 @@ def graphql_get_rewrite(method: str, url: str, post_data: str | None, allowed_op
 
 def trace_record(path: Path) -> dict[str, Any]:
     """Integrity check and hash of a written Playwright trace zip."""
+    if path.is_symlink():
+        return {"path": str(path), "exists": False, "zip_ok": False}
     record: dict[str, Any] = {"path": str(path), "exists": path.is_file()}
     if not record["exists"]:
         return {**record, "zip_ok": False}
@@ -433,6 +435,8 @@ def _trace_path(trace_dir: str | None) -> Path | None:
     if not trace_dir:
         return None
     folder = Path(trace_dir).expanduser()
+    if folder.is_symlink():
+        raise FormFetchError("form_fetch_failed", "browser trace directory cannot be a symlink")
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     return folder / f"browser-trace-{stamp}-{uuid.uuid4().hex[:8]}.zip"
@@ -594,7 +598,7 @@ async def _submit_attempts(page: Any, evidence: dict[str, Any]) -> list[Any]:
 
 def file_record(path: Path) -> dict[str, Any]:
     """Path, size, and SHA-256 of an evidence file (screenshot)."""
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return {"path": str(path), "exists": False}
     data = path.read_bytes()
     return {"path": str(path), "exists": True, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}

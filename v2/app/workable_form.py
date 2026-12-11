@@ -39,7 +39,12 @@ from app.redirect_validator import (
 WORKABLE_HOST = "apply.workable.com"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _SHORTCODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,50}$")
+MAX_JSON_BYTES = 4_000_000
 USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; read-only form check)"
+
+
+def _valid_slug(value: str | None) -> bool:
+    return bool(value and _SLUG_RE.match(value) and ".." not in value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +53,7 @@ class WorkableJobRef:
     shortcode: str
 
     def __post_init__(self) -> None:
-        if not _SLUG_RE.match(self.company or ""):
+        if not _valid_slug(self.company):
             raise ValueError(f"invalid Workable company slug: {self.company!r}")
         if not _SHORTCODE_RE.match(self.shortcode or ""):
             raise ValueError(f"invalid Workable shortcode: {self.shortcode!r}")
@@ -82,13 +87,13 @@ def parse_workable_ref(url: str) -> WorkableJobRef | None:
     parts = [p for p in parsed.path.split("/") if p]
     if len(parts) >= 3 and parts[1].lower() == "j":
         company, shortcode = parts[0], parts[2]
-        if _SLUG_RE.match(company) and _SHORTCODE_RE.match(shortcode):
+        if _valid_slug(company) and _SHORTCODE_RE.match(shortcode):
             return WorkableJobRef(company=company, shortcode=shortcode)
 
     # Subdomain pattern: {company}.workable.com/j/{shortcode}
     if host != "workable.com" and host_matches_domain(host, "workable.com"):
         subdomain = host.removesuffix(".workable.com")
-        if len(parts) >= 2 and parts[0].lower() == "j" and _SLUG_RE.match(subdomain):
+        if len(parts) >= 2 and parts[0].lower() == "j" and _valid_slug(subdomain):
             shortcode = parts[1]
             if _SHORTCODE_RE.match(shortcode):
                 return WorkableJobRef(company=subdomain, shortcode=shortcode)
@@ -256,6 +261,8 @@ def parse_workable_payload(payload: dict[str, Any], ref: WorkableJobRef) -> Real
 
 
 def _decode_json_dict(resp: httpx.Response, source_label: str) -> dict[str, Any]:
+    if len(resp.content) > MAX_JSON_BYTES:
+        raise FormFetchError("form_fetch_failed", f"{source_label} payload is unexpectedly large")
     try:
         data = resp.json()
     except ValueError as exc:
@@ -278,13 +285,17 @@ def fetch_workable_form(
 
     try:
         # 1. Try public v3 API
-        resp = safe_https_get(http, ref.api_url, headers=headers)
+        resp = safe_https_get(http, ref.api_url, headers=headers, allowed_domains=("workable.com",))
+        if resp.is_redirect:
+            raise FormFetchError("form_fetch_failed", f"Workable unsafe redirect blocked (HTTP {resp.status_code})")
         if resp.status_code == 200:
             return parse_workable_payload(_decode_json_dict(resp, "Workable"), ref)
 
         # 2. Fallback to v1 widget endpoint
         widget_url = f"https://{WORKABLE_HOST}/api/v1/widget/accounts/{ref.company}/jobs/{ref.shortcode}"
-        resp_widget = safe_https_get(http, widget_url, headers=headers)
+        resp_widget = safe_https_get(http, widget_url, headers=headers, allowed_domains=("workable.com",))
+        if resp_widget.is_redirect:
+            raise FormFetchError("form_fetch_failed", f"Workable unsafe redirect blocked (HTTP {resp_widget.status_code})")
         if resp_widget.status_code == 200:
             return parse_workable_payload(_decode_json_dict(resp_widget, "Workable"), ref)
 
@@ -298,7 +309,7 @@ def fetch_workable_form(
         raise FormFetchError("form_fetch_failed", f"Workable returned HTTP {resp.status_code}")
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"Workable unsafe redirect blocked: {exc}") from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise FormFetchError("form_unavailable", f"network error fetching Workable posting: {exc}") from exc
     finally:
         if owns_client:

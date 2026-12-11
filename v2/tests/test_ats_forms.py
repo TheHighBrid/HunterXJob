@@ -427,3 +427,51 @@ def test_medium_ats_parsers_mark_auth_and_screening_questions_sensitive():
         assert all(c.sensitive is True for c in custom)
         plan = {item.control.key: item for item in plan_fill(form.controls, vault).items}
         assert all(plan[c.key].status == "review" for c in custom)
+
+
+def test_lever_ashby_and_medium_ats_reject_redirect_clients_off_domain_redirects_and_oversized():
+    from app.breezy_form import BreezyJobRef, fetch_breezy_form
+    from app.recruitee_form import RecruiteeJobRef, fetch_recruitee_form
+    from app.workable_form import WorkableJobRef, fetch_workable_form
+
+    for bad_slug_call in (
+        lambda: LeverJobRef("a..b", LEVER.posting_id),
+        lambda: AshbyJobRef("a..b", ASHBY.posting_id),
+        lambda: WorkableJobRef("a..b", "sc1"),
+        lambda: BreezyJobRef("a..b", "pos1"),
+        lambda: RecruiteeJobRef("a..b", "offer1"),
+    ):
+        with pytest.raises(ValueError):
+            bad_slug_call()
+
+    redirect_client = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, text="ok")),
+        follow_redirects=True,
+    )
+    with redirect_client:
+        with pytest.raises(FormFetchError, match="redirect-following"):
+            fetch_lever_form(LEVER, client=redirect_client)
+        with pytest.raises(FormFetchError, match="redirect-following"):
+            fetch_ashby_form(ASHBY, client=redirect_client)
+
+    off_domain = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(302, headers={"Location": "https://evil.example/steal"})
+        )
+    )
+    empty_redir = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(302)))
+    oversized = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=b"{" + b" " * 4_000_005 + b"}"))
+    )
+    with off_domain, empty_redir, oversized:
+        for fn, ref in (
+            (fetch_workable_form, WorkableJobRef("acme", "sc1")),
+            (fetch_breezy_form, BreezyJobRef("acme", "pos1")),
+            (fetch_recruitee_form, RecruiteeJobRef("acme", "offer1")),
+        ):
+            with pytest.raises(FormFetchError, match="outside allowed domains"):
+                fn(ref, client=off_domain)
+            with pytest.raises(FormFetchError, match="redirect"):
+                fn(ref, client=empty_redir)
+            with pytest.raises(FormFetchError, match="large"):
+                fn(ref, client=oversized)

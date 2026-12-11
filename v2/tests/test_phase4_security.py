@@ -357,6 +357,19 @@ def test_validate_public_https_url_and_safe_https_get_block_ssrf():
     ):
         safe_https_get(client, "https://careers.example.com/start", max_redirects=-1)
 
+    # allowed_domains pins initial request and every redirect hop to the ATS domain
+    with httpx.Client(transport=httpx.MockTransport(ok_handler)) as client:
+        with pytest.raises(RedirectOriginError, match="outside allowed domains"):
+            safe_https_get(client, "https://careers.example.com/start", allowed_domains=("example.com",))
+        with pytest.raises(RedirectOriginError, match="no allowed domains"):
+            safe_https_get(client, "https://careers.example.com/start", allowed_domains=())
+        resp_same = safe_https_get(
+            client,
+            "https://careers.example.com/start",
+            allowed_domains=("example.com", "example.org"),
+        )
+        assert resp_same.status_code == 200
+
 
 def test_storage_state_and_profile_dir_reject_symlinks(tmp_path):
     base = tmp_path / "sessions"

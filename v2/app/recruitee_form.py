@@ -37,7 +37,12 @@ from app.redirect_validator import (
 RECRUITEE_HOST_SUFFIX = "recruitee.com"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _OFFER_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+MAX_JSON_BYTES = 4_000_000
 USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; read-only form check)"
+
+
+def _valid_slug(value: str | None) -> bool:
+    return bool(value and _SLUG_RE.match(value) and ".." not in value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +51,7 @@ class RecruiteeJobRef:
     slug: str
 
     def __post_init__(self) -> None:
-        if not _SLUG_RE.match(self.company or ""):
+        if not _valid_slug(self.company):
             raise ValueError(f"invalid Recruitee company slug: {self.company!r}")
         if not _OFFER_SLUG_RE.match(self.slug or ""):
             raise ValueError(f"invalid Recruitee offer slug: {self.slug!r}")
@@ -83,7 +88,7 @@ def parse_recruitee_ref(url: str) -> RecruiteeJobRef | None:
     parts = [p for p in parsed.path.split("/") if p]
     if len(parts) >= 2 and parts[0].lower() == "o":
         slug = parts[1]
-        if _SLUG_RE.match(company) and _OFFER_SLUG_RE.match(slug):
+        if _valid_slug(company) and _OFFER_SLUG_RE.match(slug):
             return RecruiteeJobRef(company=company, slug=slug)
 
     return None
@@ -230,8 +235,12 @@ def fetch_recruitee_form(
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     try:
-        resp = safe_https_get(http, ref.api_url, headers=headers)
+        resp = safe_https_get(http, ref.api_url, headers=headers, allowed_domains=(RECRUITEE_HOST_SUFFIX,))
+        if resp.is_redirect:
+            raise FormFetchError("form_fetch_failed", f"Recruitee unsafe redirect blocked (HTTP {resp.status_code})")
         if resp.status_code == 200:
+            if len(resp.content) > MAX_JSON_BYTES:
+                raise FormFetchError("form_fetch_failed", "Recruitee payload is unexpectedly large")
             try:
                 data = resp.json()
             except ValueError as exc:
@@ -245,7 +254,7 @@ def fetch_recruitee_form(
         raise FormFetchError("form_fetch_failed", f"Recruitee returned HTTP {resp.status_code}")
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"Recruitee unsafe redirect blocked: {exc}") from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise FormFetchError("form_unavailable", f"network error fetching Recruitee posting: {exc}") from exc
     finally:
         if owns_client:

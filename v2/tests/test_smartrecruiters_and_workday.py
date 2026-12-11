@@ -384,3 +384,70 @@ def test_smartrecruiters_and_workday_fail_closed_and_sanitize():
     spon_ctrl = next(c for c in parsed_wd.controls if c.key == "require_sponsorship")
     assert spon_ctrl.sensitive is True
     assert spon_ctrl.constraints == {"required": True}
+
+
+def test_workday_smartrecruiters_and_medium_ats_domain_pinning_and_bounds():
+    import httpx
+
+    from app.greenhouse_form import FormFetchError
+    from app.medium_ats_forms import MediumATSJobRef, fetch_medium_ats_form
+    from app.smartrecruiters_form import fetch_smartrecruiters_form
+    from app.workday_form import fetch_workday_form, parse_workday_cxs_payload
+
+    for bad_call in (
+        lambda: WorkdayJobRef("acme", "site", ".."),
+        lambda: WorkdayJobRef("a..b", "site", "R1"),
+        lambda: SmartRecruitersJobRef("a..b", "123"),
+        lambda: MediumATSJobRef("bamboohr", "acme", ".."),
+    ):
+        with pytest.raises(ValueError):
+            bad_call()
+
+    # Unmapped workday job with off-domain external URL must not preserve that URL in ref.apply_url
+    evil_job = types.SimpleNamespace(
+        source="workday",
+        board="acme",
+        external_id="R1",
+        url="https://evil.example/steal",
+    )
+    evil_ref = workday_ref_for_job(evil_job)
+    assert evil_ref is not None
+    assert evil_ref.apply_url.startswith("https://acme.myworkdayjobs.com/")
+
+    # CXS payload externalUrl off-domain is ignored
+    wd_ref = WorkdayJobRef("acme", "AcmeExt", "R99")
+    cxs_form = parse_workday_cxs_payload(
+        {"jobPostingInfo": {"title": "Role", "externalUrl": "https://evil.example/phish"}},
+        wd_ref,
+    )
+    assert cxs_form.url == wd_ref.apply_url
+
+    # SmartRecruiters path parsing only strips trailing /apply
+    sr_ref_mid = parse_smartrecruiters_ref("https://jobs.smartrecruiters.com/apply/12345")
+    assert sr_ref_mid is not None and sr_ref_mid.company == "apply" and sr_ref_mid.posting_id == "12345"
+
+    off_domain = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(302, headers={"Location": "https://evil.example/steal"})
+        )
+    )
+    empty_redir = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(302)))
+    sr_oversized_api = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(403)
+            if req.url.host == "jobs.smartrecruiters.com"
+            else httpx.Response(200, content=b"{" + b" " * 4_000_005 + b"}")
+        )
+    )
+    with off_domain, empty_redir, sr_oversized_api:
+        for fn, ref in (
+            (fetch_workday_form, wd_ref),
+            (fetch_smartrecruiters_form, SmartRecruitersJobRef("Acme", "12345")),
+            (lambda r, client: fetch_medium_ats_form("bamboohr", r, client=client), MediumATSJobRef("bamboohr", "acme", "55")),
+        ):
+            with pytest.raises(FormFetchError, match="outside allowed domains"):
+                fn(ref, client=off_domain)
+            with pytest.raises(FormFetchError, match="redirect"):
+                fn(ref, client=empty_redir)
+        with pytest.raises(FormFetchError, match="large"):
+            fetch_smartrecruiters_form(SmartRecruitersJobRef("Acme", "12345"), client=sr_oversized_api)

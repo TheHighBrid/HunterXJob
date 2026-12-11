@@ -23,10 +23,25 @@ from app.redirect_validator import (
 )
 
 MEDIUM_ATS_PLATFORMS = frozenset({"bamboohr", "teamtailor", "rippling", "pinpoint", "jazzhr"})
+_PLATFORM_DOMAINS: dict[str, tuple[str, ...]] = {
+    "bamboohr": ("bamboohr.com",),
+    "teamtailor": ("teamtailor.com",),
+    "rippling": ("rippling.com",),
+    "pinpoint": ("pinpointhq.com",),
+    "jazzhr": ("applytojob.com", "jazzhr.com", "jazz.co"),
+}
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 MAX_PAGE_BYTES = 4_000_000
 USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; read-only form check)"
+
+
+def _valid_slug(value: str | None) -> bool:
+    return bool(value and _SLUG_RE.match(value) and ".." not in value)
+
+
+def _valid_id(value: str | None) -> bool:
+    return bool(value and _ID_RE.match(value) and value not in {".", ".."} and ".." not in value)
 
 
 def _is_platform_host(platform: str, host: str | None) -> bool:
@@ -59,9 +74,9 @@ class MediumATSJobRef:
     def __post_init__(self) -> None:
         if self.platform not in MEDIUM_ATS_PLATFORMS:
             raise ValueError(f"unsupported medium ATS platform: {self.platform!r}")
-        if not _SLUG_RE.match(self.company or ""):
+        if not _valid_slug(self.company):
             raise ValueError(f"invalid {self.platform} company slug: {self.company!r}")
-        if not _ID_RE.match(self.posting_id or ""):
+        if not _valid_id(self.posting_id):
             raise ValueError(f"invalid {self.platform} posting id: {self.posting_id!r}")
         if self.url:
             host = extract_public_https_host(self.url)
@@ -138,7 +153,7 @@ def parse_medium_ats_ref(platform: str, url: str) -> MediumATSJobRef | None:
                 company = parts[idx - 1]
                 posting_id = parts[idx + 1]
 
-    if company and posting_id and _SLUG_RE.match(company) and _ID_RE.match(posting_id):
+    if _valid_slug(company) and _valid_id(posting_id):
         try:
             return MediumATSJobRef(platform=platform, company=company, posting_id=posting_id, url=url.strip())
         except ValueError:
@@ -158,7 +173,7 @@ def medium_ats_ref_for_job(platform: str, job: Any) -> MediumATSJobRef | None:
         co = getattr(job, "board", None) or getattr(job, "company", None) or ""
         pid = getattr(job, "external_id", None) or ""
         safe_url = url.strip() if _is_platform_host(platform, extract_public_https_host(url)) else ""
-        if _SLUG_RE.match(co) and _ID_RE.match(pid):
+        if _valid_slug(co) and _valid_id(pid):
             try:
                 return MediumATSJobRef(platform=platform, company=co, posting_id=pid, url=safe_url)
             except ValueError:
@@ -216,11 +231,14 @@ def fetch_medium_ats_form(
             http,
             ref.apply_url,
             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
+            allowed_domains=_PLATFORM_DOMAINS[platform],
         )
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"{platform} posting not found: HTTP {resp.status_code}")
         if resp.status_code == 403:
             raise FormFetchError("blocked_by_bot_check", f"{platform} blocked request: HTTP 403")
+        if resp.is_redirect:
+            raise FormFetchError("form_fetch_failed", f"{platform} redirected the apply page (HTTP {resp.status_code})")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from {platform}")
         if len(resp.content) > MAX_PAGE_BYTES:
@@ -228,7 +246,7 @@ def fetch_medium_ats_form(
         return parse_medium_ats_form(platform, resp.text, ref, title=job_title)
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"{platform} unsafe redirect blocked: {exc}") from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise FormFetchError("form_fetch_failed", f"network error from {platform}: {exc}") from exc
     finally:
         if owns_client:

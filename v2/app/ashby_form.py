@@ -65,7 +65,7 @@ class AshbyJobRef:
     posting_id: str
 
     def __post_init__(self) -> None:
-        if not _SLUG_RE.match(self.org or ""):
+        if not self.org or not _SLUG_RE.match(self.org) or ".." in self.org:
             raise ValueError(f"invalid Ashby organization slug: {self.org!r}")
         if not _UUID_RE.match(self.posting_id or ""):
             raise ValueError(f"invalid Ashby posting id: {self.posting_id!r}")
@@ -85,7 +85,12 @@ class AshbyJobRef:
 
 
 def _ids_ok(slug: str, posting_id: str) -> bool:
-    return bool(_SLUG_RE.match(slug or "") and _UUID_RE.match(posting_id or ""))
+    return bool(
+        slug
+        and _SLUG_RE.match(slug)
+        and ".." not in slug
+        and _UUID_RE.match(posting_id or "")
+    )
 
 
 def _hosted_ids(url: str) -> tuple[str, str] | None:
@@ -114,6 +119,8 @@ def graphql_get(ref: AshbyJobRef, query: str, *, client: httpx.Client | None = N
     """One read-only GET to Ashby's public GraphQL endpoint. Raises httpx errors to the caller."""
     if not query.lstrip().startswith("query ") or "mutation" in query:
         raise FormFetchError("form_fetch_failed", "refusing a non-query GraphQL document")
+    if client is not None and getattr(client, "follow_redirects", False):
+        raise FormFetchError("form_fetch_failed", "refusing redirect-following HTTP client")
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
@@ -137,7 +144,7 @@ def graphql_get(ref: AshbyJobRef, query: str, *, client: httpx.Client | None = N
 def fetch_ashby_payload(ref: AshbyJobRef, *, client: httpx.Client | None = None, timeout: float = 20.0) -> dict[str, Any]:
     try:
         response = graphql_get(ref, FORM_QUERY, client=client, timeout=timeout)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise FormFetchError("form_fetch_failed", f"could not reach Ashby: {exc.__class__.__name__}: {exc}") from exc
     if response.status_code in {404, 410}:
         raise FormFetchError("form_unavailable", "posting not found on Ashby (closed or removed)")

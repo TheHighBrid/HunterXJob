@@ -100,9 +100,9 @@ class GreenhouseJobRef:
     job_id: str
 
     def __post_init__(self) -> None:
-        if not _TOKEN_RE.match(self.board or ""):
+        if not _valid_token(self.board):
             raise ValueError(f"invalid Greenhouse board token: {self.board!r}")
-        if not _JOB_ID_RE.match(self.job_id or ""):
+        if not _valid_job_id(self.job_id):
             raise ValueError(f"invalid Greenhouse job id: {self.job_id!r}")
 
     @property
@@ -153,7 +153,7 @@ class RealForm:
 
 
 def _valid_token(value: str | None) -> bool:
-    return bool(value and _TOKEN_RE.match(value))
+    return bool(value and _TOKEN_RE.match(value) and value not in {".", ".."} and ".." not in value)
 
 
 def _valid_job_id(value: str | None) -> bool:
@@ -718,15 +718,20 @@ def parse_greenhouse_payload(payload: dict[str, Any], ref: GreenhouseJobRef) -> 
 
 def fetch_greenhouse_payload(ref: GreenhouseJobRef, *, client: httpx.Client | None = None, timeout: float = 20.0) -> dict[str, Any]:
     """GET the public job payload with questions. Never writes anything."""
+    if client is not None and getattr(client, "follow_redirects", False):
+        raise FormFetchError("form_fetch_failed", "refusing redirect-following HTTP client")
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False, headers={"Accept": "application/json"})
     try:
-        request = http.build_request("GET", ref.api_url, params={"questions": "true"})
+        try:
+            request = http.build_request("GET", ref.api_url, params={"questions": "true"})
+        except httpx.InvalidURL as exc:
+            raise FormFetchError("form_fetch_failed", f"invalid Greenhouse form URL: {exc}") from exc
         if request.method != "GET" or not is_api_request(request.url):
             raise FormFetchError("form_fetch_failed", "refusing non-GET or off-host form request")
         try:
             response = http.send(request)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise FormFetchError("form_fetch_failed", f"could not reach Greenhouse: {exc.__class__.__name__}: {exc}") from exc
         if response.status_code in {404, 410}:
             raise FormFetchError("form_unavailable", "posting not found on the Greenhouse board (closed or removed)")

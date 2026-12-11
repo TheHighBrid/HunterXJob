@@ -7,7 +7,10 @@ from dataclasses import dataclass
 import httpx
 
 from app.config import Settings
+from app.credential_store import redact_secrets
 from app.redirect_validator import RedirectOriginError, validate_public_https_url
+
+MAX_AI_RESPONSE_BYTES = 2_000_000
 
 
 class AIError(RuntimeError):
@@ -59,13 +62,17 @@ class LocalAI:
                     timeout=timeout,
                     follow_redirects=False,
                 )
+                if response.is_redirect:
+                    raise AIError(f"Local AI redirected unexpectedly (HTTP {response.status_code})")
                 response.raise_for_status()
+                if len(response.content) > MAX_AI_RESPONSE_BYTES:
+                    raise AIError("Local AI response exceeded maximum size")
                 return response.json().get("response", "").strip()
             except (httpx.HTTPError, ValueError) as exc:
                 last_error = exc
                 if attempt < self.settings.ai_max_retries:
                     time.sleep(2 ** attempt)
-        raise AIError(f"Local AI failed after retries: {last_error}")
+        raise AIError(f"Local AI failed after retries: {redact_secrets(str(last_error))}")
 
     def health(self) -> dict[str, object]:
         try:
@@ -75,11 +82,15 @@ class LocalAI:
                 timeout=self.settings.ai_connect_timeout,
                 follow_redirects=False,
             )
+            if response.is_redirect:
+                return {"ok": False, "error": f"Local AI redirected unexpectedly (HTTP {response.status_code})"}
             response.raise_for_status()
+            if len(response.content) > MAX_AI_RESPONSE_BYTES:
+                return {"ok": False, "error": "Local AI tags response exceeded maximum size"}
             models = [item.get("name") for item in response.json().get("models", [])]
             return {"ok": True, "models": models}
         except (httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": redact_secrets(str(exc))}
 
     def evaluate_job(self, compact_resume: str, job_text: str) -> dict[str, object]:
         prompt = f"""You are a strict job-fit evaluator. Never invent qualifications.
@@ -93,4 +104,7 @@ JOB REQUIREMENTS:
 {job_text[:7000]}
 """
         raw = self.generate(prompt, quality=False, json_mode=True)
-        return json.loads(raw)
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise AIError("Local AI returned non-object JSON")
+        return parsed

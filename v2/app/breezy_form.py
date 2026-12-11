@@ -37,7 +37,12 @@ from app.redirect_validator import (
 BREEZY_HOST_SUFFIX = "breezy.hr"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _POS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
+MAX_JSON_BYTES = 4_000_000
 USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; read-only form check)"
+
+
+def _valid_slug(value: str | None) -> bool:
+    return bool(value and _SLUG_RE.match(value) and ".." not in value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +51,7 @@ class BreezyJobRef:
     position_id: str
 
     def __post_init__(self) -> None:
-        if not _SLUG_RE.match(self.company or ""):
+        if not _valid_slug(self.company):
             raise ValueError(f"invalid Breezy HR company slug: {self.company!r}")
         if not _POS_ID_RE.match(self.position_id or ""):
             raise ValueError(f"invalid Breezy HR position id: {self.position_id!r}")
@@ -85,7 +90,7 @@ def parse_breezy_ref(url: str) -> BreezyJobRef | None:
     parts_path = [p for p in parsed.path.split("/") if p]
     if len(parts_path) >= 2 and parts_path[0].lower() == "p":
         position_id = parts_path[1]
-        if _SLUG_RE.match(company) and _POS_ID_RE.match(position_id):
+        if _valid_slug(company) and _POS_ID_RE.match(position_id):
             return BreezyJobRef(company=company, position_id=position_id)
 
     return None
@@ -230,8 +235,12 @@ def fetch_breezy_form(
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     try:
-        resp = safe_https_get(http, ref.json_url, headers=headers)
+        resp = safe_https_get(http, ref.json_url, headers=headers, allowed_domains=(BREEZY_HOST_SUFFIX,))
+        if resp.is_redirect:
+            raise FormFetchError("form_fetch_failed", f"Breezy unsafe redirect blocked (HTTP {resp.status_code})")
         if resp.status_code == 200:
+            if len(resp.content) > MAX_JSON_BYTES:
+                raise FormFetchError("form_fetch_failed", "Breezy payload is unexpectedly large")
             try:
                 data = resp.json()
             except ValueError as exc:
@@ -245,7 +254,7 @@ def fetch_breezy_form(
         raise FormFetchError("form_fetch_failed", f"Breezy returned HTTP {resp.status_code}")
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"Breezy unsafe redirect blocked: {exc}") from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise FormFetchError("form_unavailable", f"network error fetching Breezy HR posting: {exc}") from exc
     finally:
         if owns_client:

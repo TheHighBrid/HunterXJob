@@ -112,6 +112,8 @@ _WORKDAY_AUTOMATION_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def _file_record(path: Path, key: str) -> FileAttachmentRecord:
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink attachment: {path}")
     data = path.read_bytes()
     return FileAttachmentRecord(
         key=key,
@@ -1193,7 +1195,7 @@ async def fill_application_form(
                 from app.credential_store import storage_state_path
 
                 saved_state = storage_state_path(session_base, portal_key, portal_account)
-                if saved_state.is_file():
+                if saved_state.is_file() and not saved_state.is_symlink():
                     context_kwargs["storage_state"] = str(saved_state)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not load portal session state for %s: %s", portal_key, exc)
@@ -1206,6 +1208,15 @@ async def fill_application_form(
         )
 
         if trace_path:
+            trace_path = Path(trace_path)
+            if trace_path.is_symlink() or trace_path.parent.is_symlink():
+                return FormFillResult(
+                    url=url,
+                    success=False,
+                    fields_attempted=0,
+                    fields_filled=0,
+                    error=f"Refusing symlink trace path: {trace_path}",
+                )
             trace_path.parent.mkdir(parents=True, exist_ok=True)
             await context.tracing.start(screenshots=True, snapshots=True, sources=True)
 
@@ -1492,6 +1503,19 @@ async def fill_application_form(
                 existing_target_files: dict[str, Path] = {}
                 for file_key, file_val in target_files.items():
                     file_path = Path(file_val)
+                    if file_path.is_symlink():
+                        logger.warning("Refusing symlink file attachment for %s: %s", file_key, file_val)
+                        unmatched.append(file_key)
+                        field_reports[file_key] = FieldFillReport(
+                            key=file_key,
+                            control_type="file",
+                            selector_used="",
+                            attempted_value=file_path.name,
+                            read_back_value=None,
+                            matched=False,
+                            error=f"Refusing symlink file attachment: {file_val}",
+                        )
+                        continue
                     if not file_path.is_file():
                         logger.warning("File for %s does not exist: %s", file_key, file_val)
                         continue
@@ -1654,8 +1678,12 @@ async def fill_application_form(
             # 3. Capture screenshot of filled form if requested
             if screenshot_path:
                 screenshot_path = Path(screenshot_path)
+                if screenshot_path.is_symlink() or screenshot_path.parent.is_symlink():
+                    raise ValueError(f"Refusing symlink screenshot path: {screenshot_path}")
                 screenshot_path.parent.mkdir(parents=True, exist_ok=True)
                 await page.screenshot(path=str(screenshot_path), full_page=True)
+                if screenshot_path.is_symlink():
+                    raise ValueError(f"Refusing symlink screenshot path: {screenshot_path}")
                 sc_sha256 = hashlib.sha256(screenshot_path.read_bytes()).hexdigest()
 
             # 4. Live submission execution if enabled and no blocking unmatched fields
@@ -1706,6 +1734,8 @@ async def fill_application_form(
                     submit_error = sub_res.error
 
         except Exception as exc:  # noqa: BLE001
+            from app.credential_store import redact_secrets
+
             return FormFillResult(
                 url=url,
                 success=False,
@@ -1715,7 +1745,7 @@ async def fill_application_form(
                 unmatched_fields=unmatched,
                 files_attached=files_attached,
                 wizard_steps_completed=wizard_steps_completed,
-                error=str(exc),
+                error=redact_secrets(str(exc)),
             )
         finally:
             if not headless and headed_pause_ms > 0:
@@ -1727,7 +1757,7 @@ async def fill_application_form(
             if trace_path:
                 try:
                     await context.tracing.stop(path=str(trace_path))
-                    if trace_path.is_file():
+                    if trace_path.is_file() and not trace_path.is_symlink():
                         trace_sha256 = hashlib.sha256(trace_path.read_bytes()).hexdigest()
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Tracing stop skipped: %s", exc)

@@ -673,3 +673,32 @@ def test_parse_greenhouse_payload_rejects_spoofed_absolute_url():
 
     valid_payload = {**base_payload, "absolute_url": "https://job-boards.greenhouse.io/gitlab/jobs/8556658002"}
     assert parse_greenhouse_payload(valid_payload, GITLAB).url == "https://job-boards.greenhouse.io/gitlab/jobs/8556658002"
+
+
+def test_greenhouse_form_and_browser_reject_redirect_clients_traversal_and_symlinks(tmp_path):
+    from app.greenhouse_browser import _trace_path, file_record, trace_record
+
+    with pytest.raises(ValueError):
+        GreenhouseJobRef("a..b", "123")
+
+    redirect_client = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+        follow_redirects=True,
+    )
+    with redirect_client, pytest.raises(FormFetchError, match="redirect-following"):
+        fetch_greenhouse_form(GITLAB, client=redirect_client)
+
+    real_file = tmp_path / "real.txt"
+    real_file.write_text("secret", encoding="utf-8")
+    sym_trace = tmp_path / "trace.zip"
+    sym_trace.symlink_to(real_file)
+    assert trace_record(sym_trace) == {"path": str(sym_trace), "exists": False, "zip_ok": False}
+
+    sym_shot = tmp_path / "shot.png"
+    sym_shot.symlink_to(real_file)
+    assert file_record(sym_shot) == {"path": str(sym_shot), "exists": False}
+
+    sym_dir = tmp_path / "traces_link"
+    sym_dir.symlink_to(tmp_path)
+    with pytest.raises(FormFetchError, match="symlink"):
+        _trace_path(str(sym_dir))

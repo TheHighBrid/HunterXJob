@@ -284,6 +284,16 @@ def validate_public_https_url(
     return origin
 
 
+def _check_allowed_domains(url: str, allowed_domains: tuple[str, ...] | None) -> None:
+    if allowed_domains is None:
+        return
+    if not allowed_domains:
+        raise RedirectOriginError("no allowed domains configured")
+    host = (urlsplit(url.strip()).hostname or "").lower().rstrip(".")
+    if not any(host_matches_domain(host, domain) for domain in allowed_domains):
+        raise RedirectOriginError(f"host {host!r} is outside allowed domains")
+
+
 def safe_https_get(
     client: httpx.Client,
     url: str,
@@ -291,12 +301,15 @@ def safe_https_get(
     headers: dict[str, str] | None = None,
     max_redirects: int = 5,
     allow_loopback_http: bool = False,
+    allowed_domains: Iterable[str] | None = None,
 ) -> httpx.Response:
     """Issue a read-only GET following at most ``max_redirects`` public-HTTPS hops."""
     if max_redirects < 0:
         raise RedirectOriginError("max_redirects must be non-negative")
+    domains = tuple(d for d in allowed_domains if (d or "").strip()) if allowed_domains is not None else None
     current = (url or "").strip()
     validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
+    _check_allowed_domains(current, domains)
     for hop in range(max_redirects + 1):
         response = client.get(current, headers=headers, follow_redirects=False)
         if response.status_code not in {301, 302, 303, 307, 308}:
@@ -308,6 +321,7 @@ def safe_https_get(
             raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
         current = urljoin(current, location)
         validate_public_https_url(current, allow_loopback_http=allow_loopback_http)
+        _check_allowed_domains(current, domains)
     raise RedirectOriginError(f"exceeded maximum redirect limit ({max_redirects})")
 
 

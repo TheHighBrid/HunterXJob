@@ -51,7 +51,7 @@ class LeverJobRef:
     posting_id: str
 
     def __post_init__(self) -> None:
-        if not _SLUG_RE.match(self.company or ""):
+        if not self.company or not _SLUG_RE.match(self.company) or ".." in self.company:
             raise ValueError(f"invalid Lever company slug: {self.company!r}")
         if not _UUID_RE.match(self.posting_id or ""):
             raise ValueError(f"invalid Lever posting id: {self.posting_id!r}")
@@ -71,7 +71,7 @@ class LeverJobRef:
 
 
 def _ids_ok(slug: str, posting_id: str) -> bool:
-    return bool(_SLUG_RE.match(slug or "") and _UUID_RE.match(posting_id or ""))
+    return bool(slug and _SLUG_RE.match(slug) and ".." not in slug and _UUID_RE.match(posting_id or ""))
 
 
 def _hosted_ids(url: str) -> tuple[str, str] | None:
@@ -460,16 +460,21 @@ def parse_lever_apply_page(html_text: str, ref: LeverJobRef, *, job_location: st
 
 def fetch_lever_page(ref: LeverJobRef, *, client: httpx.Client | None = None, timeout: float = 20.0) -> str:
     """GET the public apply page. Never posts anything."""
+    if client is not None and getattr(client, "follow_redirects", False):
+        raise FormFetchError("form_fetch_failed", "refusing redirect-following HTTP client")
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False,
                                   headers={"Accept": "text/html", "User-Agent": USER_AGENT})
     try:
-        request = http.build_request("GET", ref.apply_url)
+        try:
+            request = http.build_request("GET", ref.apply_url)
+        except httpx.InvalidURL as exc:
+            raise FormFetchError("form_fetch_failed", f"invalid Lever form URL: {exc}") from exc
         if request.method != "GET" or request.url.scheme != "https" or request.url.host != LEVER_JOBS_HOST:
             raise FormFetchError("form_fetch_failed", "refusing non-GET or off-host form request")
         try:
             response = http.send(request)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise FormFetchError("form_fetch_failed", f"could not reach Lever: {exc.__class__.__name__}: {exc}") from exc
         if response.status_code in {404, 410}:
             raise FormFetchError("form_unavailable", "posting not found on Lever (closed or removed)")

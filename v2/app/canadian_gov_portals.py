@@ -42,6 +42,7 @@ USER_AGENT = "Mozilla/5.0 (compatible; HunterXJob/2; Canadian Public Sector read
 _SAFE_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,80}$")
 _SAFE_PROCESS_RE = re.compile(r"^[0-9A-Za-z_.-]{1,80}$")
 _SAFE_PORTAL_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+MAX_PAGE_BYTES = 4_000_000
 
 
 # ============================================================================
@@ -65,7 +66,11 @@ class GCJobsJobRef:
     def __post_init__(self) -> None:
         if not _SAFE_ID_RE.match(self.poster_id or ""):
             raise ValueError(f"invalid GC Jobs poster_id: {self.poster_id!r}")
-        if self.process_number and not _SAFE_PROCESS_RE.match(self.process_number):
+        if self.process_number and (
+            not _SAFE_PROCESS_RE.match(self.process_number)
+            or self.process_number in {".", ".."}
+            or ".." in self.process_number
+        ):
             raise ValueError(f"invalid GC Jobs process_number: {self.process_number!r}")
 
     @property
@@ -478,6 +483,15 @@ def canadian_gov_ref_for_job(platform: str, job: Any) -> CanadianGovJobRef | Non
         return None
 
 
+_PORTAL_ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
+    "gc_jobs": GC_JOBS_HOSTS,
+    "ottawa_careers": OTTAWA_HOSTS,
+    "ops_careers": OPS_HOSTS,
+    "gatineau_careers": GATINEAU_HOSTS,
+    "quebec_emploi": QUEBEC_EMPLOI_HOSTS,
+}
+
+
 def fetch_canadian_gov_form(
     platform: str,
     job_ref: Any,
@@ -495,22 +509,28 @@ def fetch_canadian_gov_form(
     if client is not None:
         if not str(apply_url).startswith("https://"):
             raise FormFetchError("form_unavailable", f"{platform} URL must be https://")
+        allowed_hosts = _PORTAL_ALLOWED_HOSTS.get(platform)
         try:
             resp = safe_https_get(
                 client,
                 apply_url,
                 headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
+                allowed_domains=allowed_hosts,
             )
             if resp.status_code in (404, 410):
                 raise FormFetchError("job_closed", f"{platform} posting returned HTTP {resp.status_code}")
             if resp.status_code == 403:
                 raise FormFetchError("blocked_by_bot_check", f"{platform} request blocked: HTTP 403")
+            if resp.is_redirect:
+                raise FormFetchError("form_fetch_failed", f"{platform} redirected the apply page (HTTP {resp.status_code})")
             if resp.status_code >= 400:
                 raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from {platform}")
+            if len(resp.content) > MAX_PAGE_BYTES:
+                raise FormFetchError("form_fetch_failed", f"{platform} apply page is unexpectedly large")
             handoff = detect_handoff(resp.text, apply_url)
         except RedirectOriginError as exc:
             raise FormFetchError("form_fetch_failed", f"{platform} unsafe redirect blocked: {exc}") from exc
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise FormFetchError("form_unavailable", f"network error fetching {platform} posting: {exc}") from exc
 
     return RealForm(
@@ -537,8 +557,14 @@ def get_portal_storage_state(portal: str, session_dir: Path | None = None) -> Pa
     norm_portal = (portal or "").strip().lower()
     if not _SAFE_PORTAL_RE.match(norm_portal):
         raise ValueError(f"invalid portal identifier: {portal!r}")
-    s_dir = (session_dir or DEFAULT_SESSION_DIR).resolve()
-    state_file = (s_dir / f"{norm_portal}_storage_state.json").resolve()
+    base_dir = session_dir or DEFAULT_SESSION_DIR
+    if base_dir.is_symlink():
+        raise ValueError("portal session directory cannot be a symlink")
+    s_dir = base_dir.resolve()
+    raw_state_file = s_dir / f"{norm_portal}_storage_state.json"
+    if raw_state_file.is_symlink():
+        raise ValueError("portal storage state file cannot be a symlink")
+    state_file = raw_state_file.resolve()
     if not state_file.is_relative_to(s_dir):
         raise ValueError("portal storage state path escaped session directory")
     if state_file.is_file():

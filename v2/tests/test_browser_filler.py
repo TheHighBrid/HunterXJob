@@ -452,3 +452,70 @@ def test_trusted_origins_for_target_includes_portal_origins_and_isolates_loopbac
     assert is_lb is True
     assert lb_expected == "http://127.0.0.1:8123"
     assert lb_allowed == ["http://127.0.0.1:8123"]
+
+
+def test_browser_filler_and_local_ai_reject_symlinks_oversized_and_bad_json(fixture_server, tmp_path, monkeypatch):
+    import httpx
+
+    from app.ai import AIError, LocalAI
+    from app.browser_filler import _file_record
+    from app.config import Settings
+
+    real_file = tmp_path / "secret.txt"
+    real_file.write_text("secret", encoding="utf-8")
+    sym_resume = tmp_path / "resume_link.pdf"
+    sym_resume.symlink_to(real_file)
+
+    with pytest.raises(ValueError, match="symlink"):
+        _file_record(sym_resume, "resume")
+
+    sym_trace = tmp_path / "trace_link.zip"
+    sym_trace.symlink_to(real_file)
+    res_trace = asyncio.run(
+        fill_application_form(
+            url=f"{fixture_server}/sample_form.html",
+            answers={"first_name": "Jane"},
+            trace_path=sym_trace,
+            headless=True,
+        )
+    )
+    assert res_trace.success is False
+    assert "symlink" in (res_trace.error or "")
+
+    res_attach = asyncio.run(
+        fill_application_form(
+            url=f"{fixture_server}/sample_form.html",
+            answers={"first_name": "Jane"},
+            files={"resume": sym_resume},
+            headless=True,
+            headed_pause_ms=0,
+        )
+    )
+    assert res_attach.success is False
+    assert "resume" in res_attach.unmatched_fields
+    assert res_attach.files_attached == []
+
+    ai = LocalAI(Settings(_env_file=None, ollama_base_url="http://127.0.0.1:11434", ai_max_retries=0))
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *a, **kw: httpx.Response(
+            200,
+            request=httpx.Request("POST", "http://127.0.0.1:11434/api/generate"),
+            content=b'{"response": "' + b"a" * 2_000_010 + b'"}',
+        ),
+    )
+    with pytest.raises(AIError, match="maximum size"):
+        ai.generate("hi")
+
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *a, **kw: httpx.Response(
+            200,
+            request=httpx.Request("POST", "http://127.0.0.1:11434/api/generate"),
+            json={"response": '["not", "an", "object"]'},
+        ),
+    )
+    with pytest.raises(AIError, match="non-object"):
+        ai.evaluate_job("resume", "job")

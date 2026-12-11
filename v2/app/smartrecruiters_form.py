@@ -45,13 +45,17 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 MAX_PAGE_BYTES = 4_000_000
 
 
+def _valid_slug(value: str | None) -> bool:
+    return bool(value and _SLUG_RE.match(value) and ".." not in value)
+
+
 @dataclass(frozen=True, slots=True)
 class SmartRecruitersJobRef:
     company: str
     posting_id: str
 
     def __post_init__(self) -> None:
-        if not _SLUG_RE.match(self.company or ""):
+        if not _valid_slug(self.company):
             raise ValueError(f"invalid SmartRecruiters company slug: {self.company!r}")
         if not _ID_RE.match(self.posting_id or ""):
             raise ValueError(f"invalid SmartRecruiters posting id: {self.posting_id!r}")
@@ -79,10 +83,12 @@ def parse_smartrecruiters_ref(url: str) -> SmartRecruitersJobRef | None:
     if not host or not host_matches_domain(host, "smartrecruiters.com"):
         return None
     parsed = urlparse((url or "").strip())
-    parts = [p for p in parsed.path.split("/") if p and p != "apply"]
+    parts = [p for p in parsed.path.split("/") if p]
+    if parts and parts[-1].lower() == "apply":
+        parts = parts[:-1]
     if len(parts) >= 2:
         company, posting_id = parts[0], parts[1]
-        if _SLUG_RE.match(company) and _ID_RE.match(posting_id):
+        if _valid_slug(company) and _ID_RE.match(posting_id):
             return SmartRecruitersJobRef(company, posting_id)
     return None
 
@@ -95,7 +101,7 @@ def smartrecruiters_ref_for_job(job: Any) -> SmartRecruitersJobRef | None:
     if source == "smartrecruiters":
         co = getattr(job, "board", None) or getattr(job, "company", None) or ""
         pid = getattr(job, "external_id", None) or ""
-        if _SLUG_RE.match(co) and _ID_RE.match(pid):
+        if _valid_slug(co) and _ID_RE.match(pid):
             return SmartRecruitersJobRef(co, pid)
     return None
 
@@ -328,6 +334,7 @@ def parse_smartrecruiters_api_payload(payload: dict[str, Any], ref: SmartRecruit
 def parse_smartrecruiters_form(html: str, ref: SmartRecruitersJobRef, title: str = "") -> RealForm:
     parser = _SmartRecruitersHTMLParser()
     parser.feed(html or "")
+    parser.close()
     warnings: list[str] = []
     controls = parser.controls
     if not controls:
@@ -348,6 +355,8 @@ def parse_smartrecruiters_form(html: str, ref: SmartRecruitersJobRef, title: str
 
 
 def _decode_json_dict(resp: httpx.Response, source_label: str) -> dict[str, Any]:
+    if len(resp.content) > MAX_PAGE_BYTES:
+        raise FormFetchError("form_fetch_failed", f"{source_label} payload is unexpectedly large")
     try:
         data = resp.json()
     except ValueError as exc:
@@ -368,16 +377,25 @@ def fetch_smartrecruiters_form(
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
-        resp = safe_https_get(http, ref.apply_url)
+        resp = safe_https_get(http, ref.apply_url, allowed_domains=("smartrecruiters.com",))
         if resp.status_code in (404, 410):
             raise FormFetchError("form_unavailable", f"posting not found: HTTP {resp.status_code}")
         if resp.status_code == 403:
-            api_resp = safe_https_get(http, ref.api_url, headers={"Accept": "application/json"})
+            api_resp = safe_https_get(
+                http,
+                ref.api_url,
+                headers={"Accept": "application/json"},
+                allowed_domains=("smartrecruiters.com",),
+            )
+            if api_resp.is_redirect:
+                raise FormFetchError("form_fetch_failed", f"SmartRecruiters redirected API request (HTTP {api_resp.status_code})")
             if api_resp.status_code == 200:
                 return parse_smartrecruiters_api_payload(_decode_json_dict(api_resp, "SmartRecruiters"), ref)
             if api_resp.status_code in (404, 410):
                 raise FormFetchError("form_unavailable", f"posting not found: HTTP {api_resp.status_code}")
             raise FormFetchError("blocked_by_bot_check", f"HTTP {resp.status_code} from SmartRecruiters")
+        if resp.is_redirect:
+            raise FormFetchError("form_fetch_failed", f"SmartRecruiters redirected the apply page (HTTP {resp.status_code})")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from SmartRecruiters")
         if len(resp.content) > MAX_PAGE_BYTES:
@@ -389,7 +407,7 @@ def fetch_smartrecruiters_form(
         return parse_smartrecruiters_form(resp.text, ref)
     except RedirectOriginError as exc:
         raise FormFetchError("form_fetch_failed", f"SmartRecruiters unsafe redirect blocked: {exc}") from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise FormFetchError("form_fetch_failed", f"network error: {exc}") from exc
     finally:
         if owns_client:

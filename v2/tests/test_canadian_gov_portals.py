@@ -266,3 +266,35 @@ def test_canadian_gov_ref_validation_traversal_and_fail_closed(tmp_path):
     with captcha_client:
         form = fetch_canadian_gov_form("gc_jobs", gc_ref, client=captcha_client)
     assert form.handoff == "captcha_detected"
+
+    with pytest.raises(ValueError):
+        GCJobsJobRef("12345", process_number="2026..01")
+
+    off_domain = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(302, headers={"Location": "https://evil.example/phish"})
+        )
+    )
+    empty_redir = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(302)))
+    oversized = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=b"x" * 4_000_005))
+    )
+    with off_domain, empty_redir, oversized:
+        with pytest.raises(FormFetchError, match="outside allowed domains"):
+            fetch_canadian_gov_form("gc_jobs", gc_ref, client=off_domain)
+        with pytest.raises(FormFetchError, match="redirect"):
+            fetch_canadian_gov_form("gc_jobs", gc_ref, client=empty_redir)
+        with pytest.raises(FormFetchError, match="large"):
+            fetch_canadian_gov_form("gc_jobs", gc_ref, client=oversized)
+
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    sym_file = tmp_path / "ops_careers_storage_state.json"
+    sym_file.symlink_to(outside)
+    with pytest.raises(ValueError, match="symlink"):
+        get_portal_storage_state("ops_careers", session_dir=tmp_path)
+
+    sym_dir = tmp_path / "sym_sessions"
+    sym_dir.symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="symlink"):
+        get_portal_storage_state("gc_jobs", session_dir=sym_dir)
