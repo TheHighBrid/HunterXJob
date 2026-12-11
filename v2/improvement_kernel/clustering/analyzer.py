@@ -6,11 +6,19 @@ upstream root causes from downstream symptoms.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
 
 from improvement_kernel.clustering.taxonomy import classify_failure
+
+
+def _bounded_signature(sig: str, max_len: int = 128) -> str:
+    if len(sig) <= max_len:
+        return sig
+    digest = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:8]
+    return f"{sig[: max_len - 9]}#{digest}"
 
 
 @dataclass
@@ -118,9 +126,9 @@ def analyze_causal_root_cause(run: Any, spans: list[Any]) -> CausalDiagnosis:
         failure_category=cat,
         failure_code=code,
         root_cause_span_id=earliest_failing_span.id,
-        root_cause_span_name=earliest_failing_span.name,
+        root_cause_span_name=(earliest_failing_span.name or "tool")[:128],
         error_message=err_msg,
-        pattern_signature=sig,
+        pattern_signature=_bounded_signature(sig, 128),
         diagnostic_target=diagnostic_target,
         details=details,
     )

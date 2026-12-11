@@ -77,13 +77,22 @@ class ContinuousImprovementLoop:
         """Backfill existing Application records into KernelRun traces if unrecorded."""
         from app.models import Application
 
+        if limit < 1:
+            return 0
+
         apps = (
             self.session.query(Application)
             .order_by(Application.created_at.desc())
             .limit(limit)
             .all()
         )
-        existing_run_ids = {r[0] for r in self.session.query(KernelRun.id).all()}
+        if not apps:
+            return 0
+        app_ids = [app.id for app in apps]
+        existing_run_ids = set(
+            self.session.execute(select(KernelRun.id).where(KernelRun.id.in_(app_ids))).scalars().all()
+        )
+        champion_version = get_current_champion(self.session, self.project).version
         backfilled = 0
         for app in apps:
             if app.id in existing_run_ids:
@@ -94,7 +103,7 @@ class ContinuousImprovementLoop:
                 trace_id=app.id,
                 project=self.project,
                 task_type=f"apply_{app.adapter_name or 'generic'}",
-                agent_version="v2.0.0-champion",
+                agent_version=champion_version,
                 status=status,
                 input_hash=app.idempotency_key or "",
                 output_hash=app.submitted_hash or "",
@@ -248,21 +257,19 @@ class ContinuousImprovementLoop:
         # Benchmark champion on golden benchmark
         logger.info("Benchmarking active champion %s on golden test suite", champion.version)
         champ_res = self.sandbox.run_benchmark(champion, self.golden_path)
+        if champ_res.runs_count == 0:
+            logger.warning("Golden benchmark at %s produced 0 runs; skipping candidate promotion", self.golden_path)
+            return decisions
 
         for candidate in candidates:
             logger.info("Benchmarking challenger %s on golden test suite", candidate.version)
             challenger_res = self.sandbox.run_benchmark(candidate, self.golden_path)
 
-            # Ensure paired evaluation
-            min_len = min(len(champ_res.scores), len(challenger_res.scores))
-            champ_scores = champ_res.scores[:min_len]
-            challenger_scores = challenger_res.scores[:min_len]
-
             result = self.promotion_gate.evaluate_challenger(
                 champion_version=champion.version,
                 challenger_version=candidate.version,
-                champion_scores=champ_scores,
-                challenger_scores=challenger_scores,
+                champion_scores=champ_res.scores,
+                challenger_scores=challenger_res.scores,
                 candidate_invariants_passed=challenger_res.invariants_passed,
                 risk_level=candidate.risk_level,
             )
@@ -286,6 +293,7 @@ class ContinuousImprovementLoop:
                 candidate.status = VersionStatus.champion.value
                 self.session.commit()
                 champion = candidate  # Update active champion reference for subsequent candidates
+                champ_res = challenger_res
             elif result.decision == PromotionDecision.reject:
                 candidate.status = VersionStatus.rejected.value
                 self.session.commit()

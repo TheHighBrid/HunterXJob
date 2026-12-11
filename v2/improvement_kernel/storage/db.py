@@ -111,7 +111,7 @@ def record_run(
         latency_ms=latency_ms,
         failure_code=failure_code,
         error_message=error_message,
-        user_feedback_json=json.dumps(user_feedback) if user_feedback else None,
+        user_feedback_json=json.dumps(user_feedback, default=str) if user_feedback else None,
     )
     session.add(run)
     session.commit()
@@ -127,9 +127,9 @@ def record_trace_spans(session: Session, spans: list[dict[str, Any]]) -> None:
             parent_id=s.get("parent_id"),
             span_type=s.get("span_type", "execute_tool"),
             name=s.get("name", "tool"),
-            attributes_json=json.dumps(s.get("attributes", {})),
-            input_json=json.dumps(s.get("input")) if s.get("input") is not None else None,
-            output_json=json.dumps(s.get("output")) if s.get("output") is not None else None,
+            attributes_json=json.dumps(s.get("attributes", {}), default=str),
+            input_json=json.dumps(s.get("input"), default=str) if s.get("input") is not None else None,
+            output_json=json.dumps(s.get("output"), default=str) if s.get("output") is not None else None,
             error_type=s.get("error_type"),
             error_message=s.get("error_message"),
             latency_ms=int(s.get("latency_ms", 0)),
@@ -147,7 +147,7 @@ def enqueue_job(
     """Enqueue an asynchronous improvement job (grading, clustering, synthesis, benchmark)."""
     job = ImprovementJob(
         job_type=job_type,
-        payload_json=json.dumps(payload),
+        payload_json=json.dumps(payload, default=str),
         status=JobStatus.pending.value,
         attempts=0,
         max_attempts=max_attempts,
@@ -176,7 +176,7 @@ def record_evaluation(
         passed=passed,
         score=score,
         rationale=rationale,
-        metrics_json=json.dumps(metrics or {}),
+        metrics_json=json.dumps(metrics or {}, default=str),
     )
     session.add(evaluation)
     session.commit()

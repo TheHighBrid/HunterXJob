@@ -108,6 +108,28 @@ class PromotionGate:
         self.session = session
         self.project = project
 
+    def _record_decision(
+        self,
+        champion_version: str,
+        challenger_version: str,
+        result: PromotionGateResult,
+    ) -> PromotionGateResult:
+        record = PromotionRecord(
+            project=self.project,
+            champion_version=champion_version,
+            challenger_version=challenger_version,
+            decision=result.decision.value,
+            mean_delta=result.mean_delta,
+            p_value=result.p_value,
+            cohens_d=result.cohens_d,
+            regressions_count=result.regressions_count,
+            invariants_passed=result.invariants_passed,
+            rationale=result.rationale,
+        )
+        self.session.add(record)
+        self.session.commit()
+        return result
+
     def evaluate_challenger(
         self,
         champion_version: str,
@@ -118,96 +140,143 @@ class PromotionGate:
         risk_level: str = "low",
     ) -> PromotionGateResult:
         if not candidate_invariants_passed:
-            return PromotionGateResult(
-                decision=PromotionDecision.reject,
-                mean_delta=0.0,
-                p_value=1.0,
-                cohens_d=0.0,
-                regressions_count=1,
-                invariants_passed=False,
-                rationale="Candidate failed Tier 1 deterministic invariants.",
+            return self._record_decision(
+                champion_version,
+                challenger_version,
+                PromotionGateResult(
+                    decision=PromotionDecision.reject,
+                    mean_delta=0.0,
+                    p_value=1.0,
+                    cohens_d=0.0,
+                    regressions_count=1,
+                    invariants_passed=False,
+                    rationale="Candidate failed Tier 1 deterministic invariants.",
+                ),
             )
 
-        n = min(len(champion_scores), len(challenger_scores))
+        if len(champion_scores) != len(challenger_scores):
+            return self._record_decision(
+                champion_version,
+                challenger_version,
+                PromotionGateResult(
+                    decision=PromotionDecision.reject,
+                    mean_delta=0.0,
+                    p_value=1.0,
+                    cohens_d=0.0,
+                    regressions_count=0,
+                    invariants_passed=True,
+                    rationale=(
+                        f"Mismatched paired benchmark sample counts: "
+                        f"champion={len(champion_scores)}, challenger={len(challenger_scores)}."
+                    ),
+                ),
+            )
+
+        n = len(champion_scores)
         if n == 0:
-            return PromotionGateResult(
-                decision=PromotionDecision.reject,
-                mean_delta=0.0,
-                p_value=1.0,
-                cohens_d=0.0,
-                regressions_count=0,
-                invariants_passed=True,
-                rationale="No benchmark scores available to evaluate.",
+            return self._record_decision(
+                champion_version,
+                challenger_version,
+                PromotionGateResult(
+                    decision=PromotionDecision.reject,
+                    mean_delta=0.0,
+                    p_value=1.0,
+                    cohens_d=0.0,
+                    regressions_count=0,
+                    invariants_passed=True,
+                    rationale="No benchmark scores available to evaluate.",
+                ),
             )
 
-        champ_slice = champion_scores[:n]
-        chall_slice = challenger_scores[:n]
-        diffs = [c - ch for c, ch in zip(chall_slice, champ_slice, strict=True)]
+        if not (all(math.isfinite(x) for x in champion_scores) and all(math.isfinite(x) for x in challenger_scores)):
+            return self._record_decision(
+                champion_version,
+                challenger_version,
+                PromotionGateResult(
+                    decision=PromotionDecision.reject,
+                    mean_delta=0.0,
+                    p_value=1.0,
+                    cohens_d=0.0,
+                    regressions_count=1,
+                    invariants_passed=False,
+                    rationale="Non-finite benchmark score (NaN/Inf) detected; failing closed.",
+                ),
+            )
 
-        # Zero-regression check on benchmark cases
-        regressions = sum(1 for c, ch in zip(chall_slice, champ_slice, strict=True) if (ch >= 0.70 and ch - c > 0.05))
+        diffs = [c - ch for c, ch in zip(challenger_scores, champion_scores, strict=True)]
+
+        # Zero-regression check across all benchmark cases (any drop > 0.05 is a regression)
+        regressions = sum(1 for c, ch in zip(challenger_scores, champion_scores, strict=True) if (ch - c > 0.05))
         if regressions > 0:
-            return PromotionGateResult(
-                decision=PromotionDecision.reject,
-                mean_delta=round(sum(diffs) / n, 4),
-                p_value=1.0,
-                cohens_d=0.0,
-                regressions_count=regressions,
-                invariants_passed=False,
-                rationale=f"Rejected: {regressions} regressions detected on benchmark set.",
+            return self._record_decision(
+                champion_version,
+                challenger_version,
+                PromotionGateResult(
+                    decision=PromotionDecision.reject,
+                    mean_delta=round(sum(diffs) / n, 4),
+                    p_value=1.0,
+                    cohens_d=0.0,
+                    regressions_count=regressions,
+                    invariants_passed=False,
+                    rationale=f"Rejected: {regressions} regressions detected on benchmark set.",
+                ),
             )
 
         mean_delta = sum(diffs) / n
         p_val = compute_wilcoxon_signed_rank(diffs)
-        d_val = compute_cohens_d(chall_slice, champ_slice)
+        d_val = compute_cohens_d(challenger_scores, champion_scores)
 
-        # Statistical superiority check
-        is_superior = (mean_delta > 0.005) and (p_val < 0.05 or (n >= 4 and all(d >= 0 for d in diffs) and mean_delta >= 0.02))
+        # Statistical superiority & practical effect-size check (d_Cohen >= 0.20, n >= 2)
+        is_superior = (
+            n >= 2
+            and mean_delta > 0.005
+            and d_val >= 0.20
+            and (p_val < 0.05 or (n >= 4 and all(d >= 0 for d in diffs) and mean_delta >= 0.02))
+        )
 
         if not is_superior:
-            return PromotionGateResult(
-                decision=PromotionDecision.reject,
-                mean_delta=round(mean_delta, 4),
-                p_value=round(p_val, 4),
-                cohens_d=round(d_val, 4),
-                regressions_count=0,
-                invariants_passed=True,
-                rationale=f"Performance gain not statistically significant (delta={mean_delta:+.4f}, p={p_val:.4f}). Champion retained.",
+            return self._record_decision(
+                champion_version,
+                challenger_version,
+                PromotionGateResult(
+                    decision=PromotionDecision.reject,
+                    mean_delta=round(mean_delta, 4),
+                    p_value=round(p_val, 4),
+                    cohens_d=round(d_val, 4),
+                    regressions_count=0,
+                    invariants_passed=True,
+                    rationale=(
+                        f"Performance gain not statistically significant or effect size too small "
+                        f"(delta={mean_delta:+.4f}, p={p_val:.4f}, d={d_val:.2f}). Champion retained."
+                    ),
+                ),
             )
 
         if risk_level in ("high", "critical"):
-            return PromotionGateResult(
-                decision=PromotionDecision.human_review_required,
+            return self._record_decision(
+                champion_version,
+                challenger_version,
+                PromotionGateResult(
+                    decision=PromotionDecision.human_review_required,
+                    mean_delta=round(mean_delta, 4),
+                    p_value=round(p_val, 4),
+                    cohens_d=round(d_val, 4),
+                    regressions_count=0,
+                    invariants_passed=True,
+                    rationale="Challenger is statistically superior with zero regressions; requires human confirmation per risk policy.",
+                ),
+            )
+
+        return self._record_decision(
+            champion_version,
+            challenger_version,
+            PromotionGateResult(
+                decision=PromotionDecision.promote_auto,
                 mean_delta=round(mean_delta, 4),
                 p_value=round(p_val, 4),
                 cohens_d=round(d_val, 4),
                 regressions_count=0,
                 invariants_passed=True,
-                rationale="Challenger is statistically superior with zero regressions; requires human confirmation per risk policy.",
-            )
-
-        # Record promotion in DB
-        record = PromotionRecord(
-            project=self.project,
-            champion_version=champion_version,
-            challenger_version=challenger_version,
-            decision=PromotionDecision.promote_auto.value,
-            mean_delta=round(mean_delta, 4),
-            p_value=round(p_val, 4),
-            cohens_d=round(d_val, 4),
-            regressions_count=0,
-            invariants_passed=True,
-            rationale=f"Auto-promoted: delta={mean_delta:+.4f}, p={p_val:.4f}, d={d_val:.2f}, regressions=0.",
-        )
-        self.session.add(record)
-        self.session.commit()
-
-        return PromotionGateResult(
-            decision=PromotionDecision.promote_auto,
-            mean_delta=round(mean_delta, 4),
-            p_value=round(p_val, 4),
-            cohens_d=round(d_val, 4),
-            regressions_count=0,
-            invariants_passed=True,
-            rationale=f"Auto-promoted: delta={mean_delta:+.4f}, p={p_val:.4f}, d={d_val:.2f}, regressions=0.",
+                rationale=f"Auto-promoted: delta={mean_delta:+.4f}, p={p_val:.4f}, d={d_val:.2f}, regressions=0.",
+            ),
         )

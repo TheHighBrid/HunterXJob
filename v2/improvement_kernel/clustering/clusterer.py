@@ -6,6 +6,7 @@ failures into immutable replay test cases in evals/hunterxjob/replay_cases.jsonl
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,10 +38,22 @@ def cluster_run_failure(
 
     diagnosis = analyze_causal_root_cause(run, spans)
 
-    # Check if defect cluster with this signature already exists
+    # Check if defect cluster with this signature already exists for this project.
+    # Because pattern_signature is globally unique on kernel_defects, disambiguate
+    # cross-project collisions by prefixing the project slug.
+    signature = diagnosis.pattern_signature
     cluster = session.execute(
-        select(DefectCluster).where(DefectCluster.pattern_signature == diagnosis.pattern_signature)
+        select(DefectCluster).where(DefectCluster.pattern_signature == signature)
     ).scalar_one_or_none()
+    if cluster is not None and cluster.project != run.project:
+        prefixed = f"{run.project}::{signature}"
+        if len(prefixed) > 128:
+            digest = hashlib.sha256(prefixed.encode("utf-8")).hexdigest()[:8]
+            prefixed = f"{prefixed[:119]}#{digest}"
+        signature = prefixed
+        cluster = session.execute(
+            select(DefectCluster).where(DefectCluster.pattern_signature == signature)
+        ).scalar_one_or_none()
 
     if cluster:
         run_ids: list[str] = []
@@ -59,8 +72,8 @@ def cluster_run_failure(
             project=run.project,
             failure_category=diagnosis.failure_category,
             failure_code=diagnosis.failure_code,
-            root_cause_span=diagnosis.root_cause_span_name,
-            pattern_signature=diagnosis.pattern_signature,
+            root_cause_span=diagnosis.root_cause_span_name[:128],
+            pattern_signature=signature,
             occurrences_count=1,
             example_run_ids_json=json.dumps([run_id]),
             status=DefectStatus.open.value,
@@ -70,7 +83,7 @@ def cluster_run_failure(
         session.commit()
 
     # Automatically generate a Replay Test Case in evals/hunterxjob/replay_cases.jsonl
-    _record_replay_case(run, diagnosis, replay_path or REPLAY_CASES_PATH)
+    _record_replay_case(run, diagnosis, replay_path or REPLAY_CASES_PATH, signature=signature)
 
     # Enqueue candidate synthesis job for this defect cluster
     enqueue_job(
@@ -87,11 +100,12 @@ def cluster_run_failure(
     return cluster
 
 
-def _record_replay_case(run: Any, diagnosis: Any, target_path: Path) -> None:
+def _record_replay_case(run: Any, diagnosis: Any, target_path: Path, signature: str | None = None) -> None:
     """Append a regression replay case to target_path."""
     if target_path.parent.is_symlink() or target_path.is_symlink():
         raise ValueError(f"refusing symlinked replay cases path: {target_path}")
     target_path.parent.mkdir(parents=True, exist_ok=True)
+    effective_sig = signature or diagnosis.pattern_signature
 
     replay_entry = {
         "case_id": f"replay_{run.id[:8]}",
@@ -99,7 +113,7 @@ def _record_replay_case(run: Any, diagnosis: Any, target_path: Path) -> None:
         "project": run.project,
         "task_type": run.task_type,
         "failure_code": diagnosis.failure_code,
-        "pattern_signature": diagnosis.pattern_signature,
+        "pattern_signature": effective_sig,
         "root_cause_span": diagnosis.root_cause_span_name,
         "error_message": diagnosis.error_message,
         "input_hash": run.input_hash,
@@ -114,7 +128,7 @@ def _record_replay_case(run: Any, diagnosis: Any, target_path: Path) -> None:
                     existing_cases.append(json.loads(line))
 
     # Don't duplicate signature if already in replay cases
-    if not any(c.get("pattern_signature") == diagnosis.pattern_signature for c in existing_cases):
+    if not any(c.get("pattern_signature") == effective_sig for c in existing_cases):
         with open(target_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(replay_entry) + "\n")
 

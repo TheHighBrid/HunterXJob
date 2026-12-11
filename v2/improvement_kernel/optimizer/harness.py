@@ -11,8 +11,28 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+
+def _merge_patch_node(base: Any, patch: Any) -> Any:
+    """Recursively merge a declarative harness patch without clobbering sibling keys."""
+    if isinstance(base, Mapping) and isinstance(patch, Mapping):
+        merged = copy.deepcopy(dict(base))
+        for k, v in patch.items():
+            if k in merged:
+                merged[k] = _merge_patch_node(merged[k], v)
+            else:
+                merged[k] = copy.deepcopy(v)
+        return merged
+    if isinstance(base, list) and isinstance(patch, list):
+        merged_list = copy.deepcopy(base)
+        for item in patch:
+            if item not in merged_list:
+                merged_list.insert(0, copy.deepcopy(item))
+        return merged_list
+    return copy.deepcopy(patch)
 
 
 @dataclass
@@ -41,15 +61,16 @@ class AgentHarness:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AgentHarness:
+        raw = dict(data) if isinstance(data, Mapping) else {}
         known_keys = {"selectors", "answer_policies", "prompt_templates", "decision_weights", "routing_rules", "tile_config"}
-        extra = {k: copy.deepcopy(v) for k, v in data.items() if k not in known_keys}
+        extra = {k: copy.deepcopy(v) for k, v in raw.items() if k not in known_keys}
         return cls(
-            selectors=copy.deepcopy(data.get("selectors", {})),
-            answer_policies=copy.deepcopy(data.get("answer_policies", {})),
-            prompt_templates=copy.deepcopy(data.get("prompt_templates", {})),
-            decision_weights=copy.deepcopy(data.get("decision_weights", {})),
-            routing_rules=copy.deepcopy(data.get("routing_rules", {})),
-            tile_config=copy.deepcopy(data.get("tile_config", {})),
+            selectors=copy.deepcopy(raw.get("selectors")) if isinstance(raw.get("selectors"), Mapping) else {},
+            answer_policies=copy.deepcopy(raw.get("answer_policies")) if isinstance(raw.get("answer_policies"), Mapping) else {},
+            prompt_templates=copy.deepcopy(raw.get("prompt_templates")) if isinstance(raw.get("prompt_templates"), Mapping) else {},
+            decision_weights=copy.deepcopy(raw.get("decision_weights")) if isinstance(raw.get("decision_weights"), Mapping) else {},
+            routing_rules=copy.deepcopy(raw.get("routing_rules")) if isinstance(raw.get("routing_rules"), Mapping) else {},
+            tile_config=copy.deepcopy(raw.get("tile_config")) if isinstance(raw.get("tile_config"), Mapping) else {},
             extra=extra,
         )
 
@@ -60,14 +81,18 @@ class AgentHarness:
 
     @property
     def config_hash(self) -> str:
-        serialized = json.dumps(
-            {
-                "selectors": self.selectors,
-                "answer_policies": self.answer_policies,
-                "decision_weights": self.decision_weights,
-            },
-            sort_keys=True,
-        )
+        payload: dict[str, Any] = {
+            "selectors": self.selectors,
+            "answer_policies": self.answer_policies,
+            "decision_weights": self.decision_weights,
+        }
+        if self.routing_rules:
+            payload["routing_rules"] = self.routing_rules
+        if self.tile_config:
+            payload["tile_config"] = self.tile_config
+        if self.extra:
+            payload["extra"] = self.extra
+        serialized = json.dumps(payload, sort_keys=True)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
 
     def diff(self, other: AgentHarness) -> dict[str, Any]:
@@ -76,7 +101,17 @@ class AgentHarness:
         other_dict = other.to_dict()
         delta: dict[str, Any] = {}
 
-        for section in ["selectors", "answer_policies", "prompt_templates", "decision_weights"]:
+        all_sections = list(dict.fromkeys([
+            "selectors",
+            "answer_policies",
+            "prompt_templates",
+            "decision_weights",
+            "routing_rules",
+            "tile_config",
+            *self_dict.keys(),
+            *other_dict.keys(),
+        ]))
+        for section in all_sections:
             s_val = self_dict.get(section, {})
             o_val = other_dict.get(section, {})
             if s_val != o_val:
@@ -89,26 +124,14 @@ class AgentHarness:
     def apply_patch(self, patch: dict[str, Any]) -> AgentHarness:
         """Return a new AgentHarness with patch applied recursively."""
         new_dict = copy.deepcopy(self.to_dict())
+        if not isinstance(patch, Mapping):
+            return AgentHarness.from_dict(new_dict)
 
         for section, section_patch in patch.items():
             if section not in new_dict:
                 new_dict[section] = copy.deepcopy(section_patch)
-                continue
-
-            if isinstance(section_patch, dict) and isinstance(new_dict[section], dict):
-                # Deep merge or update
-                for k, v in section_patch.items():
-                    if isinstance(v, list) and isinstance(new_dict[section].get(k), list):
-                        # Combine or replace depending on patch directive
-                        # If list of selectors, prepend/merge unique items
-                        existing = new_dict[section][k]
-                        for item in v:
-                            if item not in existing:
-                                existing.insert(0, item)
-                    else:
-                        new_dict[section][k] = copy.deepcopy(v)
             else:
-                new_dict[section] = copy.deepcopy(section_patch)
+                new_dict[section] = _merge_patch_node(new_dict[section], section_patch)
 
         return AgentHarness.from_dict(new_dict)
 

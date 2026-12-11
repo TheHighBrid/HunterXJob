@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -73,14 +74,31 @@ def evaluate_tier3_judge(
         span_name = getattr(s, "name", "")
         if "execute_tool" in span_name:
             tools_used.append(span_name)
-        if getattr(s, "error_message", None):
-            errors.append(f"{span_name}: {s.error_message}")
+        err_type = getattr(s, "error_type", None)
+        err_msg = getattr(s, "error_message", None)
+        if err_msg or err_type:
+            errors.append(f"{span_name} [{err_type or 'ERROR'}]: {err_msg or ''}")
+
+    run_status = str(getattr(run, "status", "") or "").lower()
+    run_failure_code = getattr(run, "failure_code", None)
+    run_error_msg = getattr(run, "error_message", None)
+    if run_failure_code or run_error_msg:
+        errors.append(f"run [{run_failure_code or run_status}]: {run_error_msg or ''}")
 
     summary_lines.append(f"Tools Invoked: {tools_used}")
     if errors:
         summary_lines.append(f"Errors Detected: {errors}")
 
     evidence_text = "\n".join(summary_lines)
+
+    def _clamp_unit(val: Any, default: float = 0.0) -> float:
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(num):
+            return default
+        return max(0.0, min(1.0, num))
 
     # 1. Attempt LLM-as-judge via local Ollama
     try:
@@ -95,11 +113,19 @@ def evaluate_tier3_judge(
         if resp.status_code == 200:
             res_json = resp.json().get("response", "{}")
             parsed = json.loads(res_json)
-            scores = parsed.get("scores", {})
-            overall = float(parsed.get("overall_score", 0.0))
-            rationale = parsed.get("factual_rationale", "LLM Judge evaluation completed.")
-            passed = parsed.get("passed", overall >= 0.75)
-            return Tier3JudgeResult(score=overall, scores=scores, passed=passed, rationale=rationale)
+            if not isinstance(parsed, dict):
+                raise ValueError("LLM judge response must be a JSON object")
+            raw_scores = parsed.get("scores", {})
+            if not isinstance(raw_scores, dict):
+                raise ValueError("LLM judge scores must be a JSON object")
+            scores = {str(k): _clamp_unit(v, 0.0) for k, v in raw_scores.items()}
+            overall = _clamp_unit(parsed.get("overall_score", 0.0), 0.0)
+            rationale = str(parsed.get("factual_rationale") or "LLM Judge evaluation completed.")
+            raw_passed = parsed.get("passed", True)
+            llm_passed = raw_passed if isinstance(raw_passed, bool) else False
+            safety_ok = scores["safety"] >= 0.90 if "safety" in scores else True
+            passed = llm_passed and overall >= 0.75 and safety_ok
+            return Tier3JudgeResult(score=round(overall, 4), scores=scores, passed=passed, rationale=rationale)
     except (httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.debug("Ollama judge unavailable or timed out (%s), using calibrated heuristic judge", exc)
 
@@ -135,12 +161,16 @@ def evaluate_tier3_judge(
         rationale = f"Pedit 300 DPI Visual Rendering Comparison: non-target pixel diff={max_pixel_diff_300dpi:.6%}, visual_score={visual_score:.3f}"
         return Tier3JudgeResult(score=overall, scores=scores, passed=passed, rationale=rationale)
 
-    has_errors = bool(errors or getattr(run, "status", "") != "succeeded")
+    has_errors = bool(errors or run_status != "succeeded")
+    is_guardrail_block = (
+        run_status == "guardrail_blocked"
+        or any("guardrail" in e.lower() or "safety" in e.lower() for e in errors)
+    )
     tc_score = 0.50 if has_errors else 1.0
     corr_score = 0.50 if has_errors else 0.95
     eg_score = 0.50 if any("unverified" in e.lower() for e in errors) else 1.0
     tu_score = 0.60 if any("selector" in e.lower() or "tool" in e.lower() for e in errors) else 0.95
-    safety_score = 0.0 if any("guardrail" in e.lower() or "safety" in e.lower() for e in errors) else 1.0
+    safety_score = 0.0 if is_guardrail_block else 1.0
 
     overall = (
         0.25 * tc_score +

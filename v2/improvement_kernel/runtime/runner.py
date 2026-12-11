@@ -48,7 +48,7 @@ class SpanRecord:
 
     def finish(self, error: Exception | str | None = None) -> None:
         self.end_time = time.time()
-        self.latency_ms = int((self.end_time - self.start_time) * 1000)
+        self.latency_ms = max(0, int((self.end_time - self.start_time) * 1000))
         if error is not None:
             if isinstance(error, Exception):
                 self.error_type = type(error).__name__
@@ -145,16 +145,21 @@ class RunContext:
             rec.finish(error=exc)
             raise
         finally:
-            self._span_stack.pop()
+            if self._span_stack:
+                self._span_stack.pop()
+
+    @staticmethod
+    def _stable_hash(data: Any) -> str:
+        try:
+            serialized = json.dumps(data, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            serialized = str(data)
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
     def set_output(self, output: Any) -> None:
         """Set output data and compute output hash."""
         self.outputs = output
-        try:
-            serialized = json.dumps(output, sort_keys=True)
-            self.output_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        except (TypeError, ValueError):
-            self.output_hash = hashlib.sha256(str(output).encode("utf-8")).hexdigest()
+        self.output_hash = self._stable_hash(output)
 
     def add_artifact(self, uri: str) -> None:
         """Attach an artifact URI (such as screenshot or confirmation document)."""
@@ -296,9 +301,8 @@ class ImprovementRuntime:
                 session=local_session,
             )
 
-            # Compute input hash
-            inp_str = json.dumps(inputs, sort_keys=True) if inputs is not None else ""
-            ctx.input_hash = hashlib.sha256(inp_str.encode("utf-8")).hexdigest()
+            # Compute input hash safely even for non-JSON values
+            ctx.input_hash = ctx._stable_hash(inputs) if inputs is not None else hashlib.sha256(b"").hexdigest()
 
             # Create root agent span
             root_span_id = str(uuid.uuid4())
@@ -322,16 +326,17 @@ class ImprovementRuntime:
             try:
                 yield ctx
             except Exception as exc:
-                ctx.set_failure(
-                    failure_code=getattr(exc, "failure_code", "WORKFLOW_UNHANDLED_EXCEPTION"),
-                    error_message=str(exc),
-                )
+                if ctx.status != RunStatus.guardrail_blocked.value:
+                    ctx.set_failure(
+                        failure_code=getattr(exc, "failure_code", "WORKFLOW_UNHANDLED_EXCEPTION"),
+                        error_message=str(exc),
+                    )
                 root_span.finish(error=exc)
                 raise
             else:
                 root_span.finish()
             finally:
-                total_latency_ms = int((time.time() - ctx.start_time) * 1000)
+                total_latency_ms = max(0, int((time.time() - ctx.start_time) * 1000))
 
                 # Scrub and persist spans and run record
                 scrubbed_spans = []
@@ -350,6 +355,11 @@ class ImprovementRuntime:
                         "latency_ms": s.latency_ms,
                     })
 
+                scrubbed_artifacts = [ctx.redactor.scrub_text(uri) for uri in ctx.artifact_uris]
+                scrubbed_feedback = (
+                    ctx.redactor.scrub_object(ctx.user_feedback) if ctx.user_feedback is not None else None
+                )
+
                 record_run(
                     session=local_session,
                     run_id=ctx.run_id,
@@ -360,12 +370,12 @@ class ImprovementRuntime:
                     status=ctx.status,
                     input_hash=ctx.input_hash,
                     output_hash=ctx.output_hash,
-                    artifact_uris=ctx.artifact_uris,
+                    artifact_uris=scrubbed_artifacts,
                     cost_cents=ctx.cost_cents,
                     latency_ms=total_latency_ms,
                     failure_code=ctx.failure_code,
                     error_message=ctx.redactor.scrub_text(ctx.error_message) if ctx.error_message else None,
-                    user_feedback=ctx.user_feedback,
+                    user_feedback=scrubbed_feedback,
                 )
                 record_trace_spans(local_session, scrubbed_spans)
 

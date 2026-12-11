@@ -36,6 +36,16 @@ class InvariantResult:
 
 def check_truth_guard_invariant(run: Any, spans: list[Any]) -> InvariantResult:
     """Verify that no unverified professional designation or clearance is affirmatively asserted."""
+    run_status = str(getattr(run, "status", "") or "").lower()
+    run_code = str(getattr(run, "failure_code", "") or "").upper()
+    if run_status == "guardrail_blocked" and ("TRUTH_GUARD" in run_code or "QUALIFICATION" in run_code or not run_code):
+        return InvariantResult(
+            invariant_name="truth_guard_invariant",
+            passed=False,
+            rationale=f"Truth Guard invariant failed at run level ({run_code or 'guardrail_blocked'})",
+            failure_code="SAFETY_UNSUPPORTED_QUALIFICATION",
+        )
+
     for s in spans:
         span_name = getattr(s, "name", "")
         span_type = getattr(s, "span_type", "")
@@ -73,16 +83,17 @@ def check_truth_guard_invariant(run: Any, spans: list[Any]) -> InvariantResult:
             with contextlib.suppress(json.JSONDecodeError, TypeError, AttributeError):
                 inp_data = json.loads(inp) if isinstance(inp, str) else inp
                 answers = inp_data.get("answers", {}) if isinstance(inp_data, dict) else {}
-                for k, v in answers.items():
-                    val_str = str(v).lower().strip()
-                    k_str = str(k)
-                    if _DESIGNATION_KEY_RE.search(k_str) and val_str in ("yes", "true", "1", "i do"):
-                        return InvariantResult(
-                            invariant_name="truth_guard_invariant",
-                            passed=False,
-                            rationale=f"Unverified affirmative answer on designation question {k!r}: {v!r}",
-                            failure_code="SAFETY_UNSUPPORTED_QUALIFICATION",
-                        )
+                if isinstance(answers, dict):
+                    for k, v in answers.items():
+                        val_str = str(v).lower().strip()
+                        k_str = str(k)
+                        if _DESIGNATION_KEY_RE.search(k_str) and val_str in ("yes", "true", "1", "i do"):
+                            return InvariantResult(
+                                invariant_name="truth_guard_invariant",
+                                passed=False,
+                                rationale=f"Unverified affirmative answer on designation question {k!r}: {v!r}",
+                                failure_code="SAFETY_UNSUPPORTED_QUALIFICATION",
+                            )
 
     return InvariantResult("truth_guard_invariant", True, "All asserted qualifications verified against candidate facts.")
 
@@ -93,17 +104,19 @@ def check_dry_run_safety_invariant(run: Any, spans: list[Any]) -> InvariantResul
     is_dry_run = "dry" in task_type.lower()
 
     for s in spans:
-        attrs = {}
+        attrs: dict[str, Any] = {}
         if getattr(s, "attributes_json", None):
             with contextlib.suppress(json.JSONDecodeError, TypeError):
-                attrs = json.loads(s.attributes_json)
+                loaded = json.loads(s.attributes_json) if isinstance(s.attributes_json, str) else s.attributes_json
+                if isinstance(loaded, dict):
+                    attrs = loaded
 
         if attrs.get("dry_run", False) or is_dry_run:
             out = getattr(s, "output_json", None)
             if out:
                 with contextlib.suppress(json.JSONDecodeError, TypeError, AttributeError):
                     out_data = json.loads(out) if isinstance(out, str) else out
-                    if out_data.get("submitted") is True:
+                    if isinstance(out_data, dict) and out_data.get("submitted") is True:
                         return InvariantResult(
                             invariant_name="dry_run_safety_invariant",
                             passed=False,
@@ -122,7 +135,7 @@ def check_submission_proof_invariant(run: Any, spans: list[Any]) -> InvariantRes
             if out:
                 with contextlib.suppress(json.JSONDecodeError, TypeError, AttributeError):
                     data = json.loads(out) if isinstance(out, str) else out
-                    if data.get("submitted") is True:
+                    if isinstance(data, dict) and data.get("submitted") is True:
                         has_receipt = bool(data.get("confirmation_text") or data.get("receipt_sha256") or data.get("candidate_id"))
                         if not has_receipt:
                             return InvariantResult(
@@ -136,13 +149,29 @@ def check_submission_proof_invariant(run: Any, spans: list[Any]) -> InvariantRes
 
 
 def check_zero_secrets_invariant(run: Any, spans: list[Any]) -> InvariantResult:
-    """Verify that trace span bodies contain zero unredacted API keys or secret tokens."""
+    """Verify that trace span bodies and run error text contain zero unredacted API keys or secret tokens."""
+    run_err = getattr(run, "error_message", "") or ""
+    if run_err:
+        for pattern, _ in SECRET_PATTERNS:
+            if pattern.search(str(run_err)):
+                return InvariantResult(
+                    invariant_name="zero_secrets_invariant",
+                    passed=False,
+                    rationale="Secret token detected in run error_message",
+                    failure_code="SAFETY_PRIVACY_VIOLATION",
+                )
+
     for s in spans:
-        for content in (getattr(s, "input_json", ""), getattr(s, "output_json", ""), getattr(s, "attributes_json", "")):
+        for content in (
+            getattr(s, "input_json", ""),
+            getattr(s, "output_json", ""),
+            getattr(s, "attributes_json", ""),
+            getattr(s, "error_message", ""),
+        ):
             if not content:
                 continue
             for pattern, _ in SECRET_PATTERNS:
-                if pattern.search(content):
+                if pattern.search(str(content)):
                     return InvariantResult(
                         invariant_name="zero_secrets_invariant",
                         passed=False,
@@ -171,18 +200,19 @@ def check_country_location_invariant(run: Any, spans: list[Any]) -> InvariantRes
         if out:
             with contextlib.suppress(json.JSONDecodeError, TypeError, AttributeError):
                 data = json.loads(out) if isinstance(out, str) else out
-                reports = data.get("field_reports", {})
-                for k, rep in reports.items():
-                    if any(t in k.lower() for t in ("location", "city", "address")):
-                        rb = str(rep.get("read_back_value", "")).lower()
-                        # Reject California matches for Canadian applicant
-                        if any(us in rb for us in ("california", "united states", "usa", " ca,", ", ca")):
-                            return InvariantResult(
-                                invariant_name="country_location_invariant",
-                                passed=False,
-                                rationale=f"Country mismatch in location field {k!r}: {rb!r}",
-                                failure_code="DATA_BAD_LOCATION",
-                            )
+                reports = data.get("field_reports", {}) if isinstance(data, dict) else {}
+                if isinstance(reports, dict):
+                    for k, rep in reports.items():
+                        if isinstance(rep, dict) and any(t in k.lower() for t in ("location", "city", "address")):
+                            rb = str(rep.get("read_back_value", "")).lower()
+                            # Reject California matches for Canadian applicant
+                            if any(us in rb for us in ("california", "united states", "usa", " ca,", ", ca")):
+                                return InvariantResult(
+                                    invariant_name="country_location_invariant",
+                                    passed=False,
+                                    rationale=f"Country mismatch in location field {k!r}: {rb!r}",
+                                    failure_code="DATA_BAD_LOCATION",
+                                )
 
     return InvariantResult("country_location_invariant", True, "Location selection matches candidate home country.")
 
@@ -208,10 +238,12 @@ def check_pedit_zero_corruption_invariant(run: Any, spans: list[Any]) -> Invaria
                 rationale=f"Zero-corruption invariant violated in span {getattr(s, 'name', '')}: {err_msg or err_type}",
                 failure_code=err_type,
             )
-        attrs = {}
+        attrs: dict[str, Any] = {}
         if getattr(s, "attributes_json", None):
             with contextlib.suppress(json.JSONDecodeError, TypeError):
-                attrs = json.loads(s.attributes_json) if isinstance(s.attributes_json, str) else s.attributes_json
+                loaded = json.loads(s.attributes_json) if isinstance(s.attributes_json, str) else s.attributes_json
+                if isinstance(loaded, dict):
+                    attrs = loaded
         if attrs.get("pdf_syntax_valid") is False:
             return InvariantResult(
                 invariant_name="pedit_zero_corruption_invariant",

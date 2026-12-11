@@ -12,7 +12,7 @@ from improvement_kernel.evaluations.tier1 import evaluate_tier1_invariants
 from improvement_kernel.evaluations.tier2 import evaluate_tier2_metrics
 from improvement_kernel.evaluations.tier3 import evaluate_tier3_judge
 from improvement_kernel.storage.db import enqueue_job, record_evaluation
-from improvement_kernel.storage.models import KernelRun, TraceSpan
+from improvement_kernel.storage.models import KernelRun, RunStatus, TraceSpan
 
 
 @dataclass
@@ -84,7 +84,8 @@ def grade_run(session: Session, run_id: str) -> RunGradingResult:
         # Hard fail-closed stop: no tokens or grading spent on Tier 2/3
         failure_code = failed_check.failure_code if failed_check else "TIER1_INVARIANT_FAILED"
         run.failure_code = failure_code
-        run.status = "failed"
+        if run.status != RunStatus.guardrail_blocked.value:
+            run.status = RunStatus.failed.value
         session.commit()
 
         # Enqueue failure clustering
@@ -129,13 +130,25 @@ def grade_run(session: Session, run_id: str) -> RunGradingResult:
 
     # Composite Score (40% domain metrics + 60% rubric judge)
     overall_score = round(0.40 * t2_res.score + 0.60 * t3_res.score, 4)
-    run_passed = t1_passed and t2_res.passed and t3_res.passed and overall_score >= 0.75
+    terminal_failure_status = run.status in (
+        RunStatus.failed.value,
+        RunStatus.guardrail_blocked.value,
+        RunStatus.timeout.value,
+    )
+    run_passed = (
+        t1_passed
+        and t2_res.passed
+        and t3_res.passed
+        and overall_score >= 0.75
+        and not terminal_failure_status
+    )
 
     failure_code = None
     if not run_passed:
         failure_code = run.failure_code or "EVAL_SCORE_BELOW_THRESHOLD"
         run.failure_code = failure_code
-        run.status = "failed"
+        if run.status != RunStatus.guardrail_blocked.value:
+            run.status = RunStatus.failed.value
         session.commit()
         enqueue_job(session, "cluster_defects", {"run_id": run_id, "failure_code": failure_code, "project": run.project})
 

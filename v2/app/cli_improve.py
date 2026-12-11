@@ -122,6 +122,9 @@ def _cmd_improve_run(args: argparse.Namespace) -> int:
 
     project = getattr(args, "project", "hunterxjob")
     interval = getattr(args, "interval", 0)
+    if interval < 0:
+        print("Error: --interval must be >= 0.", file=sys.stderr)
+        return 1
 
     while True:
         timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -177,6 +180,9 @@ def _cmd_improve_run(args: argparse.Namespace) -> int:
 
 def _cmd_improve_evaluate(args: argparse.Namespace) -> int:
     """Evaluate recent un-graded traces."""
+    if args.limit < 1:
+        print("Error: --limit must be >= 1.", file=sys.stderr)
+        return 1
     project = getattr(args, "project", "hunterxjob")
     with _session() as db:
         loop = ContinuousImprovementLoop(session=db, project=project)
@@ -252,6 +258,15 @@ def _cmd_improve_rollback(args: argparse.Namespace) -> int:
             ).scalar_one_or_none()
             if not target:
                 print(f"Error: Specified version '{target_version}' not found for {project}.", file=sys.stderr)
+                return 1
+            if target.id == champion.id or target.version == champion.version:
+                print(f"Error: Version '{target_version}' is already the active champion.", file=sys.stderr)
+                return 1
+            if target.status == VersionStatus.rejected.value:
+                print(
+                    f"Error: Refusing rollback to rejected version '{target_version}' (failed invariants or caused regressions).",
+                    file=sys.stderr,
+                )
                 return 1
         else:
             # Pick most recent non-rejected/non-candidate version

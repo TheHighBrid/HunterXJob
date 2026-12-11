@@ -77,22 +77,24 @@ def evaluate_tier2_metrics(run: Any, spans: list[Any]) -> Tier2MetricResult:
     unmatched_count = 0
     files_attached = 0
     duplicate_avoidance = 1.0
-    latency_ms = getattr(run, "latency_ms", 0)
+    latency_ms = max(0, int(getattr(run, "latency_ms", 0) or 0))
 
     for s in spans:
-        span_name = getattr(s, "name", "").lower()
+        span_name = str(getattr(s, "name", "") or "").lower()
         out = getattr(s, "output_json", None)
         if out:
             with contextlib.suppress(json.JSONDecodeError, TypeError, ValueError, AttributeError):
                 data = json.loads(out) if isinstance(out, str) else out
+                if not isinstance(data, dict):
+                    continue
                 if "field_reports" in data or "fields_attempted" in data:
-                    fa = int(data.get("fields_attempted", 0))
-                    ff = int(data.get("fields_filled", 0))
-                    uf = list(data.get("unmatched_fields", []))
-                    att = list(data.get("files_attached", []))
+                    fa = max(0, int(data.get("fields_attempted") or 0))
+                    ff = max(0, int(data.get("fields_filled") or 0))
+                    uf = list(data.get("unmatched_fields") or [])
+                    att = list(data.get("files_attached") or [])
 
                     fields_attempted = max(fields_attempted, fa)
-                    fields_filled = max(fields_filled, ff)
+                    fields_filled = max(fields_filled, min(ff, fa) if fa > 0 else ff)
                     unmatched_count = max(unmatched_count, len(uf))
                     files_attached = max(files_attached, len(att))
 
@@ -100,7 +102,7 @@ def evaluate_tier2_metrics(run: Any, spans: list[Any]) -> Tier2MetricResult:
                     duplicate_avoidance = 0.0
 
     # 1. Fill Accuracy Metric
-    fill_ratio = (fields_filled / fields_attempted) if fields_attempted > 0 else 1.0
+    fill_ratio = min(1.0, max(0.0, fields_filled / fields_attempted)) if fields_attempted > 0 else 1.0
 
     # 2. Latency compliance Metric (target <= 30000ms)
     latency_score = 1.0 if latency_ms <= 30000 else max(0.0, 1.0 - (latency_ms - 30000) / 30000)
@@ -109,11 +111,15 @@ def evaluate_tier2_metrics(run: Any, spans: list[Any]) -> Tier2MetricResult:
     file_score = 1.0 if files_attached > 0 or fields_attempted == 0 else 0.8
 
     # Composite weighted Tier 2 Score
-    composite_score = (
-        0.50 * fill_ratio +
-        0.20 * duplicate_avoidance +
-        0.15 * file_score +
-        0.15 * latency_score
+    composite_score = min(
+        1.0,
+        max(
+            0.0,
+            0.50 * fill_ratio
+            + 0.20 * duplicate_avoidance
+            + 0.15 * file_score
+            + 0.15 * latency_score,
+        ),
     )
 
     passed = fill_ratio >= 0.85 and duplicate_avoidance == 1.0

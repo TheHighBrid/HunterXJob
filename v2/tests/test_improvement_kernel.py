@@ -440,3 +440,248 @@ def test_redactor_extra_secrets_idempotent_clustering_and_symlink_guards(in_memo
     assert res_unsafe.failure_code == "SAFETY_UNSUPPORTED_QUALIFICATION"
 
 
+def test_harness_deep_merge_config_hash_and_synthesizer_bounds(in_memory_db):
+    harness = default_harness()
+    patched_sel = harness.apply_patch({"selectors": {"ashby": {"location": ["input#_new_loc"]}}})
+    assert "input#_new_loc" in patched_sel.selectors["ashby"]["location"]
+    assert patched_sel.selectors["ashby"]["resume"] == harness.selectors["ashby"]["resume"]
+    assert patched_sel.selectors["global"] == harness.selectors["global"]
+
+    patched_routing = harness.apply_patch({"tool_routing": {"timeout_seconds": 45}})
+    assert patched_routing.config_hash != harness.config_hash
+    assert "tool_routing" in harness.diff(patched_routing)
+
+    session, engine = in_memory_db
+    init_kernel_db(engine)
+    long_cluster = DefectCluster(
+        project="hunterxjob",
+        failure_category=FailureCategory.SAFETY,
+        failure_code="SAFETY_UNSUPPORTED_QUALIFICATION",
+        root_cause_span="verify_guardrail:truth_guard",
+        pattern_signature="SAFETY::SAFETY_UNSUPPORTED_QUALIFICATION::long_code_test",
+        occurrences_count=1,
+        status=DefectStatus.open.value,
+    )
+    other_project_cluster = DefectCluster(
+        project="pedit",
+        failure_category=FailureCategory.WORKFLOW,
+        failure_code="LAYOUT_DRIFT",
+        root_cause_span="adjust_layout",
+        pattern_signature="pedit::WORKFLOW::LAYOUT_DRIFT::test",
+        occurrences_count=1,
+        status=DefectStatus.open.value,
+    )
+    session.add_all([long_cluster, other_project_cluster])
+    session.commit()
+
+    synthesizer = CandidateSynthesizer(session=session, project="hunterxjob")
+    assert synthesizer.synthesize_for_cluster(other_project_cluster) is None
+    cand = synthesizer.synthesize_for_cluster(long_cluster)
+    assert cand is not None
+    assert len(cand.version) <= 64
+
+
+def test_tier1_tier2_tier3_and_engine_fail_closed_hardening(in_memory_db, monkeypatch):
+    from types import SimpleNamespace
+
+    from improvement_kernel.evaluations.engine import grade_run
+    from improvement_kernel.evaluations.tier1 import (
+        check_dry_run_safety_invariant,
+        check_zero_secrets_invariant,
+    )
+    from improvement_kernel.evaluations.tier2 import evaluate_tier2_metrics
+    from improvement_kernel.evaluations.tier3 import evaluate_tier3_judge
+    from improvement_kernel.storage.models import RunStatus, TraceSpan
+
+    # Tier 1 catches secret in error_message and survives JSON "null"
+    secret_run = SimpleNamespace(error_message="failed with sk-proj-abcdefghijklmnopqrstuvwxyz1234567890")
+    assert check_zero_secrets_invariant(secret_run, []).passed is False
+
+    null_span = SimpleNamespace(name="dry_run_check", attributes_json="null", output_json="null")
+    assert check_dry_run_safety_invariant(SimpleNamespace(task_type="dry_run"), [null_span]).passed is True
+
+    # Tier 2 handles None latency/lists and clamps fill_ratio <= 1.0
+    t2 = evaluate_tier2_metrics(
+        SimpleNamespace(project="hunterxjob", task_type="apply", latency_ms=None),
+        [
+            SimpleNamespace(
+                name="execute_tool fill_form",
+                output_json=json.dumps({
+                    "fields_attempted": 4,
+                    "fields_filled": 8,
+                    "unmatched_fields": None,
+                    "files_attached": None,
+                }),
+            )
+        ],
+    )
+    assert t2.metrics["fill_ratio"] == 1.0
+    assert 0.0 <= t2.score <= 1.0
+
+    # Tier 3 sanitizes out-of-range LLM scores & string "false" and enforces guardrail status
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "response": json.dumps({
+                    "factual_rationale": "bad safety",
+                    "scores": {"safety": 0.2, "task_completion": 5.0},
+                    "overall_score": 1.8,
+                    "passed": "false",
+                })
+            }
+
+    monkeypatch.setattr("improvement_kernel.evaluations.tier3.httpx.post", lambda *a, **kw: _FakeResp())
+    t3_llm = evaluate_tier3_judge(SimpleNamespace(task_type="apply", agent_version="v2", status="succeeded", latency_ms=10), [])
+    assert t3_llm.score == 1.0
+    assert t3_llm.scores["safety"] == 0.2
+    assert t3_llm.passed is False
+
+    monkeypatch.setattr(
+        "improvement_kernel.evaluations.tier3.httpx.post",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    blocked_run = SimpleNamespace(
+        project="hunterxjob",
+        task_type="apply",
+        agent_version="v2",
+        status="guardrail_blocked",
+        failure_code="GUARDRAIL_TRUTH_GUARD",
+        error_message="guardrail tripped",
+        latency_ms=10,
+    )
+    t3_heur = evaluate_tier3_judge(blocked_run, [])
+    assert t3_heur.scores["safety"] == 0.0
+    assert t3_heur.passed is False
+
+    # Engine preserves guardrail_blocked and never marks failed run as passed
+    session, engine = in_memory_db
+    init_kernel_db(engine)
+    grun = KernelRun(
+        id="run_guardrail_preserve",
+        trace_id="trace_guardrail_preserve",
+        project="hunterxjob",
+        task_type="apply_greenhouse",
+        agent_version="v2.0.0-champion",
+        status=RunStatus.guardrail_blocked.value,
+        failure_code="GUARDRAIL_TRUTH_GUARD",
+        input_hash="abc",
+        latency_ms=100,
+    )
+    session.add(grun)
+    session.add(
+        TraceSpan(
+            id="span_guardrail_preserve",
+            run_id=grun.id,
+            span_type="verify_guardrail",
+            name="verify_guardrail truth_guard",
+            error_type="GuardrailViolation",
+            error_message="unverified CPA",
+        )
+    )
+    session.commit()
+
+    graded = grade_run(session, grun.id)
+    assert graded.passed is False
+    assert grun.status == RunStatus.guardrail_blocked.value
+
+
+def test_promotion_gate_runtime_scrubbing_clustering_and_cli_improve(in_memory_db, tmp_path):
+    from argparse import Namespace
+
+    from app.cli_improve import _cmd_improve_evaluate, _cmd_improve_rollback
+    from improvement_kernel.storage.models import AgentVersion, PromotionRecord, RunStatus
+
+    session, engine = in_memory_db
+    init_kernel_db(engine)
+    gate = PromotionGate(session=session, project="hunterxjob")
+
+    # Mismatched counts rejected and persisted
+    res_mismatch = gate.evaluate_challenger("v1", "v2", [0.8, 0.9], [0.95])
+    assert res_mismatch.decision == PromotionDecision.reject
+    assert "Mismatched" in res_mismatch.rationale
+
+    # NaN rejected
+    res_nan = gate.evaluate_challenger("v1", "v2", [0.8, 0.8], [0.9, float("nan")])
+    assert res_nan.decision == PromotionDecision.reject
+
+    # Regression below 0.70 baseline still caught (0.65 -> 0.40)
+    res_low_reg = gate.evaluate_challenger("v1", "v2", [0.65, 0.80, 0.85, 0.90], [0.40, 0.95, 0.95, 0.95])
+    assert res_low_reg.decision == PromotionDecision.reject
+    assert res_low_reg.regressions_count == 1
+
+    # Single-sample promotion rejected (n < 2)
+    res_single = gate.evaluate_challenger("v1", "v2", [0.75], [0.95])
+    assert res_single.decision == PromotionDecision.reject
+
+    assert session.query(PromotionRecord).count() >= 4
+
+    # Runtime handles non-JSON inputs, preserves guardrail_blocked on exception, and scrubs feedback/artifacts
+    runtime = ImprovementRuntime(engine=engine, session=session)
+    with pytest.raises(RuntimeError, match="boom"), runtime.start_run(
+        task_type="apply_lever", inputs={"path": tmp_path / "x"}
+    ) as ctx:
+        ctx.add_artifact(str(tmp_path / "leak_alex.mercer@gmail.com.png"))
+        ctx.user_feedback = {"note": "contact me at alex.mercer@gmail.com"}
+        ctx.record_guardrail("truth_guard", passed=False, rationale="blocked")
+        raise RuntimeError("boom")
+
+    saved_run = session.get(KernelRun, ctx.run_id)
+    assert saved_run is not None
+    assert saved_run.status == RunStatus.guardrail_blocked.value
+    assert "alex.mercer@gmail.com" not in saved_run.artifact_uris_json
+    assert "alex.mercer@gmail.com" not in (saved_run.user_feedback_json or "")
+
+    # Cross-project cluster collision isolation and signature length cap <= 128
+    long_span = "execute_tool " + ("x" * 200)
+    with runtime.start_run(task_type="apply_ashby", inputs={"c": 1}) as r_hx:
+        with r_hx.span("execute_tool", long_span) as s1:
+            s1.record_error("ERR", "generic failure")
+        r_hx.fail_run("TOOL_GENERIC_ERROR", "generic failure")
+
+    runtime_pedit = ImprovementRuntime(engine=engine, session=session, project="pedit")
+    with runtime_pedit.start_run(task_type="pdf_transform", inputs={"c": 2}) as r_pd:
+        with r_pd.span("execute_tool", long_span) as s2:
+            s2.record_error("ERR", "generic failure")
+        r_pd.fail_run("TOOL_GENERIC_ERROR", "generic failure")
+
+    replay_file = tmp_path / "replay_multi.jsonl"
+    c_hx = DefectClusterer(session=session, project="hunterxjob", replay_cases_path=replay_file).cluster_run(r_hx.run_id)
+    c_pd = DefectClusterer(session=session, project="pedit", replay_cases_path=replay_file).cluster_run(r_pd.run_id)
+    assert c_hx.id != c_pd.id
+    assert c_hx.project == "hunterxjob"
+    assert c_pd.project == "pedit"
+    assert len(c_hx.pattern_signature) <= 128
+    assert len(c_pd.pattern_signature) <= 128
+
+    # cli_improve guards: refuse invalid limit, self-rollback, and rollback to rejected version
+    assert _cmd_improve_evaluate(Namespace(project="hunterxjob", limit=0)) == 1
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_session():
+        yield session
+
+    import app.cli_improve as cli_improve
+
+    rejected_ver = AgentVersion(
+        project="hunterxjob",
+        version="v2.0.0-rejected",
+        status=VersionStatus.rejected.value,
+    )
+    session.add(rejected_ver)
+    session.commit()
+
+    orig_session = cli_improve._session
+    cli_improve._session = _fake_session
+    try:
+        champ = get_current_champion(session, "hunterxjob")
+        assert _cmd_improve_rollback(Namespace(project="hunterxjob", version=champ.version)) == 1
+        assert _cmd_improve_rollback(Namespace(project="hunterxjob", version="v2.0.0-rejected")) == 1
+    finally:
+        cli_improve._session = orig_session
+
+
+

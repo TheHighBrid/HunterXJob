@@ -35,6 +35,11 @@ class CandidateSynthesizer:
 
     def synthesize_for_cluster(self, cluster: DefectCluster) -> AgentVersion | None:
         """Synthesize a targeted challenger version for a specific defect cluster."""
+        cluster_project = getattr(cluster, "project", None)
+        if cluster_project and cluster_project != self.project:
+            logger.warning("Refusing cross-project synthesis: cluster %s belongs to %s, expected %s", cluster.id, cluster_project, self.project)
+            return None
+
         champion = get_current_champion(self.session, self.project)
         champion_harness = AgentHarness.from_dict(champion.harness_config)
 
@@ -45,10 +50,14 @@ class CandidateSynthesizer:
 
         challenger_harness = champion_harness.apply_patch(patch)
 
-        # Generate version identifier with microsecond and cluster id for uniqueness
+        # Generate unique version identifier bounded to AgentVersion.version (String(64)).
         timestamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S%f")
-        cid_slug = (cluster.id or "")[:6]
-        candidate_version = f"{champion.version.split('-')[0]}-challenger-{cluster.failure_code.lower()}-{cid_slug}-{timestamp}"
+        cid_slug = (cluster.id or "cid")[:6]
+        base_ver = champion.version.split("-")[0][:12]
+        suffix = f"-{cid_slug}-{timestamp}"
+        max_code_len = max(4, 64 - len(base_ver) - len("-challenger-") - len(suffix))
+        code_slug = (cluster.failure_code or "defect").lower()[:max_code_len].rstrip("-_")
+        candidate_version = f"{base_ver}-challenger-{code_slug}{suffix}"[:64]
 
         candidate = AgentVersion(
             project=self.project,
