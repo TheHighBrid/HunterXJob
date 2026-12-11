@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden option derivation, targeting/decisioning boundaries, evidence index, prior employment, and adapter health safety gates",
+  "active_task": "Harden question catalog option scoring, master policy matching, adapter capability gates, review queue stage guards, and state machine/profile validation",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/decisioning-targeting-options-evidence-safety",
-  "commit": "20f9d47c610a0faf05040759aa737b5449e80d01",
-  "description": "Hardened option_derivation.py (negation-safe consent/yes-no matching, word-boundary Canada check, per-zone timezone tie-breaking, French bilingual labels, hourly salary bounds, and sensitive/legal experience guard), prior_employment.py (gap-safe history scan, case-insensitive/French patterns, empty-option fail-closed), targeting.py & decisioning.py (Ontario CA/US vs London ON, non-remote handling, clause-scoped salary parsing, token-boundary blacklists/exclusions), evidence_index.py (role date formats, title-only seniority, credential boundary matching), adapter_health.py (scrubbed failure reasons, single joined review-task query, window clamping), and runtime_settings.py (case-insensitive list deduplication).",
-  "started_at": "2026-12-10T20:38:00-05:00",
-  "last_updated": "2026-12-10T20:46:00-05:00",
+  "branch": "fix/question-catalog-policy-capability-review-safety",
+  "commit": "6c7e20c342a5438c81bc9854df66681c7eeaad4f",
+  "description": "Hardened question_catalog.py (boolean negation/neutral-prefix guards, negation-polarity conflict rejection in option scoring, word-boundary Tier 4 containment, stem Jaccard/overlap similarity, accent-preserving regex matching in classify_question, sensitivity/mode preservation on master policy fallback), answer_policy_compiler.py (best/longest match ranking in find_match, non-word boundary and accent-normalized regex compilation, short-label containment guard, symlink & malformed YAML fail-closed handling), adapter_capability.py (fail-closed is_submit_allowed & set_operating_mode certification guards, tenant normalization, strict from_dict coercion), ats_catalog.py (normalized lookup & full 6-stage live certification check), review_queue.py (terminal/inactive stage protection, URL credential scrubbing, duplicate open-task prevention), state_machine.py (valid stage enforcement on None/self transitions), and profile.py (scalar contact value validation and safe HTTP(S) URL scheme checks).",
+  "started_at": "2026-12-10T21:05:00-05:00",
+  "last_updated": "2026-12-10T21:17:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T20:38:00-05:00",
-      "note": "Created branch fix/decisioning-targeting-options-evidence-safety from 0a4b7b6 after auditing option_derivation.py, targeting.py, decisioning.py, evidence_index.py, prior_employment.py, adapter_health.py, and runtime_settings.py."
+      "timestamp": "2026-12-10T21:05:00-05:00",
+      "note": "Created branch fix/question-catalog-policy-capability-review-safety from c531061 after auditing question_catalog.py, answer_policy_compiler.py, adapter_capability.py, ats_catalog.py, review_queue.py, state_machine.py, and profile.py."
     },
     {
-      "timestamp": "2026-12-10T20:46:00-05:00",
-      "note": "Landed 20f9d47 on fix/decisioning-targeting-options-evidence-safety with regression tests in test_prior_employment_and_options.py, test_decision_core.py, and test_operational_intelligence.py. Verified python3 -m ruff check (All checks passed!), python3 -m compileall, and full v2 pytest suite (973 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-10T21:17:00-05:00",
+      "note": "Landed 6c7e20c on fix/question-catalog-policy-capability-review-safety with regression tests in test_question_catalog.py, test_answer_vault_jobtomatik.py, test_ats_catalog.py, test_phase2_3_4_modules.py, test_safety_runtime.py, and test_profile.py. Verified full v2 pytest suite (981 passed, 1 skipped, 8 deselected), ruff check (All checks passed!), and compileall."
     }
   ]
 }
