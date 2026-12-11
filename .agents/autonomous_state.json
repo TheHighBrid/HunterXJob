@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden inbox_matcher classification/transitions, main.py autonomy & symlink gates, render/material_store/resume_import/backup safety, and batch API bounds",
+  "active_task": "Harden discovery.py, job_liveness.py, material_llm.py, materials_api.py, and CLI profile/autonomy safety; fix autonomous_loop test isolation",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/inbox-matcher-api-material-safety",
-  "commit": "894090cbdf2c56fd567e4de2cf86be75ac618586",
-  "description": "Audit and harden inbox_matcher.py (word-boundary company matching, non-string candidate_id guard, stop confirmation auto-replies from triggering REJECTION, prevent auto-rejecting pre-submission jobs, URL trailing punctuation/http validation, content-fingerprint dedup when message_id is omitted), main.py (require application_mode == 'autonomous' on /api/autonomous/run and /api/jobs/{id}/run-autonomous, reject symlinks on /api/resume-facts and /api/certification/dossier), backup.py (exclude symlinks in list_backups), api_schemas.py & remote_api.py (bound and deduplicate BatchTaskIdsIn.task_ids), render.py (strip XML-1.0-illegal control characters in escape(), atomic no-symlink write_file), material_store.py (reject symlinks in sha256_file, fail closed on malformed content_json), and resume_import.py (reject symlinks in extract_text and bound uncompressed DOCX read).",
-  "started_at": "2026-12-10T18:37:03-05:00",
-  "last_updated": "2026-12-10T18:43:20-05:00",
+  "branch": "fix/discovery-liveness-llm-cli-safety",
+  "commit": "7ca2e1df6469302e683ff28d4e0806203478d65c",
+  "description": "Harden discovery.py (redact Adzuna app_id/app_key secrets in error logs/DB, enforce MAX_DISCOVERY_BYTES across all JSON fetchers, skip empty/None external_ids, sanitize ext_id/ext_path against traversal/CRLF, block Adzuna redirects), job_liveness.py (avoid Ashby URL substring trap, refuse ensure_live cache on closed jobs, catch httpx.InvalidURL/RedirectOriginError in probe_posting, refuse redirect-following clients in JSON/Workday probes), material_llm.py (enforce response size limit, reject redirects, handle empty cover-letter items, redact URL secrets in errors), materials_api.py (reject symlinks on material_file download), cli.py & cli_profile.py (enforce ALLOW_LIVE_SUBMISSION + autonomous mode on --live, reject symlinks/oversized files on profile/preview imports), and fix CWD-dependent Settings isolation in test_autonomous_loop.py.",
+  "started_at": "2026-12-10T19:10:00-05:00",
+  "last_updated": "2026-12-10T19:16:30-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T18:37:03-05:00",
-      "note": "Created branch fix/inbox-matcher-api-material-safety from 32ff185. Audited inbox_matcher.py, main.py, remote_api.py, api_schemas.py, backup.py, render.py, material_store.py, and resume_import.py."
+      "timestamp": "2026-12-10T19:10:00-05:00",
+      "note": "Created branch fix/discovery-liveness-llm-cli-safety from 288b317. Verified Adzuna HTTPStatusError secret leakage, InvalidURL handling in job_liveness, and test_api_autonomous_run_respects_live_and_headed_query_params CWD sensitivity."
     },
     {
-      "timestamp": "2026-12-10T18:43:20-05:00",
-      "note": "Landed 894090c on fix/inbox-matcher-api-material-safety with regression tests across test_phase4_lifecycle.py, test_remote_api.py, test_materials.py, and test_profile.py. Verified full v2 pytest suite (.venv/bin/pytest -q -m 'not live_browser': 963 passed, 1 skipped), ruff check (All checks passed!), bandit, and compileall."
+      "timestamp": "2026-12-10T19:16:30-05:00",
+      "note": "Landed 7ca2e1d on fix/discovery-liveness-llm-cli-safety with regression tests across test_discovery_dedup.py, test_job_liveness.py, test_materials.py, test_materials_api.py, test_safety_runtime.py, and test_autonomous_loop.py. Verified full v2 pytest suite (968 passed, 1 skipped), ruff check (All checks passed!), bandit, and compileall."
     }
   ]
 }
