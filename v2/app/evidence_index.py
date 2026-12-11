@@ -54,10 +54,21 @@ def _parse_role_bound(value: str | None, *, default_now: datetime | None = None)
     normalized = str(value).strip().lower()
     if normalized in {"present", "current", "now", "today"}:
         return default_now or datetime.now(UTC)
-    try:
-        return datetime.strptime(normalized[:7], "%Y-%m").replace(tzinfo=UTC)
-    except (ValueError, TypeError):
-        return None
+    if m := re.match(r"^(\d{4})[-/](\d{2})(?:[-/]\d{2})?$", normalized):
+        try:
+            return datetime(int(m.group(1)), int(m.group(2)), 1, tzinfo=UTC)
+        except ValueError:
+            return None
+    if re.match(r"^\d{4}$", normalized):
+        return datetime(int(normalized), 1, 1, tzinfo=UTC)
+    month_match = _MONTH_RE.search(normalized)
+    if month_match:
+        for fmt in ("%b %Y", "%B %Y"):
+            try:
+                return datetime.strptime(month_match.group(0), fmt).replace(tzinfo=UTC)
+            except ValueError:
+                continue
+    return None
 
 
 def _merged_years(intervals: list[tuple[datetime, datetime]]) -> float:
@@ -108,8 +119,12 @@ class EvidenceIndex:
 
     def has_verified_credential(self, name: str) -> bool:
         """Return True if a certification with the given name is verified."""
+        target = name.strip().lower()
+        if not target:
+            return False
+        pat = re.compile(rf"(?<!\w){re.escape(target)}(?!\w)", re.IGNORECASE)
         return any(
-            cert.name.lower() == name.lower() and cert.verified
+            cert.verified and (cert.name.strip().lower() == target or bool(pat.search(cert.name)))
             for cert in self.certifications
         )
 
@@ -243,10 +258,11 @@ def build_evidence_index(profile: VerifiedProfile, *, now: datetime | None = Non
             domains.add(canonical)
 
     total_years = _merged_years(role_intervals)
-    # Determine seniority level
-    if any(term in all_text for term in ("director", "vp", "head of")):
+    # Determine seniority level from verified role titles (never achievement text)
+    title_text = " ".join(r.title for r in roles).lower()
+    if re.search(r"\b(?:director|vp|vice\s+president|head\s+of|directeur|chef\s+de\s+service)\b", title_text):
         seniority_level = "senior"
-    elif any(term in all_text for term in ("manager", "lead", "senior")):
+    elif re.search(r"\b(?:manager|lead|senior|sr\.?|principal|gestionnaire|chef)\b", title_text):
         seniority_level = "mid_senior"
     elif total_years >= 5:
         seniority_level = "mid"

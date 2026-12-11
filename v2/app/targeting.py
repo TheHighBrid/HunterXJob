@@ -220,17 +220,22 @@ _FOREIGN_LOCATION_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ONTARIO_US_RE = re.compile(r"\bontario\s*,\s*california\b", re.IGNORECASE)
+
 _CANADA_LOCATION_RE = re.compile(
     r"\b(?:canada|ontario|quebec|québec|british columbia|colombie-britannique|alberta|manitoba|"
     r"saskatchewan|nova scotia|nouvelle-écosse|new brunswick|nouveau-brunswick|newfoundland|prince edward island|"
-    r"ottawa|gatineau|outaouais|région de la capitale nationale|toronto|montreal|montréal|lévis|laval|"
-    r"vancouver|calgary|edmonton|winnipeg|waterloo|kitchener|mississauga|brampton|halifax|victoria)\b",
+    r"ottawa|gatineau|outaouais|région de la capitale nationale|kanata|nepean|gloucester|hull|orléans|orleans|"
+    r"toronto|montreal|montréal|lévis|laval|"
+    r"vancouver|calgary|edmonton|winnipeg|waterloo|kitchener|mississauga|brampton|halifax|victoria)\b"
+    r"|(?:^|[,\s(])(?:ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|NT|YT|NU)(?:$|[,\s)])",
     re.IGNORECASE,
 )
 
 
 _HYBRID_ONSITE_RE = re.compile(
-    r"\b(?:hybrid|hybride|on[- ]?site|onsite|sur\s+place|en\s+présentiel|in[- ]person|in[- ]office)\b",
+    r"\b(?:hybrid|hybride|on[- ]?site|onsite|sur\s+place|en\s+présentiel|in[- ]person|in[- ]office|"
+    r"non[- ]?remote|not\s+remote)\b",
     re.IGNORECASE,
 )
 
@@ -310,8 +315,10 @@ def classify_role(
     ):
         is_remote = False
 
-    explicit_foreign = bool(_FOREIGN_LOCATION_RE.search(location_lower)) and not bool(
-        _CANADA_LOCATION_RE.search(location_lower)
+    is_ontario_us = bool(_ONTARIO_US_RE.search(location_lower))
+    explicit_canada = bool(_CANADA_LOCATION_RE.search(location_lower)) and not is_ontario_us
+    explicit_foreign = is_ontario_us or (
+        bool(_FOREIGN_LOCATION_RE.search(location_lower)) and not explicit_canada
     )
     is_ottawa_ncr = any(term in location_lower for term in _OTTAWA_GATINEAU_TERMS)
 
@@ -428,6 +435,26 @@ def _parse_salary_values(group: str) -> list[int]:
     return values
 
 
+_NON_SALARY_CONTEXT_RE = re.compile(
+    r"\b(?:bonus|sign[- ]?on|signing|referral|stipend|portfolio|budget|revenue|volume|"
+    r"loss|losses|transactions?|claims?|assets?|aum|funding|raised|valuation)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_SALARY_WORD_RE = re.compile(
+    r"\b(?:salary|compensation|pay|wage|salaire|rémunération|annually|per\s+year|"
+    r"par\s+(?:an|année)|hourly|per\s+hour|par\s+heure)\b",
+    re.IGNORECASE,
+)
+
+
+def _salary_clause(text: str, start: int, end: int) -> str:
+    left_raw = text[max(0, start - 40):start]
+    right_raw = text[end:min(len(text), end + 40)]
+    left = re.split(r"[.!?\n;]", left_raw)[-1]
+    right = re.split(r"[.!?\n;]", right_raw)[0]
+    return f"{left}{text[start:end]}{right}"
+
+
 def parse_salary(text: str) -> tuple[int | None, int | None, str | None]:
     """Parse a salary range from text. Returns (min, max, currency).
 
@@ -439,15 +466,23 @@ def parse_salary(text: str) -> tuple[int | None, int | None, str | None]:
         return None, None, None
     for match in _COMPENSATION_RE.finditer(text):
         group = match.group(0)
-        if not (_SALARY_CONTEXT_RE.search(group) or "$" in group):
+        clause = _salary_clause(text, match.start(), match.end())
+        has_salary_ctx = bool(_SALARY_CONTEXT_RE.search(group) or _SALARY_CONTEXT_RE.search(clause))
+        if not (has_salary_ctx or "$" in group):
             continue
-        currency = "USD" if "USD" in group.upper() else "CAD"
+        if _NON_SALARY_CONTEXT_RE.search(clause) and not _EXPLICIT_SALARY_WORD_RE.search(clause):
+            continue
+        currency = "USD" if ("USD" in group.upper() or re.search(r"\bUSD\b", clause, re.IGNORECASE)) else "CAD"
         values = _parse_salary_values(group)
+        if not values:
+            continue
+        is_hourly = bool(_HOURLY_RATE_RE.search(group))
+        if not is_hourly and max(values) < 10_000 and not has_salary_ctx:
+            continue
         if len(values) >= 2:
             lo, hi = min(values[0], values[1]), max(values[0], values[1])
             return lo, hi, currency
-        if len(values) == 1:
-            return values[0], values[0], currency
+        return values[0], values[0], currency
     return None, None, None
 
 

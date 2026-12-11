@@ -243,3 +243,88 @@ def test_consent_and_disclaimer_never_turns_no_into_yes_on_single_option():
     assert derive_option(sensitive_yes_no, "No") == "No"
 
 
+def test_option_derivation_safety_boundaries():
+    # Negative option text must never be picked as affirmative for value="Yes"
+    neg_only = FormControl(
+        key="terms_consent",
+        label="Do you agree to the terms?",
+        control_type=ControlType.SELECT,
+        options=["I do not agree"],
+        legal=True,
+    )
+    assert derive_option(neg_only, "Yes", "terms_consent") is None
+
+    single_no = FormControl(
+        key="q_single_no",
+        label="Are you willing to relocate?",
+        control_type=ControlType.SELECT,
+        options=["No"],
+    )
+    assert derive_option(single_no, "Yes") is None
+
+    # Work location must not match "ca" inside "America" or "California"
+    loc_ctrl = FormControl(
+        key="work_location_preference",
+        label="Select work location",
+        control_type=ControlType.SELECT,
+        options=["Remote within Canada", "Remote within US", "In-office"],
+    )
+    assert derive_option(loc_ctrl, "Remote - North America") is None
+    assert derive_option(loc_ctrl, "Remote - California") is None
+    assert derive_option(loc_ctrl, "Remote (CA)") == "Remote within Canada"
+
+    # Non-Eastern timezone tie-breaking uses the zone's own offset/cities
+    tz_ctrl = FormControl(
+        key="time_zone",
+        label="Time zone",
+        control_type=ControlType.SELECT,
+        options=[
+            "GMT-8 :Pacific Standard Time (Vancouver)",
+            "GMT-8 :Pacific Daylight Time",
+            "GMT-5 :Eastern Standard Time (EST)",
+        ],
+    )
+    assert derive_option(tz_ctrl, "Pacific", "time_zone") == "GMT-8 :Pacific Standard Time (Vancouver)"
+
+    # French bilingual label + hourly salary options
+    fr_bi = _lang_control("Êtes-vous bilingue (anglais et français) ?", ["Yes", "No"])
+    assert derive_option(fr_bi, LANGS, "language_proficiency") == "Yes"
+
+    hourly_sal = FormControl(
+        key="salary_expectation",
+        label="Expected salary",
+        control_type=ControlType.SELECT,
+        options=["$20 - $25 / hr", "$30 - $40 / hr"],
+    )
+    assert derive_option(hourly_sal, "65000", "salary_expectation") == "$30 - $40 / hr"
+
+    # Sensitive/legal "have you..." questions never derive Yes from duration strings
+    sensitive_have_you = FormControl(
+        key="background_q",
+        label="Have you ever been convicted of a felony?",
+        control_type=ControlType.RADIO,
+        options=["Yes", "No"],
+        sensitive=True,
+    )
+    assert derive_option(sensitive_have_you, "3 years") is None
+
+
+def test_prior_employment_gap_and_checkbox_fail_closed():
+    from app import prior_employment
+
+    # Gap at index 0 should still detect employment_1_company
+    vault = _vault({"employment_1_company": "Maple Bank"})
+    control = _prior("maple", "Have you ever worked for Maple Bank before?", ["Yes", "No"])
+    assert control.employer == "maple"
+    assert _only(plan_fill([control], vault)).status == "review"
+
+    # French & mixed-case prior employment pattern
+    assert prior_employment.PRIOR_EMPLOYMENT_RE.search("Avez-vous déjà travaillé chez Acme ?")
+    assert prior_employment.PRIOR_EMPLOYMENT_RE.search("Have you ever worked for Acme?")
+
+    # Empty-options checkbox/select must fail closed to review rather than filling "No"
+    chk = _prior("gitlab", "Have you previously worked for GitLab?", [], control_type=ControlType.CHECKBOX)
+    assert _only(plan_fill([chk], _vault(HISTORY))).status == "review"
+
+
+

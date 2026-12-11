@@ -138,3 +138,59 @@ def test_scrub_pii_redacts_urls_headers_provider_tokens_and_ids():
     rec = classify_failure(None, platform="greenhouse")
     assert rec.category is FailureCategory.UNEXPECTED_PLATFORM_BEHAVIOUR
     assert rec.scrubbed_detail == ""
+
+
+def test_adapter_health_scrubs_errors_filters_tasks_and_dedups_settings(db_session):
+    from app.runtime_settings import SettingsPatch
+
+    job_gh = Job(
+        id="gh-err",
+        title="Analyst",
+        company="Co",
+        source="greenhouse",
+        platform="greenhouse",
+        external_id="gh-err",
+        url="https://boards.greenhouse.io/co/jobs/1",
+    )
+    app_gh = Application(
+        id="app-gh-err",
+        job_id=job_gh.id,
+        stage=PipelineStage.failed.value,
+        last_error="https://user:SecretToken99@api.example.com/submit failed: timeout",
+    )
+    job_lv = Job(
+        id="lv-task",
+        title="Analyst",
+        company="Co",
+        source="lever",
+        platform="lever",
+        external_id="lv-task",
+        url="https://jobs.lever.co/co/1",
+    )
+    task_lv = ReviewTask(
+        id="task-lv-1",
+        job_id=job_lv.id,
+        reason_code="captcha_detected",
+        status="open",
+        title="hCaptcha",
+    )
+    db_session.add_all([job_gh, app_gh, job_lv, task_lv])
+    db_session.commit()
+
+    # Filtering to greenhouse excludes lever review tasks and scrubs last_error
+    gh_only = calculate_platform_health(db_session, platform="greenhouse", window_days=0)
+    assert set(gh_only) == {"greenhouse"}
+    assert gh_only["greenhouse"].window_days == 1
+    assert gh_only["greenhouse"].captcha_challenges == 0
+    assert all("SecretToken99" not in reason for reason in gh_only["greenhouse"].failure_reasons)
+
+    # Unfiltered view still surfaces lever CAPTCHA review task even without an Application row
+    all_health = calculate_platform_health(db_session)
+    assert all_health["lever"].review_tasks == 1
+    assert all_health["lever"].captcha_challenges == 1
+    assert all_health["lever"].health_status == "insufficient_data"
+
+    # SettingsPatch deduplicates targeting lists case-insensitively
+    patch = SettingsPatch(target_locations=["Ottawa", "ottawa", "Remote Canada"])
+    assert patch.target_locations == ["Ottawa", "Remote Canada"]
+

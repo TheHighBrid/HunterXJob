@@ -55,10 +55,24 @@ def _wrap(control: Any, option: str | None) -> Any | None:
     return [option] if ctype_val == "multiselect" else option
 
 
+_NEGATIVE_OPTION_RE = re.compile(
+    r"^\s*(?:no|n|non(?![-])|false|decline|declined|disagree|refuse|do\s+not|don't)\b"
+    r"|\b(?:do\s+not|don't)\s+(?:agree|consent|accept|acknowledge|certify)\b"
+    r"|\bdisagree\b",
+    re.IGNORECASE,
+)
 _AGREE_PATTERNS = re.compile(
     r"\b(?:agree|agreed|acknowledge|acknowledged|accept|accepted|certify|consent|yes)\b",
     re.IGNORECASE,
 )
+_CONSENT_LABEL_RE = re.compile(
+    r"\b(?:agree|agreed|acknowledge|acknowledged|accept|accepted|certify|consent|disclaimer)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_affirmative_option(option: str) -> bool:
+    return not _NEGATIVE_OPTION_RE.search(option) and bool(_AGREE_PATTERNS.search(option))
 
 
 def _yes_no(control: Any, value: Any) -> Any | None:
@@ -68,11 +82,15 @@ def _yes_no(control: Any, value: Any) -> Any | None:
         opt = _single_prefixed(control, "yes")
         if opt is not None:
             return _wrap(control, opt)
-        agree_opts = [option for option in options if _AGREE_PATTERNS.search(option)]
+        agree_opts = [option for option in options if _is_affirmative_option(option)]
         if len(agree_opts) == 1:
             return _wrap(control, agree_opts[0])
         if len(options) == 1:
-            return _wrap(control, options[0])
+            single = options[0]
+            if not _NEGATIVE_OPTION_RE.search(single) and (
+                single.strip().casefold() in _YES or _is_affirmative_option(single)
+            ):
+                return _wrap(control, single)
     if text in _NO:
         return _wrap(control, _single_prefixed(control, "no"))
     return None
@@ -100,7 +118,9 @@ def parse_languages(value: Any) -> dict[str, str]:
 
 def _bilingual(control: FormControl, value: Any) -> Any | None:
     label = (control.label or "").casefold()
-    if "english" not in label or "french" not in label:
+    has_english = "english" in label or "anglais" in label
+    has_french = "french" in label or "français" in label or "francais" in label
+    if not (has_english and has_french):
         return None
     levels = parse_languages(value)
     if "english" not in levels or "french" not in levels:
@@ -131,36 +151,49 @@ def _parse_salary_number(s: Any) -> float | None:
     return None
 
 
+_HOURLY_OPTION_RE = re.compile(
+    r"(?:/\s*(?:hr|hour|heure|h)\b|\b(?:per\s+hour|par\s+heure|hourly)\b)",
+    re.IGNORECASE,
+)
+
+
+def _salary_multiplier(num: float, has_k: bool, is_hourly: bool) -> float:
+    if is_hourly and not has_k and num < 1000:
+        return 2080.0
+    return 1000.0 if (has_k or num < 1000) else 1.0
+
+
 def _parse_salary_bounds(opt: str) -> tuple[float, float] | None:
     text = opt.strip().lower().replace(",", "").replace("$", "")
+    is_hourly = bool(_HOURLY_OPTION_RE.search(text))
     # Plus / and above / +100k / 100k+ / over 100k
     plus_m = re.search(
         r"(?:\+|over|above|more than)\s*(\d+(?:\.\d+)?)\s*(k)?|(\d+(?:\.\d+)?)\s*(k)?\s*(?:\+|\band above\b|\bor more\b)",
         text,
     )
     if plus_m:
-        num = plus_m.group(1) or plus_m.group(3)
+        num = float(plus_m.group(1) or plus_m.group(3))
         is_k = bool(plus_m.group(2) or plus_m.group(4))
-        val = float(num) * (1000.0 if (is_k or float(num) < 1000) else 1.0)
-        return (val, float("inf"))
+        return (num * _salary_multiplier(num, is_k, is_hourly), float("inf"))
     # Range "30-40k", "60-70k", "90k-100k", "50000 - 60000", "50000 to 60000"
     range_m = re.search(r"(\d+(?:\.\d+)?)\s*(k)?\s*(?:-|\u2013|\u2014|to)\s*(\d+(?:\.\d+)?)\s*(k)?", text)
     if range_m:
         low_num = float(range_m.group(1))
         high_num = float(range_m.group(3))
         has_k = bool(range_m.group(2) or range_m.group(4)) or "k" in text
-        multiplier = 1000.0 if (has_k or high_num < 1000) else 1.0
+        multiplier = _salary_multiplier(high_num, has_k, is_hourly)
         return (low_num * multiplier, high_num * multiplier)
     # Under / less than
     under_m = re.search(r"(?:under|less than|<)\s*(\d+(?:\.\d+)?)\s*(k)?", text)
     if under_m:
         num = float(under_m.group(1))
         has_k = bool(under_m.group(2)) or "k" in text
-        multiplier = 1000.0 if (has_k or num < 1000) else 1.0
-        return (0.0, num * multiplier)
+        return (0.0, num * _salary_multiplier(num, has_k, is_hourly))
     # Exact single number option like "$65,000" or "65000"
     single_num = _parse_salary_number(text)
     if single_num is not None:
+        if is_hourly and single_num < 1000:
+            single_num *= 2080.0
         return (single_num, single_num)
     return None
 
@@ -196,11 +229,11 @@ def _salary_range(control: FormControl, value: Any) -> Any | None:
     if len(above) == 1:
         return _wrap(control, above[0])
 
-    # Fallback to closest option whose lower bound is acceptable
-    viable = [opt for opt, (low, high) in parsed if high >= target_salary]
+    # Fallback to closest option whose upper bound is acceptable
+    viable = [(opt, bounds) for opt, bounds in parsed if bounds[1] >= target_salary]
     if viable:
-        viable.sort(key=lambda o: _parse_salary_bounds(o)[0])
-        return _wrap(control, viable[0])
+        viable.sort(key=lambda item: item[1][0])
+        return _wrap(control, viable[0][0])
 
     return None
 
@@ -228,6 +261,16 @@ _TZ_EXCLUSIONS: dict[str, re.Pattern[str]] = {
 }
 
 
+_TZ_PREFERRED: dict[str, tuple[str, ...]] = {
+    "eastern": ("gmt-5", "gmt -5", "utc-5", "utc -5", "(est)", "toronto", "new_york", "eastern standard"),
+    "central": ("gmt-6", "gmt -6", "utc-6", "utc -6", "(cst)", "winnipeg", "chicago", "central standard"),
+    "mountain": ("gmt-7", "gmt -7", "utc-7", "utc -7", "(mst)", "calgary", "edmonton", "denver", "mountain standard"),
+    "pacific": ("gmt-8", "gmt -8", "utc-8", "utc -8", "(pst)", "vancouver", "los_angeles", "pacific standard"),
+    "atlantic": ("gmt-4", "gmt -4", "utc-4", "utc -4", "(ast)", "halifax", "atlantic standard"),
+    "newfoundland": ("gmt-3:30", "gmt -3:30", "utc-3:30", "utc -3:30", "(nst)", "st_johns", "newfoundland standard"),
+}
+
+
 def _timezone(control: FormControl, value: Any) -> Any | None:
     if not control.options:
         return None
@@ -252,7 +295,7 @@ def _timezone(control: FormControl, value: Any) -> Any | None:
         return _wrap(control, candidates[0])
     if len(candidates) > 1:
         # Prefer options with matching GMT offset, city, or exact abbreviation
-        for sub in ("gmt-5", "gmt -5", "utc-5", "utc -5", "(est)", "toronto", "new_york", "eastern standard"):
+        for sub in _TZ_PREFERRED.get(zone_family, ()):
             narrowed = [c for c in candidates if sub in c.lower()]
             if len(narrowed) == 1:
                 return _wrap(control, narrowed[0])
@@ -268,8 +311,10 @@ def _work_location(control: FormControl, value: Any) -> Any | None:
     if not control.options:
         return None
     val_str = str(value or "").strip().lower()
-    is_remote = "remote" in val_str
-    wants_canada = "canada" in val_str or "ca" in val_str
+    is_remote = bool(re.search(r"\bremote\b", val_str)) and not bool(
+        re.search(r"\bnon[- ]?remote\b|\bnot\s+remote\b", val_str)
+    )
+    wants_canada = bool(re.search(r"\bcanada\b|\bca\b", val_str))
 
     if is_remote:
         # 1. Look for options with 'remote' and 'canada' (e.g. 'Remote within Canada', 'Remote Canada')
@@ -311,7 +356,9 @@ def _consent_and_disclaimer(control: FormControl, value: Any) -> Any | None:
     # If the form only provides a single affirmative option, e.g. ['Yes'] or ['I agree']
     if len(control.options) == 1:
         single_opt = control.options[0].strip().lower()
-        if single_opt in _YES or _AGREE_PATTERNS.search(single_opt):
+        if not _NEGATIVE_OPTION_RE.search(single_opt) and (
+            single_opt in _YES or _is_affirmative_option(single_opt)
+        ):
             return _wrap(control, control.options[0])
 
     # Look for explicit Yes
@@ -319,7 +366,7 @@ def _consent_and_disclaimer(control: FormControl, value: Any) -> Any | None:
     if opt_yes is not None:
         return _wrap(control, opt_yes)
     # Look for agree/consent/acknowledge options
-    agree_opts = [o for o in control.options if _AGREE_PATTERNS.search(o)]
+    agree_opts = [o for o in control.options if _is_affirmative_option(o)]
     if len(agree_opts) == 1:
         return _wrap(control, agree_opts[0])
 
@@ -546,7 +593,7 @@ def derive_option(control: Any, value: Any, key: Any = "") -> Any | None:
     if (
         (getattr(control, "legal", False) and not getattr(control, "sensitive", False))
         or is_consent_key
-        or (not getattr(control, "sensitive", False) and (_AGREE_PATTERNS.search(label_lower) or "disclaimer" in label_lower))
+        or (not getattr(control, "sensitive", False) and (_CONSENT_LABEL_RE.search(label_lower) or "disclaimer" in label_lower))
     ):
         consent_res = _consent_and_disclaimer(control, value)
         if consent_res is not None:
@@ -590,7 +637,9 @@ def derive_option(control: Any, value: Any, key: Any = "") -> Any | None:
 
     # 6b. Experience duration stored against a Yes/No boolean experience question
     if (
-        ("experience" in label_lower or "do you have" in label_lower or "have you" in label_lower or "proficien" in label_lower)
+        not getattr(control, "sensitive", False)
+        and not getattr(control, "legal", False)
+        and ("experience" in label_lower or "do you have" in label_lower or "years of" in label_lower or "proficien" in label_lower)
         and not any(t in label_lower for t in ("salary", "compensation", "age", "year of graduation"))
     ):
         exp_res = _experience_yes_no(control, value)

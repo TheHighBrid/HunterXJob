@@ -248,3 +248,87 @@ def test_decision_engine_supports_ar_ap_loss_mitigation_and_remote_us():
             ctx,
         )
         assert r_ex.decision is Decision.REJECT, f"{excluded_title} should be REJECTED, got {r_ex}"
+
+
+def test_targeting_and_decisioning_boundary_guards():
+    from datetime import UTC, datetime
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db import Base
+    from app.evidence_index import _parse_role_bound, build_evidence_index
+    from app.profile import add_fact, verified_profile
+    from app.targeting import Priority, classify_role, parse_salary
+
+    # Ontario, California must be flagged as foreign US, while London, ON is Canadian
+    ontario_ca_us = classify_role("Fraud Analyst", "Investigate card fraud.", location="Ontario, California")
+    assert ontario_ca_us.priority is Priority.REVIEW_ONLY
+    assert "international_non_canada" in ontario_ca_us.vetoes
+
+    london_on = classify_role("Fraud Analyst", "Investigate card fraud.", location="London, ON", remote=True)
+    assert london_on.priority is Priority.A
+    assert "remote_international" not in london_on.flags
+
+    # Non-remote must not be treated as remote
+    non_remote = classify_role("Fraud Analyst", "Investigate card fraud.", location="Non-remote, Toronto")
+    assert "remote_anywhere_eligible" not in non_remote.flags
+    assert non_remote.priority is Priority.REVIEW_ONLY
+
+    # parse_salary skips non-salary bonus/portfolio numbers and detects trailing USD
+    assert parse_salary("$1,500 referral bonus. Salary: $75,000 - $90,000 CAD") == (75000, 90000, "CAD")
+    assert parse_salary("Manage $500k fraud portfolio. Compensation: $68,000 - $82,000 (USD)") == (68000, 82000, "USD")
+
+    # Decisioning word-boundary matching: "TD" must not match "Ltd", "intern" must not match "Internal"
+    ctx = DecisionContext(
+        target_locations=("Ottawa",),
+        target_keywords=("fraud",),
+        excluded_titles=("intern",),
+        blacklisted_companies=("TD",),
+    )
+    desc = SUBSTANTIVE_FRAUD_DESCRIPTION
+    ok_rep = evaluate_job(
+        JobFacts(title="Internal Fraud Investigator", company="Maple Ltd", location="Ottawa, ON", description=desc),
+        ctx,
+    )
+    assert ok_rep.decision is Decision.SHORTLIST
+
+    td_rep = evaluate_job(
+        JobFacts(title="Fraud Investigator", company="TD Bank", location="Ottawa, ON", description=desc),
+        ctx,
+    )
+    assert td_rep.decision is Decision.REJECT
+    assert td_rep.vetoes == ("blacklisted_company",)
+
+    ca_us_rep = evaluate_job(
+        JobFacts(title="Fraud Investigator", company="Acme", location="Ontario, California", description=desc),
+        DecisionContext(target_locations=("Ottawa", "Canada"), target_keywords=("fraud",)),
+    )
+    assert ca_us_rep.decision is Decision.REJECT
+    assert ca_us_rep.vetoes == ("international_non_canada",)
+
+    # EvidenceIndex: date formats, title-only seniority, and token-boundary credential matching
+    assert _parse_role_bound("April 2022") == datetime(2022, 4, 1, tzinfo=UTC)
+    assert _parse_role_bound("2024/04") == datetime(2024, 4, 1, tzinfo=UTC)
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    add_fact(
+        db,
+        "employment",
+        {"employer": "Bank", "title": "Fraud Analyst", "start": "2022", "end": "2024"},
+        verified=True,
+    )
+    add_fact(
+        db,
+        "achievement",
+        {"text": "Presented fraud metrics to the Director and VP of Risk", "employment": "employment:bank-2022"},
+        verified=True,
+    )
+    add_fact(db, "certification", {"name": "CPA (Chartered Professional Accountant)"}, verified=True)
+    idx = build_evidence_index(verified_profile(db), now=datetime(2026, 1, 1, tzinfo=UTC))
+    assert 1.9 <= idx.total_verified_years <= 2.1
+    assert idx.seniority_level == "junior"
+    assert idx.has_verified_credential("CPA") is True
+    assert idx.has_verified_credential("CP") is False
+

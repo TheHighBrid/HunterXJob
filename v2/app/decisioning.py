@@ -69,11 +69,13 @@ def _contains_any(value: str, candidates: Iterable[str]) -> bool:
     normalized = _normalize(value)
     if not normalized:
         return False
-    return any(
-        normalized_candidate in normalized
-        for candidate in candidates
-        if (normalized_candidate := _normalize(candidate))
-    )
+    for candidate in candidates:
+        normalized_candidate = _normalize(candidate)
+        if not normalized_candidate:
+            continue
+        if re.search(rf"(?<!\w){re.escape(normalized_candidate)}(?!\w)", normalized):
+            return True
+    return False
 
 
 def _keyword_matches(text: str, keywords: Iterable[str]) -> tuple[str, ...]:
@@ -98,7 +100,11 @@ _OTTAWA_NCR_TERMS = (
     "outaouais", "kanata", "nepean", "gloucester", "hull", "orleans", "orléans",
 )
 _REMOTE_TERMS = ("remote", "telework", "télétravail", "travail à distance", "à distance", "work from home", "wfh", "anywhere")
-_HYBRID_ON_SITE_TERMS = ("hybrid", "hybride", "on-site", "onsite", "sur place", "en présentiel", "in-person", "in office", "office-based")
+_HYBRID_ON_SITE_TERMS = (
+    "hybrid", "hybride", "on-site", "onsite", "sur place", "en présentiel",
+    "in-person", "in office", "office-based", "non-remote", "non remote", "not remote",
+)
+_ONTARIO_US_RE = re.compile(r"\bontario\s*,\s*california\b", re.IGNORECASE)
 
 _CANADA_GEO_RE = re.compile(
     r"\b(?:canada|ontario|quebec|québec|british\s+columbia|alberta|manitoba|saskatchewan|"
@@ -305,7 +311,11 @@ def _hard_veto(job: JobFacts, context: DecisionContext) -> tuple[DecisionReport 
         ), False
 
     # 2. Location & Workplace Type Analysis
-    explicit_canada = bool(_CANADA_GEO_RE.search(location) or "canada" in norm_title)
+    is_ontario_us = bool(_ONTARIO_US_RE.search(location))
+    explicit_canada = (
+        bool(_CANADA_GEO_RE.search(location) or "canada" in norm_title)
+        and not is_ontario_us
+    )
     excluded_location = _contains_any(location, context.excluded_locations)
     is_remote = (
         job.remote
@@ -772,7 +782,11 @@ def compute_fit_score(
     if targeting.priority in {Priority.A, Priority.B}:
         pref_score += 3.0
     if "ottawa_ncr_priority" in targeting.flags or (
-        "remote_eligibility_unknown" not in targeting.flags and "canada" in (job.location or "").lower()
+        "remote_eligibility_unknown" not in targeting.flags
+        and (
+            ("canada" in (job.location or "").lower() or bool(_CANADA_GEO_RE.search(job.location or "")))
+            and not _ONTARIO_US_RE.search(job.location or "")
+        )
     ):
         pref_score += 2.0
     breakdown["preferences"] = round(pref_score, 1)

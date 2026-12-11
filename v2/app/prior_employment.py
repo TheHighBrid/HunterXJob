@@ -25,8 +25,14 @@ if TYPE_CHECKING:  # pragma: no cover
     from app.form_engine import FormControl
 
 PRIOR_EMPLOYMENT_RE = re.compile(
-    r"previous(?:ly)? (?:worked|employed|been employed)|worked (?:at|for) .* (?:before|previously|in the past)|"
-    r"(?:employed|engaged)[^?]* in the past|consulted for"
+    r"previous(?:ly)?\s+(?:worked|employed|been employed)"
+    r"|have you ever\s+(?:worked|been employed)\s+(?:at|for|with|by)"
+    r"|worked\s+(?:at|for)\s+.*\s+(?:before|previously|in the past)"
+    r"|(?:employed|engaged)[^?]*\s+in the past"
+    r"|consulted for"
+    r"|former employee"
+    r"|d[eé]j[aà]\s+(?:travaill[eé]|été employ[eé])",
+    re.IGNORECASE,
 )
 _NO_OPTION_RE = re.compile(r"^\s*no\b", re.IGNORECASE)
 _SUFFIXES = frozenset({
@@ -74,7 +80,7 @@ def verified_employers(vault: AnswerVault) -> list[str]:
     for index in range(_MAX_HISTORY):
         key = f"employment_{index}_company"
         if not vault.has(key):
-            break
+            continue
         resolved = vault.resolve(FieldRequest(key=key, required=False, sensitive=False))
         if resolved.status is ResolutionStatus.RESOLVED and str(resolved.value or "").strip():
             names.append(str(resolved.value))
@@ -116,6 +122,8 @@ def decide(control: FormControl, vault: AnswerVault) -> PriorEmploymentDecision 
     option = _no_option(control)
     if control.options and option is None:
         return PriorEmploymentDecision("review", reason="prior employment: no single 'No' option to select")
+    if not control.options and getattr(control.control_type, "value", "") in {"select", "radio", "multiselect", "checkbox"}:
+        return PriorEmploymentDecision("review", reason="prior employment: no selectable 'No' option on control")
     return PriorEmploymentDecision(
         "fill", value=option if control.options else "No",
         reason=f"prior employment: {employer!r} not in {len(history)} verified employers",

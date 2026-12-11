@@ -22,6 +22,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.diagnostics import scrub_pii
 from app.models import Application, Job, PipelineStage, ReviewTask
 
 logger = logging.getLogger(__name__)
@@ -53,7 +54,8 @@ def calculate_platform_health(
     window_days: int = 14,
 ) -> dict[str, PlatformHealthReport]:
     """Calculate rolling health metrics across ATS platforms from existing DB records."""
-    since = datetime.now(UTC) - timedelta(days=window_days)
+    safe_window_days = max(1, int(window_days))
+    since = datetime.now(UTC) - timedelta(days=safe_window_days)
 
     query = (
         select(Application, Job)
@@ -87,29 +89,38 @@ def calculate_platform_health(
             data["failed"] += 1
 
         if app.last_error:
-            # Capture error snippet for reason grouping
-            snippet = app.last_error.split(":")[0].strip()[:50]
-            data["reasons"][snippet] += 1
+            # Scrub PII/credentials before extracting reason prefix
+            cleaned_error = scrub_pii(app.last_error)
+            snippet = cleaned_error.split(":")[0].strip()[:50]
+            if snippet:
+                data["reasons"][snippet] += 1
 
-    # Query review tasks in window for CAPTCHA counts
-    task_query = select(ReviewTask).where(ReviewTask.created_at >= since)
-    review_tasks = db.execute(task_query).scalars().all()
+    # Query review tasks in window with a single joined query (no N+1)
+    task_query = (
+        select(ReviewTask, Job.platform)
+        .outerjoin(Job, Job.id == ReviewTask.job_id)
+        .where(ReviewTask.created_at >= since)
+    )
+    if platform:
+        task_query = task_query.where(Job.platform == platform)
+    review_rows = db.execute(task_query).all()
     captcha_counts: dict[str, int] = Counter()
     review_counts: dict[str, int] = Counter()
 
-    for task in review_tasks:
-        plat = "generic"
-        if task.job_id:
-            task_job = db.get(Job, task.job_id)
-            if task_job and task_job.platform:
-                plat = task_job.platform
+    for task, job_platform in review_rows:
+        plat = job_platform or "generic"
         review_counts[plat] += 1
         if task.reason_code in {"captcha_detected", "anti_bot_challenge"}:
             captcha_counts[plat] += 1
 
+    all_platforms = sorted(set(platforms_data) | set(review_counts))
     reports: dict[str, PlatformHealthReport] = {}
 
-    for plat, data in platforms_data.items():
+    for plat in all_platforms:
+        data = platforms_data.get(
+            plat,
+            {"attempts": 0, "successful": 0, "uncertain": 0, "failed": 0, "reasons": {}},
+        )
         attempts = data["attempts"]
         successful = data["successful"]
         uncertain = data["uncertain"]
@@ -139,7 +150,7 @@ def calculate_platform_health(
             success_rate=rate,
             health_status=status,
             failure_reasons=dict(data["reasons"]),
-            window_days=window_days,
+            window_days=safe_window_days,
             generated_at=datetime.now(UTC).isoformat(),
         )
 

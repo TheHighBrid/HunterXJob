@@ -106,7 +106,7 @@ class SettingsPatch(BaseModel):
                 raise ValueError("items cannot contain commas")
             if len(item) > MAX_ITEM_LENGTH:
                 raise ValueError(f"items must be at most {MAX_ITEM_LENGTH} characters")
-            if item not in cleaned:
+            if item.lower() not in {existing.lower() for existing in cleaned}:
                 cleaned.append(item)
         return cleaned
 
