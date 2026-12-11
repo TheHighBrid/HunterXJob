@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden cycle lock/budget/platform resolution, scheduler unattended guards, material workflow locks, evidence negative signals, backup symlink checks, and Tier 1 truth-guard matching",
+  "active_task": "Harden Improvement Kernel harness patching/hashing, Tier 1-3 evaluation & promotion gates, runtime trace scrubbing, defect clustering isolation, and improve CLI rollback/validation",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/cycle-scheduler-materials-evidence-backup-safety",
-  "commit": "ba451889cf1b97948018967e3816cdc811671c8e",
-  "description": "Hardened CycleLock symlink/fd-leak protection and _prepare/_dry_run_one/maybe_backup in cycle.py, platform_for_job and application-stage checks in scheduler.py, locked stages and approve_pending guards in material_workflow.py, negative confirmation precedence/markers in evidence.py, symlink checks in backup.py, and word-boundary qualification matching in improvement_kernel tier1.py.",
-  "started_at": "2026-12-10T22:07:00-05:00",
-  "last_updated": "2026-12-10T22:19:00-05:00",
+  "branch": "fix/improvement-kernel-cli-harness-eval-safety",
+  "commit": "854eeb18a78e1c8db12b9b73cc3441ab1279a610",
+  "description": "Hardened AgentHarness recursive deep-merge/config_hash/diff in harness.py, CandidateSynthesizer version length/project bounds in synthesizer.py, Tier 1-3 evaluators and EvaluationEngine fail-closed checks, PromotionGate statistical/NaN/regression/audit-record checks, ImprovementRuntime scrubbing/status preservation, JSON serialization in storage/db.py, cross-project defect clustering isolation, ContinuousImprovementLoop backfill/benchmark guards, and cli_improve rollback/arg validation.",
+  "started_at": "2026-12-10T22:40:00-05:00",
+  "last_updated": "2026-12-10T22:45:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T22:07:00-05:00",
-      "note": "Created branch fix/cycle-scheduler-materials-evidence-backup-safety from 58c6b48 after auditing cycle.py, scheduler.py, material_workflow.py, evidence.py, backup.py, db.py, and improvement_kernel/evaluations/tier1.py."
+      "timestamp": "2026-12-10T22:40:00-05:00",
+      "note": "Created branch fix/improvement-kernel-cli-harness-eval-safety from 668c557 and completed initial audit of improvement_kernel and cli_improve.py."
     },
     {
-      "timestamp": "2026-12-10T22:19:00-05:00",
-      "note": "Landed ba45188 on fix/cycle-scheduler-materials-evidence-backup-safety with regression tests in test_cycle.py, test_safety_runtime.py, test_storage.py, test_materials.py, and test_improvement_kernel.py. Verified ruff check . (All checks passed!), compileall, and full v2 pytest suite (990 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-10T22:45:00-05:00",
+      "note": "Landed 854eeb1 on fix/improvement-kernel-cli-harness-eval-safety with 3 regression tests in v2/tests/test_improvement_kernel.py. Verified ruff check . (All checks passed!), compileall, targeted tests (59 passed), and full v2 pytest suite (993 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
