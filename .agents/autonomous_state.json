@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden read-only browser inspector redirect/SSRF and symlink guards, real_forms fail-closed bounds, vault/CLI validation & redaction, API artifact/error hardening, and greenhouse_certify atomic writes",
+  "active_task": "Harden CLI entrypoints, atomic file rendering & fixture reports, smoke/dryrun scripts, dashboard safety/accuracy, and extension worker/options",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/browser-inspector-vault-api-certify-safety",
-  "commit": "8341da8e2afa984e19d3ba282e17c40c3de5729e",
-  "description": "Hardened greenhouse_browser.py (_ReadOnlyRouter hop-by-hop HTTP redirect SSRF validation with max_redirects=0 and 5-hop cap, graphql_get_rewrite max_redirects=0, _read_page post-redirect unsafe URL guard, and symlink screenshot/trace checks), real_forms.py (explicit AshbyJobRef type check and finite positive browser timeout clamping), main.py & remote_api.py (artifact symlink rejection and PII/secret scrubbing on HTTP error responses), vault_store.py & cli_vault.py (v7 sensitivity/value_type/version & control-char validation, sensitive CLI output redaction with --show-sensitive opt-in, and non-crashing CLI validation errors), and scripts/greenhouse_certify.py (symlink-safe 0o600 mkstemp atomic writes and checkpoint symlink rejection).",
-  "started_at": "2026-12-10T23:38:00-05:00",
-  "last_updated": "2026-12-10T23:55:30-05:00",
+  "branch": "fix/cli-render-dashboard-scripts-extension-safety",
+  "commit": "9b9509b401bfe9541b28a2d64b5c0bee0c391ab0",
+  "description": "Hardened cli.py (--profile fail-closed & YAML/bounds validation, symlink/atomic openapi writes, backup --keep >= 1 validation), cli_profile.py (non-UTF8/OSError handling, symlinked output dir & missing/symlinked description file guards), render.py (symlinked parent guard & mkstemp 0o600 atomic write_file), fixture_answer_coverage.py & fixture_answer_gaps.py (symlink-safe atomic JSON writes), scripts/run_dryrun_units.py & scripts/greenhouse_smoke.py (symlink/size/type/pause guards & atomic writes), dashboard_template.py (kill-switch disarm confirmation & note field, res.ok check in applyDirect, accurate badge-ledger-count), and extension/ (service_worker removeAll & injectable URL guard, options.js sensitive masking).",
+  "started_at": "2026-12-11T00:12:00-05:00",
+  "last_updated": "2026-12-11T00:26:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T23:38:00-05:00",
-      "note": "Created branch fix/browser-inspector-vault-api-certify-safety from 3501046 and completed audit of greenhouse_browser.py, real_forms.py, main.py, remote_api.py, vault_store.py, cli_vault.py, and scripts/greenhouse_certify.py."
+      "timestamp": "2026-12-11T00:12:00-05:00",
+      "note": "Created branch fix/cli-render-dashboard-scripts-extension-safety from 590dbec and audited cli.py, cli_profile.py, render.py, fixture_answer_coverage.py, fixture_answer_gaps.py, scripts/run_dryrun_units.py, scripts/greenhouse_smoke.py, dashboard_template.py, and extension/."
     },
     {
-      "timestamp": "2026-12-10T23:55:30-05:00",
-      "note": "Landed 8341da8 on fix/browser-inspector-vault-api-certify-safety with regression tests across test_recovery_gate1.py, test_greenhouse_form.py, test_remote_api.py, test_profile.py, and test_certification.py. Verified ruff check . (All checks passed!), compileall, targeted tests (258 passed, 1 deselected), and full v2 pytest suite (1000 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-11T00:26:00-05:00",
+      "note": "Landed 9b9509b on fix/cli-render-dashboard-scripts-extension-safety with regression tests across test_materials.py, test_profile.py, test_fixture_answer_coverage.py, test_dryrun_new_units.py, test_dashboard_api.py, and test_extension_safety_and_parity.py. Verified ruff check v2/ (All checks passed!), compileall, targeted suite (194 passed), and full v2 pytest suite (1004 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
