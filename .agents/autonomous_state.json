@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden autonomous loop lifecycle/blacklist/symlink guards, resume_facts/API project validation, job_views/adapter_runtime normalization, and improvement kernel redaction/clustering safety",
+  "active_task": "Harden cycle lock/budget/platform resolution, scheduler unattended guards, material workflow locks, evidence negative signals, backup symlink checks, and Tier 1 truth-guard matching",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/autonomous-loop-kernel-api-views-safety",
-  "commit": "7d1898eb0f9a9fbf8d1e068465617b47c13e6f0d",
-  "description": "Hardened autonomous_loop.py (word-boundary blacklist matching via is_company_blacklisted, terminal/unconfirmed stage guards in run_job_async and _process_job, live liveness action='submit', artifact symlink checks, dry-run failure review/evidence recording), resume_facts.py & main.py (symlink-safe read_resume_facts and health check, project allowlist on /api/agent/champion & /api/telemetry/trace, scrubbed telemetry error messages), job_views.py & adapter_runtime.py (LIKE wildcard escaping, submission_unknown form_status, platform_for_job normalization, strict gh_jid query parsing), and improvement_kernel (expanded redactor secret coverage without clobbering already-redacted tokens, idempotent defect clustering & symlink-safe replay/golden I/O, champion lookup resilience).",
-  "started_at": "2026-12-10T21:41:00-05:00",
-  "last_updated": "2026-12-10T21:58:00-05:00",
+  "branch": "fix/cycle-scheduler-materials-evidence-backup-safety",
+  "commit": "ba451889cf1b97948018967e3816cdc811671c8e",
+  "description": "Hardened CycleLock symlink/fd-leak protection and _prepare/_dry_run_one/maybe_backup in cycle.py, platform_for_job and application-stage checks in scheduler.py, locked stages and approve_pending guards in material_workflow.py, negative confirmation precedence/markers in evidence.py, symlink checks in backup.py, and word-boundary qualification matching in improvement_kernel tier1.py.",
+  "started_at": "2026-12-10T22:07:00-05:00",
+  "last_updated": "2026-12-10T22:19:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T21:41:00-05:00",
-      "note": "Created branch fix/autonomous-loop-kernel-api-views-safety from 13c98e6 after auditing autonomous_loop.py, main.py, resume_facts.py, job_views.py, adapter_runtime.py, and improvement_kernel (redactor.py, clusterer.py, storage/db.py, sandbox/runner.py)."
+      "timestamp": "2026-12-10T22:07:00-05:00",
+      "note": "Created branch fix/cycle-scheduler-materials-evidence-backup-safety from 58c6b48 after auditing cycle.py, scheduler.py, material_workflow.py, evidence.py, backup.py, db.py, and improvement_kernel/evaluations/tier1.py."
     },
     {
-      "timestamp": "2026-12-10T21:58:00-05:00",
-      "note": "Landed 7d1898e on fix/autonomous-loop-kernel-api-views-safety with regression tests in test_autonomous_loop.py, test_remote_api.py, test_improvement_kernel.py, and test_platform_expansion.py. Verified full v2 pytest suite (985 passed, 1 skipped, 8 deselected), ruff check (All checks passed!), and compileall."
+      "timestamp": "2026-12-10T22:19:00-05:00",
+      "note": "Landed ba45188 on fix/cycle-scheduler-materials-evidence-backup-safety with regression tests in test_cycle.py, test_safety_runtime.py, test_storage.py, test_materials.py, and test_improvement_kernel.py. Verified ruff check . (All checks passed!), compileall, and full v2 pytest suite (990 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
