@@ -860,4 +860,51 @@ def test_resume_facts_symlink_kernel_project_allowlist_like_escape_and_submissio
     assert "submission_confirmation_uncertain" in detail["form_status"]["blockers"]
 
 
+def test_artifacts_reject_symlinks_and_error_responses_redact_secrets(env, monkeypatch):
+    from app import autonomous_loop, review_actions
+
+    client = env["client"]
+    artifacts_root = env["tmp"] / "artifacts"
+    artifacts_root.mkdir()
+    env["settings"].artifact_dir = str(artifacts_root)
+
+    outside_file = env["tmp"] / "secret.png"
+    outside_file.write_bytes(b"SECRET_BYTES")
+    job_dir = artifacts_root / "job_job123"
+    job_dir.mkdir()
+    (job_dir / "pre_submit.png").symlink_to(outside_file)
+    real_pdf = job_dir / "tailored_resume.pdf"
+    real_pdf.write_bytes(b"%PDF-1.4\n")
+
+    listed = client.get("/api/jobs/job123/artifacts", headers=AUTH)
+    assert listed.status_code == 200
+    assert [item["name"] for item in listed.json()["artifacts"]] == ["tailored_resume.pdf"]
+    assert client.get("/api/jobs/job123/artifacts/pre_submit.png", headers=AUTH).status_code == 404
+
+    symlink_job_dir = artifacts_root / "job_joblink"
+    symlink_job_dir.symlink_to(job_dir)
+    assert client.get("/api/jobs/joblink/artifacts", headers=AUTH).status_code == 400
+
+    # Autonomous run & batch review errors scrub PII/secrets
+    def _boom_runner(*_args, **_kwargs):
+        raise RuntimeError("failed for applicant@example.com with password=super_secret_pw")
+
+    monkeypatch.setattr(autonomous_loop, "AutonomousRunner", _boom_runner)
+    auto_res = client.post("/api/autonomous/run", headers=AUTH)
+    assert auto_res.status_code == 409
+    assert "super_secret_pw" not in auto_res.text
+    assert "applicant@example.com" not in auto_res.text
+
+    def _boom_approve(*_args, **_kwargs):
+        raise RuntimeError("token=my_secret_token for alice@example.com")
+
+    monkeypatch.setattr("app.remote_api.approve_task", _boom_approve)
+    batch_res = client.post("/api/review-tasks/batch-approve", headers=AUTH, json={"task_ids": ["t1"]})
+    assert batch_res.status_code == 200
+    err_msg = batch_res.json()["results"][0]["error"]
+    assert "my_secret_token" not in err_msg
+    assert "alice@example.com" not in err_msg
+    assert review_actions is not None
+
+
 

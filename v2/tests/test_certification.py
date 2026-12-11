@@ -134,3 +134,21 @@ def test_resume_selection_preserves_saved_posting_order() -> None:
     selected = _resume_selection(records, ["beta:4", "alpha:1"])
 
     assert [(job.board, job.external_id) for job in selected] == [("beta", "4"), ("alpha", "1")]
+
+
+def test_certify_checkpoint_rejects_symlinks_and_writes_0600(tmp_path) -> None:
+    real = tmp_path / "real.json"
+    real.write_text("{}", encoding="utf-8")
+
+    sym_target = tmp_path / "checkpoint_link.json"
+    sym_target.symlink_to(real)
+
+    with pytest.raises(RuntimeError, match="symlink"):
+        _atomic_json_write(sym_target, {"ok": True})
+
+    with pytest.raises(RuntimeError, match="symlink"):
+        _load_checkpoint(sym_target, expected_config={})
+
+    out = tmp_path / "checkpoint.json"
+    _atomic_json_write(out, {"ok": True})
+    assert (out.stat().st_mode & 0o777) == 0o600

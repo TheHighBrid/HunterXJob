@@ -6,6 +6,7 @@ routes the application to review.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -112,7 +113,9 @@ def default_inspector(ref: JobRef, timeout_ms: int, trace_dir: str | None = None
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
     if isinstance(ref, (WorkableJobRef, BreezyJobRef, RecruiteeJobRef, MediumATSJobRef, GCJobsJobRef, OttawaCareersJobRef, OPSCareersJobRef, GatineauCareersJobRef, QuebecEmploiJobRef)):
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
-    return inspect_page(ref.page_url, timeout_ms=timeout_ms, graphql_ops=ASHBY_READ_OPS, trace_dir=trace_dir)
+    if isinstance(ref, AshbyJobRef):
+        return inspect_page(ref.page_url, timeout_ms=timeout_ms, graphql_ops=ASHBY_READ_OPS, trace_dir=trace_dir)
+    raise FormFetchError("form_unavailable", f"unsupported form reference type: {type(ref).__name__}")
 
 
 class LiveFormProvider:
@@ -127,7 +130,11 @@ class LiveFormProvider:
     ) -> None:
         self.settings = settings
         self.client = client
-        timeout_ms = int(settings.greenhouse_browser_timeout * 1000)
+        raw_timeout = getattr(settings, "greenhouse_browser_timeout", 45.0)
+        if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool) and math.isfinite(raw_timeout) and raw_timeout > 0:
+            timeout_ms = max(1000, int(raw_timeout * 1000))
+        else:
+            timeout_ms = 45000
         trace_dir = settings.browser_trace_dir or None
         self.inspector = inspector or (lambda ref: default_inspector(ref, timeout_ms, trace_dir))
 

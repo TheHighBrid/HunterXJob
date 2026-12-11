@@ -17,7 +17,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
+import tempfile
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -215,10 +217,19 @@ def _report_path(requested: Path | None) -> Path:
 
 
 def _atomic_json_write(path: Path, payload: dict[str, object]) -> None:
+    if path.is_symlink() or path.parent.is_symlink():
+        raise RuntimeError(f"Refusing symlinked certification output path: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    temporary = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _posting_key(record: JobRecord) -> str:
@@ -253,6 +264,8 @@ def _load_checkpoint(
     *,
     expected_config: dict[str, object],
 ) -> tuple[list[str], list[dict[str, object]]] | None:
+    if path.is_symlink():
+        raise RuntimeError("checkpoint path cannot be a symlink; rerun with --restart")
     if not path.exists():
         return None
     try:

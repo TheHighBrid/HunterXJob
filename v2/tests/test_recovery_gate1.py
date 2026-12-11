@@ -622,3 +622,140 @@ def test_inspect_page_and_readonly_router_block_ssrf_targets():
         ("continue", "https://boards.greenhouse.io/embed/job_app"),
         ("continue", "about:blank"),
     ]
+
+
+def test_readonly_router_blocks_redirect_ssrf_loops_graphql_redirects_and_symlink_screenshots(tmp_path):
+    network = greenhouse_browser._NetworkLog()
+    router = greenhouse_browser._ReadOnlyRouter(network, ("ApiJobPosting",), strict_ssrf=True)
+    events = []
+
+    class _Resp:
+        def __init__(self, status, headers=None):
+            self.status = status
+            self.headers = headers or {}
+
+    class _Req:
+        def __init__(self, url, method="GET", post_data=None):
+            self.method, self.url, self.post_data, self.resource_type = method, url, post_data, "document"
+            self.frame = types.SimpleNamespace(parent_frame=None)
+
+        def is_navigation_request(self):
+            return False
+
+    class _FetchRoute:
+        def __init__(self, url, responses, method="GET", post_data=None):
+            self.request = _Req(url, method=method, post_data=post_data)
+            self._responses = dict(responses)
+            self.fetch_calls = []
+
+        async def fetch(self, **kwargs):
+            self.fetch_calls.append(kwargs)
+            target = kwargs.get("url") or self.request.url
+            return self._responses[target]
+
+        async def fulfill(self, response=None, **_kwargs):
+            events.append(("fulfill", self.request.url, response.status))
+
+        async def abort(self):
+            events.append(("abort", self.request.url))
+
+    # 1. HTTP 302 redirect to loopback/metadata is aborted before fulfill
+    r_ssrf = _FetchRoute(
+        "https://boards.greenhouse.io/d2l/jobs/1",
+        {"https://boards.greenhouse.io/d2l/jobs/1": _Resp(302, {"location": "http://169.254.169.254/latest/meta-data"})},
+    )
+    asyncio.run(router(r_ssrf))
+    assert r_ssrf.fetch_calls == [{"max_redirects": 0}]
+
+    # 2. Redirect chain exceeding _MAX_REDIRECTS (5 hops) is aborted
+    loop_map = {
+        f"https://boards.greenhouse.io/hop/{i}": _Resp(302, {"location": f"https://boards.greenhouse.io/hop/{i + 1}"})
+        for i in range(6)
+    }
+    r_loop = _FetchRoute("https://boards.greenhouse.io/hop/0", loop_map)
+    asyncio.run(router(r_loop))
+
+    # 3. Safe HTTPS -> HTTPS redirect is allowed and fulfilled
+    r_ok = _FetchRoute(
+        "https://boards.greenhouse.io/d2l/jobs/2",
+        {
+            "https://boards.greenhouse.io/d2l/jobs/2": _Resp(302, {"location": "https://job-boards.greenhouse.io/d2l/jobs/2"}),
+            "https://job-boards.greenhouse.io/d2l/jobs/2": _Resp(200),
+        },
+    )
+    asyncio.run(router(r_ok))
+
+    # 4. GraphQL GET rewrite uses max_redirects=0 and aborts on redirect
+    gql_body = json.dumps({"operationName": "ApiJobPosting", "query": "query ApiJobPosting { id }", "variables": {}})
+    r_gql = _FetchRoute(
+        greenhouse_browser.GRAPHQL_REWRITE_URL,
+        {},
+        method="POST",
+        post_data=gql_body,
+    )
+
+    async def _gql_fetch(**kwargs):
+        r_gql.fetch_calls.append(kwargs)
+        return _Resp(302, {"location": "http://127.0.0.1:8011/api/flags"})
+
+    r_gql.fetch = _gql_fetch
+    asyncio.run(router(r_gql))
+    assert r_gql.fetch_calls[0]["max_redirects"] == 0
+
+    assert events == [
+        ("abort", "https://boards.greenhouse.io/d2l/jobs/1"),
+        ("abort", "https://boards.greenhouse.io/hop/0"),
+        ("fulfill", "https://boards.greenhouse.io/d2l/jobs/2", 302),
+        ("abort", greenhouse_browser.GRAPHQL_REWRITE_URL),
+    ]
+
+    # 5. _screenshot refuses symlink targets without calling page.screenshot
+    real_png = tmp_path / "real.png"
+    real_png.write_bytes(b"png")
+    sym_png = tmp_path / "shot_link.png"
+    sym_png.symlink_to(real_png)
+
+    class _Page:
+        async def screenshot(self, **_kwargs):
+            raise AssertionError("screenshot should not be called on a symlink")
+
+    shot_res = asyncio.run(greenhouse_browser._screenshot(_Page(), sym_png))
+    assert shot_res["exists"] is False
+    assert "symlink" in shot_res["error"]
+
+
+def test_read_page_rejects_unsafe_post_redirect_url():
+    class _FakePage:
+        main_frame = object()
+        frames = ()
+
+        def on(self, *_args):
+            return None
+
+        async def goto(self, _target, **_kwargs):
+            return types.SimpleNamespace(status=200, url="http://127.0.0.1:8011/api/flags")
+
+        async def wait_for_load_state(self, *_args, **_kwargs):
+            return None
+
+        async def wait_for_selector(self, *_args, **_kwargs):
+            return None
+
+        async def evaluate(self, _script):
+            return {"url": "http://127.0.0.1:8011/api/flags", "title": "t", "form_count": 0, "captcha": False, "body_text": "", "fields": []}
+
+    class _FakeContext:
+        async def new_page(self):
+            return _FakePage()
+
+    net = greenhouse_browser._NetworkLog()
+    with pytest.raises(greenhouse_browser.FormFetchError, match="unsafe inspection URL"):
+        asyncio.run(
+            greenhouse_browser._read_page(
+                _FakeContext(),
+                "https://boards.greenhouse.io/d2l/jobs/1",
+                1000,
+                net,
+                {},
+            )
+        )

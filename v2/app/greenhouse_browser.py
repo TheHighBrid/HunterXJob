@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlsplit
 
 from app.form_engine import ControlType, FormControl
 from app.greenhouse_form import FormFetchError, GreenhouseJobRef, RealForm, is_active_fixture_url
@@ -541,6 +541,9 @@ def _validate_inspection_url(url: str) -> None:
 class _ReadOnlyRouter:
     """Route handler: safe GET continues, allowlisted GraphQL reads become GETs, everything else is aborted."""
 
+    _MAX_REDIRECTS = 5
+    _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
     def __init__(
         self,
         network: _NetworkLog,
@@ -554,6 +557,10 @@ class _ReadOnlyRouter:
         self.blocked: list[str] = []
         self.rewritten: list[str] = []
 
+    def _abort_reason(self, request: Any) -> None:
+        self.network.record(request, "aborted")
+        self.blocked.append(f"{request.method} {request.url[:120]}")
+
     async def __call__(self, route: Any) -> None:
         request = route.request
         if request.method in READ_ONLY_METHODS:
@@ -562,22 +569,57 @@ class _ReadOnlyRouter:
                 request.url,
                 allow_loopback_http=not self.strict_ssrf,
             ):
-                self.network.record(request, "aborted")
-                self.blocked.append(f"{request.method} {request.url[:120]}")
+                self._abort_reason(request)
                 await route.abort()
                 return
+            if scheme in {"http", "https"} and hasattr(route, "fetch"):
+                try:
+                    resp = await route.fetch(max_redirects=0)
+                    current_resp = resp
+                    current_hop_url = request.url
+                    for hop in range(self._MAX_REDIRECTS):
+                        if current_resp.status not in self._REDIRECT_STATUSES:
+                            break
+                        location = (current_resp.headers.get("location") or "").strip()
+                        if not location:
+                            break
+                        next_url = urljoin(current_hop_url, location)
+                        if not _is_safe_inspection_url(next_url, allow_loopback_http=not self.strict_ssrf):
+                            raise RedirectOriginError(f"unsafe redirect target blocked: {next_url[:120]}")
+                        if hop == self._MAX_REDIRECTS - 1:
+                            raise RedirectOriginError(f"exceeded maximum redirect limit ({self._MAX_REDIRECTS})")
+                        current_hop_url = next_url
+                        current_resp = await route.fetch(url=next_url, method=request.method, max_redirects=0)
+                    self.network.record(request, "continued")
+                    await route.fulfill(response=resp)
+                    return
+                except (RedirectOriginError, Exception):  # noqa: BLE001
+                    self._abort_reason(request)
+                    await route.abort()
+                    return
             self.network.record(request, "continued")
             await route.continue_()
             return
         get_url = graphql_get_rewrite(request.method, request.url, request.post_data, self.graphql_ops)
         if get_url is None:
-            self.network.record(request, "aborted")
-            self.blocked.append(f"{request.method} {request.url[:120]}")
+            self._abort_reason(request)
+            await route.abort()
+            return
+        try:
+            response = await route.fetch(
+                url=get_url,
+                method="GET",
+                headers={"apollo-require-preflight": "true"},
+                max_redirects=0,
+            )
+            if response.status in self._REDIRECT_STATUSES:
+                raise RedirectOriginError("graphql rewrite redirect blocked")
+        except (RedirectOriginError, Exception):  # noqa: BLE001
+            self._abort_reason(request)
             await route.abort()
             return
         self.network.record(request, "rewritten_to_get")
         self.rewritten.append(f"{request.method}->GET {request.url[:120]}")
-        response = await route.fetch(url=get_url, method="GET", headers={"apollo-require-preflight": "true"})
         await route.fulfill(response=response)
 
 
@@ -608,6 +650,8 @@ async def _screenshot(page: Any, path: Path) -> dict[str, Any]:
     """Full-page screenshot of the page as seen (a local render; it does not interact with the page)."""
     from playwright.async_api import Error as PlaywrightError
 
+    if path.is_symlink() or path.parent.is_symlink():
+        return {"path": str(path), "exists": False, "error": "refusing symlink screenshot path"}
     try:
         await page.screenshot(path=str(path), full_page=True, animations="disabled", timeout=15000)
     except PlaywrightError as exc:
@@ -640,7 +684,13 @@ async def _read_page(context: Any, url: str, timeout_ms: int, network: _NetworkL
         if screenshot_path is not None:
             evidence["screenshot"] = await _screenshot(page, screenshot_path)
     form_url = response.url if response is not None else url
-    reasons = untrusted_session_reasons(network.summary(), evidence["submit_events"], form_url, str(data.get("url", "")))
+    final_page_url = str(data.get("url", ""))
+    reasons = untrusted_session_reasons(network.summary(), evidence["submit_events"], form_url, final_page_url)
+    if _is_safe_inspection_url(url, allow_loopback_http=False):
+        if not _is_safe_inspection_url(form_url, allow_loopback_http=False):
+            reasons.append(f"page redirected to unsafe inspection URL {form_url[:120]}")
+        elif final_page_url and not _is_safe_inspection_url(final_page_url, allow_loopback_http=False):
+            reasons.append(f"page ended on unsafe inspection URL {final_page_url[:120]}")
     if reasons:
         if network.aborted:
             reasons.append(f"it also attempted {network.aborted} non-GET request(s), all aborted")
@@ -678,7 +728,7 @@ async def _inspect(url: str, timeout_ms: int, graphql_ops: Collection[str] = (),
                 screenshot_path = trace_path.with_suffix(".png") if trace_path is not None else None
                 data = await _read_page(context, url, timeout_ms, network, evidence, screenshot_path)
             finally:
-                if trace_path is not None:
+                if trace_path is not None and not trace_path.is_symlink():
                     await context.tracing.stop(path=str(trace_path))
                 await context.close()
         finally:

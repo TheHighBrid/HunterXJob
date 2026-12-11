@@ -50,9 +50,11 @@ from app.api_schemas import (
 )
 from app.backup import latest_backup_time, list_backups
 from app.config import DEFAULT_ARTIFACT_DIR, Settings, get_settings
+from app.credential_store import redact_secrets
 from app.cycle import CycleRunner, recent_cycles
 from app.db import get_db
 from app.dedup import deactivate, release_duplicates, unlink
+from app.diagnostics import scrub_pii
 from app.flags import KILL_SWITCH, FlagChangeRefused, check_api_flag_change, set_flag, snapshot
 from app.greenhouse_form import FormFetchError
 from app.job_liveness import CheckContext, check_job
@@ -313,7 +315,7 @@ def batch_approve_reviews(
             results.append({"task_id": tid, "ok": False, "error": exc.detail, "status_code": exc.status_code})
             failed += 1
         except Exception as exc:  # noqa: BLE001
-            results.append({"task_id": tid, "ok": False, "error": str(exc), "status_code": 400})
+            results.append({"task_id": tid, "ok": False, "error": scrub_pii(redact_secrets(str(exc)))[:300], "status_code": 400})
             failed += 1
 
     return {
@@ -344,7 +346,7 @@ def batch_resolve_reviews(
             results.append({"task_id": tid, "ok": False, "error": exc.detail, "status_code": exc.status_code})
             failed += 1
         except Exception as exc:  # noqa: BLE001
-            results.append({"task_id": tid, "ok": False, "error": str(exc), "status_code": 400})
+            results.append({"task_id": tid, "ok": False, "error": scrub_pii(redact_secrets(str(exc)))[:300], "status_code": 400})
             failed += 1
 
     return {
@@ -375,7 +377,7 @@ def batch_reject_reviews(
             results.append({"task_id": tid, "ok": False, "error": exc.detail, "status_code": exc.status_code})
             failed += 1
         except Exception as exc:  # noqa: BLE001
-            results.append({"task_id": tid, "ok": False, "error": str(exc), "status_code": 400})
+            results.append({"task_id": tid, "ok": False, "error": scrub_pii(redact_secrets(str(exc)))[:300], "status_code": 400})
             failed += 1
 
     return {

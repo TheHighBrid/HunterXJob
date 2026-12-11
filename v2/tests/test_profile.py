@@ -322,3 +322,60 @@ def test_profile_rejects_non_scalar_contact_and_unsafe_url_schemes():
     # Domain without scheme or https URL remains valid
     assert validate_fact("contact", {"field": "linkedin_url", "value": "https://linkedin.com/in/avery"})["value"] == "https://linkedin.com/in/avery"
     assert validate_fact("contact", {"field": "website_url", "value": "melato.ca"})["value"] == "melato.ca"
+
+
+def test_upsert_answer_validates_v7_fields_and_cli_vault_masks_sensitive(monkeypatch, capsys):
+    import argparse
+    import json
+    from contextlib import contextmanager
+
+    from app import cli_vault
+
+    db = memory_db()
+    with pytest.raises(ValueError, match="sensitivity_level"):
+        upsert_answer(db, key="k1", value="Yes", sensitivity_level="extreme")
+    with pytest.raises(ValueError, match="value_type"):
+        upsert_answer(db, key="k1", value="Yes", value_type="script")
+    with pytest.raises(ValueError, match="version"):
+        upsert_answer(db, key="k1", value="Yes", version=0)
+    with pytest.raises(ValueError, match="version"):
+        upsert_answer(db, key="k1", value="Yes", version=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="control"):
+        upsert_answer(db, key="k1\n", value="Yes")
+
+    upsert_answer(db, key="salary_expectation", value="$120,000", sensitive=True, sensitivity_level="high")
+    upsert_answer(db, key="preferred_name", value="Avery", sensitive=False, sensitivity_level="low")
+
+    @contextmanager
+    def _fake_session():
+        yield db
+
+    monkeypatch.setattr(cli_vault, "_session", _fake_session)
+
+    # Masked by default in list and get
+    assert cli_vault._cmd_vault_list(argparse.Namespace(scope=None, show_sensitive=False)) == 0
+    listed = json.loads(capsys.readouterr().out)
+    by_key = {row["key"]: row for row in listed}
+    assert by_key["salary_expectation"]["value"] == "[REDACTED]"
+    assert by_key["preferred_name"]["value"] == "Avery"
+
+    assert cli_vault._cmd_vault_get(argparse.Namespace(key="salary_expectation", scope="global", show_sensitive=False)) == 0
+    assert json.loads(capsys.readouterr().out)["value"] == "[REDACTED]"
+
+    assert cli_vault._cmd_vault_get(argparse.Namespace(key="salary_expectation", scope="global", show_sensitive=True)) == 0
+    assert json.loads(capsys.readouterr().out)["value"] == "$120,000"
+
+    # Invalid parameters return exit code 1 cleanly without raising traceback
+    rc = cli_vault._cmd_vault_set(
+        argparse.Namespace(
+            key="k2",
+            value="Yes",
+            source="user",
+            scope="global",
+            confidence=2.5,
+            sensitive=False,
+            note="",
+        )
+    )
+    assert rc == 1
+    assert "Invalid answer policy parameter" in capsys.readouterr().err

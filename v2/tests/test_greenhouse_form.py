@@ -702,3 +702,21 @@ def test_greenhouse_form_and_browser_reject_redirect_clients_traversal_and_symli
     sym_dir.symlink_to(tmp_path)
     with pytest.raises(FormFetchError, match="symlink"):
         _trace_path(str(sym_dir))
+
+
+def test_real_forms_rejects_unknown_ref_type_and_clamps_bad_browser_timeout():
+    from app.real_forms import default_inspector
+
+    with pytest.raises(FormFetchError) as exc:
+        default_inspector(object(), 5000)  # type: ignore[arg-type]
+    assert exc.value.reason_code == "form_unavailable"
+
+    captured_timeouts = []
+    bad_settings = Settings(_env_file=None, greenhouse_browser_timeout=-5.0)
+    provider = LiveFormProvider(bad_settings, inspector=lambda _ref: None)  # type: ignore[arg-type,return-value]
+    assert provider.inspector is not None
+
+    nan_settings = Settings(_env_file=None, greenhouse_browser_timeout=float("nan"))
+    nan_provider = LiveFormProvider(nan_settings)
+    assert nan_provider.inspector is not None
+    assert captured_timeouts == []

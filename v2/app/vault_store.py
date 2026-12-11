@@ -10,12 +10,60 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
+from app.answer_vault import (
+    SENSITIVITY_CRITICAL,
+    SENSITIVITY_HIGH,
+    SENSITIVITY_LOW,
+    SENSITIVITY_MEDIUM,
+    AnswerRecord,
+    AnswerSource,
+    AnswerVault,
+    ValueType,
+)
 from app.models import AnswerPolicy
 from app.profile import verified_profile
 from app.profile_vault import profile_records
 
 logger = logging.getLogger(__name__)
+
+_VALID_SENSITIVITY_LEVELS = frozenset({
+    SENSITIVITY_LOW,
+    SENSITIVITY_MEDIUM,
+    SENSITIVITY_HIGH,
+    SENSITIVITY_CRITICAL,
+})
+_VALID_VALUE_TYPES = frozenset(vt.value for vt in ValueType)
+
+
+def _normalize_sensitivity_level(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned not in _VALID_SENSITIVITY_LEVELS:
+        raise ValueError(f"invalid sensitivity_level {value!r}; expected one of {sorted(_VALID_SENSITIVITY_LEVELS)}")
+    return cleaned
+
+
+def _normalize_value_type(value: Any) -> str | None:
+    if value is None:
+        return None
+    raw = value.value if isinstance(value, ValueType) else str(value)
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned not in _VALID_VALUE_TYPES:
+        raise ValueError(f"invalid value_type {value!r}; expected one of {sorted(_VALID_VALUE_TYPES)}")
+    return cleaned
+
+
+def _normalize_version(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"invalid version {value!r}; expected integer >= 1")
+    return value
 
 
 def _parse_dt(value: Any) -> datetime | None:
@@ -274,12 +322,21 @@ def upsert_answer(
     fr_label: str | None = None,
     value_type: str | None = None,
 ) -> AnswerPolicy:
-    key = (key or "").strip()
+    raw_key = key or ""
+    if any(ord(ch) < 32 for ch in raw_key):
+        raise ValueError("key must not contain control characters")
+    key = raw_key.strip()
     if not key:
         raise ValueError("key must not be empty")
-    scope = (scope or "").strip() or "global"
+    raw_scope = scope or ""
+    if any(ord(ch) < 32 for ch in raw_scope):
+        raise ValueError("scope must not contain control characters")
+    scope = raw_scope.strip() or "global"
     if not math.isfinite(confidence) or not (0.0 <= confidence <= 1.0):
         raise ValueError("confidence must be between 0 and 1")
+    normalized_version = _normalize_version(version)
+    normalized_sensitivity = _normalize_sensitivity_level(sensitivity_level)
+    normalized_value_type = _normalize_value_type(value_type)
     parsed_verification_dt = _parse_dt(verification_date)
     parsed_expires_at = _parse_dt(expires_at)
     normalized_fact_ids = _parse_fact_ids(source_fact_ids)
@@ -292,10 +349,10 @@ def upsert_answer(
         row = AnswerPolicy(
             key=key, value=value, source=source, scope=scope,
             confidence=confidence, sensitive=sensitive, note=note,
-            version=version, verification_date=parsed_verification_dt, expires_at=parsed_expires_at,
-            sensitivity_level=sensitivity_level,
+            version=normalized_version, verification_date=parsed_verification_dt, expires_at=parsed_expires_at,
+            sensitivity_level=normalized_sensitivity,
             source_fact_ids=serialized_fact_ids,
-            en_label=en_label, fr_label=fr_label, value_type=value_type,
+            en_label=en_label, fr_label=fr_label, value_type=normalized_value_type,
         )
         db.add(row)
     else:
@@ -304,22 +361,22 @@ def upsert_answer(
         row.confidence = confidence
         row.sensitive = sensitive
         row.note = note
-        if version is not None:
-            row.version = version
+        if normalized_version is not None:
+            row.version = normalized_version
         if parsed_verification_dt is not None:
             row.verification_date = parsed_verification_dt
         if parsed_expires_at is not None:
             row.expires_at = parsed_expires_at
-        if sensitivity_level is not None:
-            row.sensitivity_level = sensitivity_level
+        if normalized_sensitivity is not None:
+            row.sensitivity_level = normalized_sensitivity
         if serialized_fact_ids is not None:
             row.source_fact_ids = serialized_fact_ids
         if en_label is not None:
             row.en_label = en_label
         if fr_label is not None:
             row.fr_label = fr_label
-        if value_type is not None:
-            row.value_type = value_type
+        if normalized_value_type is not None:
+            row.value_type = normalized_value_type
     db.commit()
     db.refresh(row)
     return row

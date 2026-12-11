@@ -586,7 +586,10 @@ def trigger_autonomous_run(
             "errors": summary.errors,
         }
     except Exception as exc:
-        raise HTTPException(409, f"autonomous run failed: {exc}") from exc
+        from app.credential_store import redact_secrets
+        from app.diagnostics import scrub_pii
+
+        raise HTTPException(409, f"autonomous run failed: {scrub_pii(redact_secrets(str(exc)))[:300]}") from exc
 
 
 @api.get("/api/autonomous/status")
@@ -725,7 +728,10 @@ def run_job_autonomous(
             "error": record.error,
         }
     except Exception as exc:
-        raise HTTPException(409, f"autonomous job execution failed: {exc}") from exc
+        from app.credential_store import redact_secrets
+        from app.diagnostics import scrub_pii
+
+        raise HTTPException(409, f"autonomous job execution failed: {scrub_pii(redact_secrets(str(exc)))[:300]}") from exc
 
 
 @api.post("/api/inbox/match")
@@ -798,8 +804,14 @@ class FollowUpDispatchIn(BaseModel):
 def _resolve_job_artifact_dir(current: Settings, job_id: str) -> Path:
     if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id or "\x00" in job_id:
         raise HTTPException(400, "Invalid job_id")
-    out_dir = Path(getattr(current, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR).resolve()
-    job_dir = (out_dir / f"job_{job_id}").resolve()
+    raw_out = Path(getattr(current, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR)
+    if raw_out.is_symlink():
+        raise HTTPException(400, "Artifact directory cannot be a symlink")
+    out_dir = raw_out.resolve()
+    raw_job_dir = out_dir / f"job_{job_id}"
+    if raw_job_dir.is_symlink():
+        raise HTTPException(400, "Invalid job_id")
+    job_dir = raw_job_dir.resolve()
     if not job_dir.is_relative_to(out_dir) or job_dir == out_dir:
         raise HTTPException(400, "Invalid job_id")
     return job_dir
@@ -839,7 +851,7 @@ def list_job_artifacts(job_id: str, current: CurrentSettings) -> dict[str, objec
     files = []
     if job_dir.is_dir():
         for p in sorted(job_dir.glob("*")):
-            if p.is_file() and not p.name.startswith(".") and p.resolve().is_relative_to(job_dir):
+            if not p.is_symlink() and p.is_file() and not p.name.startswith(".") and p.resolve().is_relative_to(job_dir):
                 files.append({
                     "name": p.name,
                     "size_bytes": p.stat().st_size,
@@ -857,7 +869,10 @@ def get_job_artifact(job_id: str, artifact_name: str, current: CurrentSettings):
         raise HTTPException(400, "Invalid artifact name requested")
 
     job_dir = _resolve_job_artifact_dir(current, job_id)
-    file_path = (job_dir / artifact_name).resolve()
+    raw_file = job_dir / artifact_name
+    if raw_file.is_symlink():
+        raise HTTPException(404, f"Artifact '{artifact_name}' not found for job {job_id}")
+    file_path = raw_file.resolve()
     if not file_path.is_relative_to(job_dir) or not file_path.is_file():
         raise HTTPException(404, f"Artifact '{artifact_name}' not found for job {job_id}")
 
