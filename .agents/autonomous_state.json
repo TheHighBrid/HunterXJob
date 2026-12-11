@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden Improvement Kernel harness patching/hashing, Tier 1-3 evaluation & promotion gates, runtime trace scrubbing, defect clustering isolation, and improve CLI rollback/validation",
+  "active_task": "Harden Improvement Kernel telemetry adapters (agent_gang, allo, fidelis, pedit, hunterxjob) and sandbox runner fail-closed scoring, redaction, SSRF, and ID uniqueness",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/improvement-kernel-cli-harness-eval-safety",
-  "commit": "854eeb18a78e1c8db12b9b73cc3441ab1279a610",
-  "description": "Hardened AgentHarness recursive deep-merge/config_hash/diff in harness.py, CandidateSynthesizer version length/project bounds in synthesizer.py, Tier 1-3 evaluators and EvaluationEngine fail-closed checks, PromotionGate statistical/NaN/regression/audit-record checks, ImprovementRuntime scrubbing/status preservation, JSON serialization in storage/db.py, cross-project defect clustering isolation, ContinuousImprovementLoop backfill/benchmark guards, and cli_improve rollback/arg validation.",
-  "started_at": "2026-12-10T22:40:00-05:00",
-  "last_updated": "2026-12-10T22:45:00-05:00",
+  "branch": "fix/improvement-kernel-adapters-sandbox-safety",
+  "commit": "e8770599c8b93c65a2fdf371934025a9e1130090",
+  "description": "Added shared adapter validation/clamping/redaction helpers in _common.py; fixed AgentGangAdapter missing trace_id crash, PII redaction, and Tier 1 fail-closed scoring; hardened AlloAdapter numeric/turns/voice_name handling; fixed FidelisAdapter millisecond run_id collisions, zero-dim bypass, NaN/negative metrics, loopback-only Ollama SSRF guard, and artifact failure code mapping; hardened PeditAdapter span/evaluation negative/NaN bounds, Tier 1 fail-closed scoring, and PII scrubbing; preserved clamped outputs on HunterXJobAdapter failures; and made SandboxRunner fail-closed on empty/symlinked/malformed datasets.",
+  "started_at": "2026-12-10T23:06:00-05:00",
+  "last_updated": "2026-12-10T23:16:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T22:40:00-05:00",
-      "note": "Created branch fix/improvement-kernel-cli-harness-eval-safety from 668c557 and completed initial audit of improvement_kernel and cli_improve.py."
+      "timestamp": "2026-12-10T23:06:00-05:00",
+      "note": "Created branch fix/improvement-kernel-adapters-sandbox-safety from 64397f4 and completed audit of improvement_kernel/adapters/* and sandbox/runner.py."
     },
     {
-      "timestamp": "2026-12-10T22:45:00-05:00",
-      "note": "Landed 854eeb1 on fix/improvement-kernel-cli-harness-eval-safety with 3 regression tests in v2/tests/test_improvement_kernel.py. Verified ruff check . (All checks passed!), compileall, targeted tests (59 passed), and full v2 pytest suite (993 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-10T23:16:00-05:00",
+      "note": "Landed e877059 on fix/improvement-kernel-adapters-sandbox-safety with regression tests in v2/tests/test_improvement_kernel.py. Verified ruff check . (All checks passed!), compileall, targeted tests (76 passed), and full v2 pytest suite (994 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
