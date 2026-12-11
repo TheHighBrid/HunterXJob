@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import tempfile
 import zipfile
 from html import escape as _html_escape
 from pathlib import Path
@@ -183,16 +184,15 @@ def render_docx_bytes(doc: dict[str, Any]) -> bytes:
 
 
 def write_file(path: Path, data: bytes) -> None:
-    if path.is_symlink():
+    if path.is_symlink() or path.parent.is_symlink():
         raise OSError(f"refusing to write through symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp")
-    tmp_path.unlink(missing_ok=True)
-    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(tmp_path, open_flags, 0o600)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, path)
     except Exception:
         tmp_path.unlink(missing_ok=True)

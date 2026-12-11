@@ -9,7 +9,9 @@ Fixtures only. No network. No live employer hits.
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -155,12 +157,27 @@ def report() -> dict:
     return {"forms": [asdict(row) | {"planned_pct": row.planned_pct} for row in rows], "totals": totals(rows)}
 
 
+def _atomic_write_text(target: Path, content: str) -> None:
+    if target.is_symlink() or target.parent.is_symlink():
+        raise ValueError(f"Refusing symlinked report path: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def main(out: Path | None = None) -> int:
     data = report()
     print(json.dumps(data, indent=2))
     target = out or ROOT / "reports" / "fixture_answer_coverage.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(target, json.dumps(data, indent=2) + "\n")
     print(f"wrote {target}", file=sys.stderr)
     return 0
 

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import secrets
 import sys
+import tempfile
 from pathlib import Path
 
 from app import __version__
@@ -43,7 +46,10 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     from app.backup import BackupError, create_backup
 
     settings = get_settings()
-    keep = args.keep or settings.backup_retention
+    keep = settings.backup_retention if args.keep is None else args.keep
+    if keep < 1:
+        print("backup failed: --keep must be at least 1", file=sys.stderr)
+        return 1
     try:
         result = create_backup(settings.database_file, Path(args.dir or settings.backup_dir), keep)
     except BackupError as exc:
@@ -104,15 +110,45 @@ def _cmd_autonomous_run(args: argparse.Namespace) -> int:
         if profile_path.is_symlink():
             print(f"refusing symlinked profile file: {profile_path}", file=sys.stderr)
             return 1
-        if profile_path.is_file():
+        if not profile_path.is_file():
+            print(f"profile file not found: {profile_path}", file=sys.stderr)
+            return 1
+        try:
             if profile_path.stat().st_size > MAX_IMPORT_BYTES:
                 print(f"profile file exceeds {MAX_IMPORT_BYTES} bytes: {profile_path}", file=sys.stderr)
                 return 1
             loaded = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
-            if loaded is not None and not isinstance(loaded, dict):
-                print("profile YAML must contain a top-level mapping", file=sys.stderr)
-                return 1
-            profile_data = loaded
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            print(f"failed to load profile YAML {profile_path}: {exc}", file=sys.stderr)
+            return 1
+        if loaded is not None and not isinstance(loaded, dict):
+            print("profile YAML must contain a top-level mapping", file=sys.stderr)
+            return 1
+        profile_data = loaded
+
+    raw_min_score = getattr(args, "min_score", None)
+    min_score = 65.0 if raw_min_score is None else float(raw_min_score)
+    if not math.isfinite(min_score) or min_score < 0.0 or min_score > 100.0:
+        print("--min-score must be a finite number between 0 and 100", file=sys.stderr)
+        return 1
+
+    raw_limit = getattr(args, "limit", None)
+    limit = 10 if raw_limit is None else int(raw_limit)
+    if limit < 1:
+        print("--limit must be at least 1", file=sys.stderr)
+        return 1
+
+    raw_pause = getattr(args, "pause", None)
+    pause_sec = 5 if raw_pause is None else int(raw_pause)
+    if pause_sec < 0:
+        print("--pause must be non-negative", file=sys.stderr)
+        return 1
+
+    raw_max_errors = getattr(args, "max_errors", None)
+    max_errors = 3 if raw_max_errors is None else int(raw_max_errors)
+    if max_errors < 1:
+        print("--max-errors must be at least 1", file=sys.stderr)
+        return 1
 
     want_live = bool(getattr(args, "live", False))
     env_allows_live = bool(settings.allow_live_submission) and settings.application_mode == "autonomous"
@@ -130,11 +166,11 @@ def _cmd_autonomous_run(args: argparse.Namespace) -> int:
 
     config = AutonomousConfig(
         allow_live_submission=is_live,
-        min_score_threshold=float(getattr(args, "min_score", 65.0) or 65.0),
-        max_applications=int(getattr(args, "limit", 10) or 10),
+        min_score_threshold=min_score,
+        max_applications=limit,
         headless=not bool(getattr(args, "headed", False)),
-        headed_pause_ms=int(getattr(args, "pause", 5) or 5) * 1000,
-        max_errors=int(getattr(args, "max_errors", 3) or 3),
+        headed_pause_ms=pause_sec * 1000,
+        max_errors=max_errors,
         profile_data=profile_data,
     )
 
@@ -216,7 +252,7 @@ def openapi_text() -> str:
 def _cmd_openapi(args: argparse.Namespace) -> int:
     text = openapi_text()
     target = Path(args.output) if args.output else OPENAPI_SNAPSHOT
-    if target.is_symlink():
+    if target.is_symlink() or target.parent.is_symlink():
         print(f"refusing symlinked openapi target: {target}", file=sys.stderr)
         return 1
     if args.check:
@@ -225,7 +261,17 @@ def _cmd_openapi(args: argparse.Namespace) -> int:
             return 1
         print(f"{target} is up to date")
         return 0
-    target.write_text(text, encoding="utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     print(f"wrote {target}")
     return 0
 

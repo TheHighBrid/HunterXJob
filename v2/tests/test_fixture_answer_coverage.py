@@ -27,3 +27,20 @@ def test_fixture_answer_coverage_main_writes_json(tmp_path, capsys):
     expected = report()
     assert json.loads(out.read_text(encoding="utf-8")) == expected
     assert json.loads(capsys.readouterr().out) == expected
+
+
+def test_fixture_report_writers_refuse_symlinks(tmp_path):
+    import pytest
+
+    from app.fixture_answer_gaps import main as gaps_main
+
+    target = tmp_path / "outside.json"
+    target.write_text("keep", encoding="utf-8")
+    link = tmp_path / "link.json"
+    link.symlink_to(target)
+
+    with pytest.raises(ValueError, match="symlink"):
+        main(link)
+    with pytest.raises(ValueError, match="symlink"):
+        gaps_main(link)
+    assert target.read_text(encoding="utf-8") == "keep"

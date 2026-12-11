@@ -516,3 +516,14 @@ def test_cli_extension_sync_and_build_enforce_sensitive_filtering_and_symlink_gu
     vault_file.symlink_to(outside)
     with pytest.raises(ValueError, match="symlink"):
         _sync_extension_data(db_path=db_path, ext_dir=ext_dir)
+
+
+def test_extension_worker_and_options_hardening():
+    worker_src = (EXT_DIR / "background" / "service_worker.js").read_text(encoding="utf-8")
+    assert "chrome.contextMenus.removeAll" in worker_src
+    assert "isInjectableTabUrl" in worker_src
+    assert "chrome.tabs.get(tabId" in worker_src
+
+    options_src = (EXT_DIR / "options" / "options.js").read_text(encoding="utf-8")
+    assert "isSensitive" in options_src
+    assert "•••••••• (sensitive)" in options_src

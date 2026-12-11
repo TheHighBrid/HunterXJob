@@ -379,3 +379,72 @@ def test_upsert_answer_validates_v7_fields_and_cli_vault_masks_sensitive(monkeyp
     )
     assert rc == 1
     assert "Invalid answer policy parameter" in capsys.readouterr().err
+
+
+def test_cli_and_cli_profile_fail_closed_on_bad_inputs_and_symlinks(tmp_path, capsys):
+    import argparse
+    import stat
+
+    from app import cli, cli_profile
+
+    # cli_profile._profile_import handles non-UTF-8 files cleanly
+    bad_utf8 = tmp_path / "bad.yaml"
+    bad_utf8.write_bytes(b"\xff\xfe\xfd")
+    assert cli_profile._profile_import(argparse.Namespace(file=str(bad_utf8))) == 1
+    assert "import failed" in capsys.readouterr().err
+
+    # cli_profile._materials_preview rejects missing/symlinked description files and symlinked output dirs
+    missing_desc = tmp_path / "missing.txt"
+    assert cli_profile._materials_preview(
+        argparse.Namespace(title="Analyst", company="Acme", description_file=str(missing_desc), out=str(tmp_path / "out"))
+    ) == 1
+    assert "not found" in capsys.readouterr().err
+
+    real_desc = tmp_path / "real_desc.txt"
+    real_desc.write_text("Real description", encoding="utf-8")
+    link_desc = tmp_path / "link_desc.txt"
+    link_desc.symlink_to(real_desc)
+    assert cli_profile._materials_preview(
+        argparse.Namespace(title="Analyst", company="Acme", description_file=str(link_desc), out=str(tmp_path / "out"))
+    ) == 1
+    assert "symlink" in capsys.readouterr().err
+
+    # cli._cmd_backup rejects non-positive --keep
+    assert cli._cmd_backup(argparse.Namespace(keep=0, dir=None)) == 1
+    assert "--keep" in capsys.readouterr().err
+
+    # cli._cmd_openapi refuses symlinked target/parent and writes atomically
+    outside = tmp_path / "outside.json"
+    outside.write_text("keep", encoding="utf-8")
+    link_out = tmp_path / "openapi_link.json"
+    link_out.symlink_to(outside)
+    assert cli._cmd_openapi(argparse.Namespace(output=str(link_out), check=False)) == 1
+    assert outside.read_text(encoding="utf-8") == "keep"
+
+    real_out_dir = tmp_path / "real_out"
+    real_out_dir.mkdir()
+    link_out_dir = tmp_path / "link_out_dir"
+    link_out_dir.symlink_to(real_out_dir)
+    assert cli._cmd_openapi(argparse.Namespace(output=str(link_out_dir / "openapi.json"), check=False)) == 1
+
+    good_openapi = tmp_path / "openapi.json"
+    assert cli._cmd_openapi(argparse.Namespace(output=str(good_openapi), check=False)) == 0
+    assert stat.S_IMODE(good_openapi.stat().st_mode) == 0o644
+
+    # cli._cmd_autonomous_run fails closed on missing/invalid profile and invalid numeric bounds
+    assert cli._cmd_autonomous_run(argparse.Namespace(profile=str(tmp_path / "no_profile.yaml"))) == 1
+    assert "not found" in capsys.readouterr().err
+
+    bad_yaml = tmp_path / "broken.yaml"
+    bad_yaml.write_text(": [unclosed", encoding="utf-8")
+    assert cli._cmd_autonomous_run(argparse.Namespace(profile=str(bad_yaml))) == 1
+    assert "failed to load profile YAML" in capsys.readouterr().err
+
+    assert cli._cmd_autonomous_run(argparse.Namespace(profile=None, min_score=float("nan"))) == 1
+    assert "--min-score" in capsys.readouterr().err
+    assert cli._cmd_autonomous_run(argparse.Namespace(profile=None, min_score=65.0, limit=0)) == 1
+    assert "--limit" in capsys.readouterr().err
+    assert cli._cmd_autonomous_run(argparse.Namespace(profile=None, min_score=65.0, limit=1, pause=-1)) == 1
+    assert "--pause" in capsys.readouterr().err
+    assert cli._cmd_autonomous_run(argparse.Namespace(profile=None, min_score=65.0, limit=1, pause=0, max_errors=0)) == 1
+    assert "--max-errors" in capsys.readouterr().err

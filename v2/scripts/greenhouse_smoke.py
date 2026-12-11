@@ -42,10 +42,15 @@ DEFAULT_ANSWERS = {
 }
 
 
+_MAX_ANSWERS_BYTES = 1_000_000
+
+
 def _ref(arg: str) -> GreenhouseJobRef:
     if ":" in arg and not arg.startswith("http"):
         token, job_id = arg.split(":", 1)
-        return GreenhouseJobRef(token, job_id)
+        if not token.strip() or not job_id.strip():
+            raise SystemExit(f"cannot identify a Greenhouse board/job in {arg!r}; use token:job_id")
+        return GreenhouseJobRef(token.strip(), job_id.strip())
     ref = parse_greenhouse_ref(arg)
     if ref is None:
         raise SystemExit(f"cannot identify a Greenhouse board/job in {arg!r}; use token:job_id")
@@ -64,7 +69,19 @@ def _parse_args() -> argparse.Namespace:
 def _vault(answers_path: Path | None) -> AnswerVault:
     answers = dict(DEFAULT_ANSWERS)
     if answers_path:
-        answers.update(json.loads(answers_path.read_text(encoding="utf-8")))
+        if answers_path.is_symlink():
+            raise SystemExit(f"refusing symlinked answers file: {answers_path}")
+        if not answers_path.is_file():
+            raise SystemExit(f"answers file not found: {answers_path}")
+        try:
+            if answers_path.stat().st_size > _MAX_ANSWERS_BYTES:
+                raise SystemExit(f"answers file exceeds {_MAX_ANSWERS_BYTES} bytes: {answers_path}")
+            loaded = json.loads(answers_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"failed reading answers file {answers_path}: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise SystemExit(f"answers file must contain a JSON object: {answers_path}")
+        answers.update(loaded)
     return AnswerVault([AnswerRecord(key, value, AnswerSource.USER) for key, value in answers.items()])
 
 

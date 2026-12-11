@@ -187,8 +187,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     for (const key of keys) {
       if (!Object.prototype.hasOwnProperty.call(vault, key)) continue;
       const item = vault[key];
-      const valStr = String((item && item.value) || "");
-      if (filter && !key.toLowerCase().includes(filter) && !valStr.toLowerCase().includes(filter)) {
+      const isSensitive = Boolean(item && item.sensitive);
+      const valStr = isSensitive ? "•••••••• (sensitive)" : String((item && item.value) || "");
+      const searchableVal = isSensitive ? "sensitive" : valStr.toLowerCase();
+      if (filter && !key.toLowerCase().includes(filter) && !searchableVal.includes(filter)) {
         continue;
       }
 

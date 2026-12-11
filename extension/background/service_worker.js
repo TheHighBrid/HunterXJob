@@ -15,18 +15,26 @@ chrome.runtime.onInstalled.addListener(() => {
     }
   });
 
-  // Create context menu item
-  chrome.contextMenus.create({
-    id: "hunterx-autofill-context",
-    title: "⚡ HunterXJob: Autofill Active Form (Alt+Shift+F)",
-    contexts: ["page", "editable", "selection"],
+  // Recreate context menu item cleanly across extension updates/reloads
+  chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError;
+    chrome.contextMenus.create(
+      {
+        id: "hunterx-autofill-context",
+        title: "⚡ HunterXJob: Autofill Active Form (Alt+Shift+F)",
+        contexts: ["page", "editable", "selection"],
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
   });
 });
 
 // Handle Context Menu click
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "hunterx-autofill-context" && tab && tab.id) {
-    sendActionToTab(tab, "HUNTERX_TRIGGER_AUTOFILL");
+    sendActionToTab(tab, "HUNTERX_TRIGGER_AUTOFILL", info.pageUrl || "");
   }
 });
 
@@ -57,14 +65,13 @@ function isInjectableTabUrl(url) {
 /**
  * Safely send an action message to the content script in a tab.
  */
-function sendActionToTab(tabOrId, action) {
+function sendActionToTab(tabOrId, action, fallbackUrl = "") {
   const tabId = typeof tabOrId === "object" && tabOrId !== null ? tabOrId.id : tabOrId;
-  const tabUrl = typeof tabOrId === "object" && tabOrId !== null ? tabOrId.url : "";
+  const tabUrl = (typeof tabOrId === "object" && tabOrId !== null ? (tabOrId.url || tabOrId.pendingUrl || "") : "") || fallbackUrl;
   if (!tabId) return;
 
-  chrome.tabs.sendMessage(tabId, { action }, (_response) => {
-    if (!chrome.runtime.lastError) return;
-    if (tabUrl && !isInjectableTabUrl(tabUrl)) return;
+  const injectAndSend = (knownUrl) => {
+    if (!isInjectableTabUrl(knownUrl)) return;
 
     // Script may not be injected yet on this page, inject manually
     chrome.scripting.executeScript(
@@ -96,5 +103,17 @@ function sendActionToTab(tabOrId, action) {
         );
       }
     );
+  };
+
+  chrome.tabs.sendMessage(tabId, { action }, (_response) => {
+    if (!chrome.runtime.lastError) return;
+    if (tabUrl) {
+      injectAndSend(tabUrl);
+      return;
+    }
+    chrome.tabs.get(tabId, (freshTab) => {
+      if (chrome.runtime.lastError || !freshTab) return;
+      injectAndSend(freshTab.url || freshTab.pendingUrl || "");
+    });
   });
 }

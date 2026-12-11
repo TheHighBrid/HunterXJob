@@ -52,7 +52,7 @@ def _profile_import(args: argparse.Namespace) -> int:
         document = parse_profile_text(path.read_text(encoding="utf-8"), fmt)
         with _session() as db:
             result = import_profile_document(db, document, origin=path.name)
-    except (OSError, ProfileError) as exc:
+    except (OSError, UnicodeError, ProfileError) as exc:
         return _fail(f"import failed: {exc}")
     _print(result.as_dict())
     return 0
@@ -68,7 +68,7 @@ def _profile_import_resume(args: argparse.Namespace) -> int:
         drafts, warnings = parse_resume_text(text, origin=path.name)
         with _session() as db:
             result = store_drafts(db, drafts, source)
-    except ProfileError as exc:
+    except (OSError, UnicodeError, ProfileError) as exc:
         return _fail(f"import failed: {exc}")
     result.warnings.extend(warnings)
     _print({**result.as_dict(), "note": "résumé facts are UNVERIFIED drafts; review and verify each one"})
@@ -163,9 +163,14 @@ def _materials_preview(args: argparse.Namespace) -> int:
         desc_path = Path(args.description_file)
         if desc_path.is_symlink():
             return _fail(f"preview failed: refusing symlinked description file {desc_path}")
-        if desc_path.is_file() and desc_path.stat().st_size > MAX_IMPORT_BYTES:
-            return _fail(f"preview failed: description file exceeds {MAX_IMPORT_BYTES} bytes")
-        description = desc_path.read_text(encoding="utf-8")
+        if not desc_path.is_file():
+            return _fail(f"preview failed: description file not found: {desc_path}")
+        try:
+            if desc_path.stat().st_size > MAX_IMPORT_BYTES:
+                return _fail(f"preview failed: description file exceeds {MAX_IMPORT_BYTES} bytes")
+            description = desc_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            return _fail(f"preview failed: {exc}")
     job = JobContext(title=args.title, company=args.company, description=description)
     with _session() as db:
         profile = verified_profile(db)
@@ -177,10 +182,15 @@ def _materials_preview(args: argparse.Namespace) -> int:
     if problems:
         return _fail("truthfulness guard failed: " + "; ".join(problems))
     out = Path(args.out)
-    for name, doc, text in (("resume", resume, resume_text(resume)), ("cover_letter", letter, cover_letter_text(letter))):
-        write_file(out / f"{name}.pdf", render_pdf_bytes(doc))
-        write_file(out / f"{name}.docx", render_docx_bytes(doc))
-        write_file(out / f"{name}.txt", text.encode("utf-8"))
+    if out.is_symlink():
+        return _fail(f"preview failed: refusing symlinked output directory {out}")
+    try:
+        for name, doc, text in (("resume", resume, resume_text(resume)), ("cover_letter", letter, cover_letter_text(letter))):
+            write_file(out / f"{name}.pdf", render_pdf_bytes(doc))
+            write_file(out / f"{name}.docx", render_docx_bytes(doc))
+            write_file(out / f"{name}.txt", text.encode("utf-8"))
+    except OSError as exc:
+        return _fail(f"preview failed: {exc}")
     print(f"wrote résumé and cover letter (pdf, docx, txt) to {out}")
     return 0
 

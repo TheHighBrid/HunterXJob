@@ -596,6 +596,19 @@ def test_render_strips_xml_control_chars_and_rejects_symlink_write(tmp_path):
         write_file(link, b"overwrite")
     assert target.read_bytes() == b"keep"
 
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    dir_link = tmp_path / "dir_link"
+    dir_link.symlink_to(real_dir)
+    with pytest.raises(OSError, match="symlink"):
+        write_file(dir_link / "child.pdf", b"overwrite")
+
+    import stat
+    dest = tmp_path / "out" / "doc.pdf"
+    write_file(dest, b"safe-bytes")
+    assert dest.read_bytes() == b"safe-bytes"
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+
 
 def test_material_store_rejects_symlink_sha256_and_corrupt_metadata(tmp_path):
     from app.material_store import integrity_problem, material_view, sha256_file

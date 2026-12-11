@@ -14,7 +14,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from app.fixture_answer_coverage import ROOT, fixture_forms, seeded_vault
+from app.fixture_answer_coverage import ROOT, _atomic_write_text, fixture_forms, seeded_vault
 from app.form_engine import ControlType, FillPlanItem, plan_fill
 
 OPTION_MISMATCH = "resolved value is not a listed option"
@@ -98,8 +98,7 @@ def main(out: Path | None = None) -> int:
     data = report()
     print(json.dumps({k: data[k] for k in ("totals", "by_category", "by_control_type")}, indent=2))
     target = out or ROOT / "reports" / "fixture_answer_gaps.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(target, json.dumps(data, indent=2) + "\n")
     print(f"wrote {target}", file=sys.stderr)
     return 0
 

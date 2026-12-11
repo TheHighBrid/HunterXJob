@@ -652,3 +652,51 @@ def test_autonomous_runner_executes_new_units_dryrun(test_db, tmp_path, candidat
     events = test_db.execute(select(PipelineEvent)).scalars().all()
     event_messages = [e.message for e in events]
     assert any("dry-run verified" in m for m in event_messages)
+
+
+def test_dryrun_and_smoke_scripts_reject_symlinks_and_bad_inputs(tmp_path):
+    import importlib.util
+
+    v2_root = Path(__file__).resolve().parents[1]
+
+    dryrun_spec = importlib.util.spec_from_file_location("run_dryrun_units_test", v2_root / "scripts" / "run_dryrun_units.py")
+    assert dryrun_spec and dryrun_spec.loader
+    dryrun_mod = importlib.util.module_from_spec(dryrun_spec)
+    dryrun_spec.loader.exec_module(dryrun_mod)
+
+    with pytest.raises(ValueError, match="non-negative"):
+        asyncio.run(dryrun_mod.run_all_dryruns(pause_sec=-1, out_dir=tmp_path))
+
+    real_dir = tmp_path / "real_out"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link_out"
+    link_dir.symlink_to(real_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        asyncio.run(dryrun_mod.run_all_dryruns(out_dir=link_dir))
+
+    smoke_spec = importlib.util.spec_from_file_location("greenhouse_smoke_test", v2_root / "scripts" / "greenhouse_smoke.py")
+    assert smoke_spec and smoke_spec.loader
+    smoke_mod = importlib.util.module_from_spec(smoke_spec)
+    smoke_spec.loader.exec_module(smoke_mod)
+
+    with pytest.raises(SystemExit):
+        smoke_mod._ref("acme:")
+    with pytest.raises(SystemExit):
+        smoke_mod._ref(":123")
+
+    real_ans = tmp_path / "answers.json"
+    real_ans.write_text('{"salary_expectation": "80k"}', encoding="utf-8")
+    link_ans = tmp_path / "answers_link.json"
+    link_ans.symlink_to(real_ans)
+    with pytest.raises(SystemExit, match="symlink"):
+        smoke_mod._vault(link_ans)
+
+    list_ans = tmp_path / "list.json"
+    list_ans.write_text('["not", "an", "object"]', encoding="utf-8")
+    with pytest.raises(SystemExit, match="JSON object"):
+        smoke_mod._vault(list_ans)
+
+    bad_ans = tmp_path / "bad.json"
+    bad_ans.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(SystemExit, match="failed reading answers"):
+        smoke_mod._vault(bad_ans)

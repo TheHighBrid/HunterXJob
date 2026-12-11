@@ -253,4 +253,14 @@ assert.strictEqual(safeHttpUrl("/api/jobs/1/artifacts/post_submit.png", true), "
         probe_res = subprocess.run([node, "-e", probe_js], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
         assert probe_res.returncode == 0, probe_res.stderr
 
+    # Evidence ledger badge starts at 0 (not hardcoded 9) and uses nullish coalescing
+    assert 'id="badge-ledger-count"' in html
+    assert ">0</span>" in html
+    assert "stages.submitted || 9" not in html
+    # Kill-switch disarm requires interactive confirmation and persists note field
+    assert "Disarm the global kill-switch?" in html
+    assert "note: 'Operator toggle via interactive dashboard'" in html
+    # applyDirect verifies res.ok before treating response as a run result
+    assert "if (!res.ok)" in html
+
 

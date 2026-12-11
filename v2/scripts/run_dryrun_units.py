@@ -31,7 +31,9 @@ import asyncio
 import http.server
 import json
 import logging
+import os
 import sys
+import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -206,6 +208,22 @@ TARGET_UNITS = [
 ]
 
 
+def _atomic_write_bytes(target: Path, data: bytes, *, mode: int = 0o600) -> None:
+    if target.is_symlink() or target.parent.is_symlink():
+        raise ValueError(f"Refusing symlinked dry-run artifact path: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 async def _run_single_dryrun(
     unit: dict,
     base_url: str,
@@ -220,6 +238,8 @@ async def _run_single_dryrun(
     url = f"{base_url}{unit['fixture']}"
     answers = dict(unit["answers"])
     sc_path = out_dir / f"{platform}_presubmit.png"
+    if sc_path.is_symlink():
+        raise ValueError(f"Refusing symlinked screenshot path: {sc_path}")
 
     logger.info("Executing dry-run for %s (%s)...", platform, unit["category"])
 
@@ -254,14 +274,18 @@ async def run_all_dryruns(
     pause_sec: int = 2,
     out_dir: Path | None = None,
 ) -> dict:
-    server, base_url = _start_fixture_server()
+    if pause_sec < 0:
+        raise ValueError("pause_sec must be non-negative")
     out = out_dir or DEFAULT_DRYRUN_DIR
+    if out.is_symlink():
+        raise ValueError(f"Refusing symlinked output directory: {out}")
     out.mkdir(parents=True, exist_ok=True)
 
     # Prepare dummy resume
     resume_path = out / "sample_resume.pdf"
-    resume_path.write_bytes(b"%PDF-1.4 HunterXJob Dry-Run Verification Resume")
+    _atomic_write_bytes(resume_path, b"%PDF-1.4 HunterXJob Dry-Run Verification Resume")
 
+    server, base_url = _start_fixture_server()
     results = []
     try:
         for unit in TARGET_UNITS:
@@ -284,7 +308,7 @@ async def run_all_dryruns(
     }
 
     report_path = out / "dryrun_new_units_dossier.json"
-    report_path.write_text(json.dumps(dossier, indent=2), encoding="utf-8")
+    _atomic_write_bytes(report_path, json.dumps(dossier, indent=2).encode("utf-8"))
     dossier["report_path"] = str(report_path)
     return dossier
 
@@ -295,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pause", type=int, default=2, help="pause duration in seconds between actions in headed mode")
     parser.add_argument("--out", type=Path, default=DEFAULT_DRYRUN_DIR, help="output directory for screenshots and report")
     args = parser.parse_args(argv)
+    if args.pause < 0:
+        parser.error("--pause must be non-negative")
 
     print("\n" + "=" * 76)
     print("      HUNTERXJOB v2 | AUTOMATED DRY-RUN VERIFICATION ON NEW UNITS")
