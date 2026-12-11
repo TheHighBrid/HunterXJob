@@ -67,6 +67,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       daemonUrl: check.url,
       apiKey: apiKeyInput.value.trim(),
     }, () => {
+      if (chrome.runtime.lastError) {
+        testStatus.textContent = `Save failed: ${chrome.runtime.lastError.message}`;
+        testStatus.style.color = "#ef4444";
+        return;
+      }
       testStatus.textContent = "";
       btnSave.textContent = "Saved ✓";
       setTimeout(() => { btnSave.textContent = "Save Settings"; }, 2000);
@@ -118,19 +123,31 @@ document.addEventListener("DOMContentLoaded", async () => {
       const res = await fetch(`${check.url}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(3000) });
       if (res.ok) {
         const bundle = await res.json();
-        currentProfile = bundle.profile || { ...EMPTY_PROFILE };
-        currentVault = bundle.vault || {};
-        chrome.storage.local.set({ profile: currentProfile, vault: currentVault });
+        if (!bundle || typeof bundle !== "object" || !bundle.profile || typeof bundle.profile !== "object") {
+          testStatus.textContent = "Daemon returned an invalid bundle payload.";
+          testStatus.style.color = "#ef4444";
+          btnSyncDaemon.textContent = "↻ Sync from Running Daemon";
+          return;
+        }
+        currentProfile = bundle.profile;
+        currentVault = (bundle.vault && typeof bundle.vault === "object") ? bundle.vault : {};
+        chrome.storage.local.set({ profile: currentProfile, vault: currentVault }, () => {
+          void chrome.runtime.lastError;
+        });
         renderProfile(currentProfile);
         renderVault(currentVault);
+        testStatus.textContent = "Synced profile & vault from daemon ✓";
+        testStatus.style.color = "#10b981";
         btnSyncDaemon.textContent = "Synced ✓";
         setTimeout(() => { btnSyncDaemon.textContent = "↻ Sync from Running Daemon"; }, 2000);
       } else {
-        alert(`Failed to sync from daemon: Status ${res.status}`);
+        testStatus.textContent = `Failed to sync from daemon (HTTP ${res.status})`;
+        testStatus.style.color = "#ef4444";
         btnSyncDaemon.textContent = "↻ Sync from Running Daemon";
       }
     } catch {
-      alert(`Error reaching daemon at ${check.url}`);
+      testStatus.textContent = `Error reaching daemon at ${check.url}`;
+      testStatus.style.color = "#f59e0b";
       btnSyncDaemon.textContent = "↻ Sync from Running Daemon";
     }
   });

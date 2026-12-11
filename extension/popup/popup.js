@@ -82,13 +82,17 @@ document.addEventListener("DOMContentLoaded", async () => {
           const bundleRes = await fetch(`${baseUrl}/api/autofill/bundle`, { headers, signal: AbortSignal.timeout(1200) });
           if (bundleRes.ok) {
             const bundle = await bundleRes.json();
-            if (bundle.profile) {
-              chrome.storage.local.set({ profile: bundle.profile, vault: bundle.vault || {} });
+            if (bundle && typeof bundle === "object" && bundle.profile && typeof bundle.profile === "object") {
+              const safeVault = (bundle.vault && typeof bundle.vault === "object") ? bundle.vault : {};
+              chrome.storage.local.set({ profile: bundle.profile, vault: safeVault });
               renderCandidateCard(bundle.profile);
             }
+          } else if (bundleRes.status === 401 || bundleRes.status === 403) {
+            statusText.textContent = "Daemon Auth Required";
+            statusIndicator.title = "Daemon reachable, but X-API-Key was rejected or missing. Set API Key in Extension Options.";
           }
         } catch {
-          // Ignore bundle sync errors if API key is not configured yet
+          // Ignore transient bundle sync timeout
         }
       } else {
         setStandaloneMode();
@@ -142,11 +146,17 @@ document.addEventListener("DOMContentLoaded", async () => {
       btnAutofill.disabled = false;
       btnAutofill.querySelector(".btn-label").textContent = "Autofill Application";
 
+      if (chrome.runtime.lastError) {
+        showToast("Could not reach form in active tab. Reload the page or open a job form.");
+        return;
+      }
       if (response && response.success && response.report) {
         const count = response.report.filled ? response.report.filled.length : 0;
         showToast(`✓ Filled ${count} fields! Review highlights in page before submitting.`);
-      } else {
+      } else if (response && response.success) {
         showToast("✓ Autofill triggered. Please review the foreground form!");
+      } else {
+        showToast(`Autofill failed: ${(response && response.error) || "No form active"}`);
       }
     });
   });
@@ -154,8 +164,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Toggle HUD / Review Drawer
   btnToggleHud.addEventListener("click", () => {
     if (tab && tab.id) {
-      chrome.tabs.sendMessage(tab.id, { action: "HUNTERX_TOGGLE_REVIEW" });
-      window.close();
+      chrome.tabs.sendMessage(tab.id, { action: "HUNTERX_TOGGLE_REVIEW" }, () => {
+        if (chrome.runtime.lastError) {
+          showToast("Review drawer unavailable on this tab. Reload or open a job page.");
+          return;
+        }
+        window.close();
+      });
     }
   });
 

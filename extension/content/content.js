@@ -5,6 +5,7 @@
  */
 (() => {
   const EMPTY_PROFILE = { contact: {}, full_name: "", facts: [] };
+  let daemonSyncedThisPage = false;
 
   async function getDaemonConfig() {
     try {
@@ -18,7 +19,12 @@
       if (config.apiKey) headers["X-API-Key"] = config.apiKey;
       return { ok: true, baseUrl: check.url, headers };
     } catch {
-      return { ok: true, baseUrl: "http://localhost:8000", headers: { "Content-Type": "application/json" } };
+      const guard = window.HunterXDaemonUrl;
+      const check = guard ? guard.normalizeDaemonUrl("") : { ok: true, url: "http://localhost:8000" };
+      if (!check.ok || !check.url) {
+        return { ok: false, baseUrl: null, headers: { "Content-Type": "application/json" }, error: check.error || "Invalid daemon URL" };
+      }
+      return { ok: true, baseUrl: check.url, headers: { "Content-Type": "application/json" } };
     }
   }
 
@@ -33,15 +39,16 @@
     }
   }
 
-  async function loadData() {
+  async function loadData(options = {}) {
+    const syncDaemon = options && options.syncDaemon !== false;
     let profile = null;
     let vault = null;
 
     // 1. Try chrome.storage.local first
     try {
       const stored = await chrome.storage.local.get(["profile", "vault"]);
-      if (stored.profile) profile = stored.profile;
-      if (stored.vault) vault = stored.vault;
+      if (stored.profile && typeof stored.profile === "object") profile = stored.profile;
+      if (stored.vault && typeof stored.vault === "object") vault = stored.vault;
     } catch (e) {
       console.warn("[HunterXJob] Storage lookup fallback:", e);
     }
@@ -54,28 +61,31 @@
       vault = await tryFetchBundledJson("data/default_vault.json", {});
     }
 
-    // 3. Opportunistic background sync with local HunterXJob daemon if running
-    try {
-      const { ok, baseUrl, headers } = await getDaemonConfig();
-      if (ok && baseUrl) {
-        const syncRes = await fetch(`${baseUrl}/api/autofill/bundle`, {
-          method: "GET",
-          headers,
-          signal: AbortSignal.timeout(1500),
-        });
+    // 3. Opportunistic background sync with local HunterXJob daemon only on job/form pages or explicit autofill
+    if (syncDaemon) {
+      try {
+        const { ok, baseUrl, headers } = await getDaemonConfig();
+        if (ok && baseUrl) {
+          const syncRes = await fetch(`${baseUrl}/api/autofill/bundle`, {
+            method: "GET",
+            headers,
+            signal: AbortSignal.timeout(1500),
+          });
 
-        if (syncRes.ok) {
-          const bundle = await syncRes.json();
-          if (bundle.profile && bundle.vault) {
-            profile = bundle.profile;
-            vault = bundle.vault;
-            chrome.storage.local.set({ profile, vault, daemonConnected: true });
-            console.log("[HunterXJob] Synchronized live profile and vault from daemon.");
+          if (syncRes.ok) {
+            const bundle = await syncRes.json();
+            if (bundle && typeof bundle === "object" && bundle.profile && typeof bundle.profile === "object") {
+              profile = bundle.profile;
+              vault = (bundle.vault && typeof bundle.vault === "object") ? bundle.vault : {};
+              daemonSyncedThisPage = true;
+              chrome.storage.local.set({ profile, vault, daemonConnected: true });
+              console.log("[HunterXJob] Synchronized live profile and vault from daemon.");
+            }
           }
         }
+      } catch {
+        // Local daemon is not running; standalone portable mode remains active.
       }
-    } catch {
-      // Local daemon is not running; standalone portable mode remains active.
     }
 
     return { profile, vault };
@@ -110,6 +120,12 @@
   }
 
   async function runAutofill(container) {
+    if (!daemonSyncedThisPage) {
+      const { profile, vault } = await loadData({ syncDaemon: true });
+      if (window.HunterXEngine) {
+        await window.HunterXEngine.init(profile, vault);
+      }
+    }
     const target = container || (window.HunterXDetectors ? window.HunterXDetectors.getForegroundContainer() : document.body);
     const daemonReport = await evaluateWithDaemon(target);
     if (daemonReport) return daemonReport;
@@ -137,7 +153,7 @@
         platform: meta.platform || "generic",
         location: "",
         fields_filled_count: Number(fieldsFilledCount) || 0,
-        notes: notes || "Logged via HunterXJob Extension",
+        notes: typeof notes === "string" && notes.trim() ? notes.trim() : "Logged via HunterXJob Extension",
       }),
       signal: AbortSignal.timeout(3000),
     });
@@ -155,18 +171,18 @@
   };
 
   async function bootstrap() {
-    const { profile, vault } = await loadData();
+    const platform = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : { isJobPage: false };
+    const hasFormOrDialog = Boolean(document.querySelector("form, [role='dialog'], #ia-container, .jobs-easy-apply-modal"));
+    const shouldActivate = Boolean(platform.isJobPage || hasFormOrDialog);
+
+    const { profile, vault } = await loadData({ syncDaemon: shouldActivate });
     if (window.HunterXEngine) {
       await window.HunterXEngine.init(profile, vault);
     }
 
-    const platform = window.HunterXDetectors ? window.HunterXDetectors.detectPlatform() : { isJobPage: false };
-
     // Inject Floating HUD if on a detected job page, form, or portal
-    if (platform.isJobPage || document.querySelector("form, [role='dialog'], #ia-container, .jobs-easy-apply-modal")) {
-      if (window.HunterXHUD) {
-        window.HunterXHUD.init();
-      }
+    if (shouldActivate && window.HunterXHUD) {
+      window.HunterXHUD.init();
     }
 
     // In-page keyboard shortcut listener (Alt+Shift+F & Alt+Shift+R)
@@ -174,6 +190,7 @@
       if (e.altKey && e.shiftKey && (e.key === "F" || e.key === "f" || e.code === "KeyF")) {
         e.preventDefault();
         if (window.HunterXHUD) {
+          if (!document.getElementById("hunterx-floating-hud")) window.HunterXHUD.init();
           window.HunterXHUD.triggerAutofill();
         } else {
           runAutofill();
@@ -183,6 +200,7 @@
       if (e.altKey && e.shiftKey && (e.key === "R" || e.key === "r" || e.code === "KeyR")) {
         e.preventDefault();
         if (window.HunterXHUD) {
+          if (!document.getElementById("hunterx-floating-hud")) window.HunterXHUD.init();
           window.HunterXHUD.toggleReviewDrawer();
         }
       }
@@ -193,11 +211,17 @@
       if (chrome.runtime && chrome.runtime.id && sender && sender.id && sender.id !== chrome.runtime.id) {
         return false;
       }
+      if (sender && sender.tab) {
+        return false;
+      }
       if (!request || typeof request !== "object") {
         return false;
       }
 
       if (request.action === "HUNTERX_TRIGGER_AUTOFILL") {
+        if (window.HunterXHUD && !document.getElementById("hunterx-floating-hud")) {
+          window.HunterXHUD.init();
+        }
         const promise = window.HunterXHUD
           ? window.HunterXHUD.triggerAutofill()
           : runAutofill();
@@ -209,6 +233,7 @@
 
       if (request.action === "HUNTERX_TOGGLE_REVIEW") {
         if (window.HunterXHUD) {
+          if (!document.getElementById("hunterx-floating-hud")) window.HunterXHUD.init();
           window.HunterXHUD.toggleReviewDrawer();
         }
         sendResponse({ success: true });

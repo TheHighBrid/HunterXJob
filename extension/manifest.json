@@ -72,8 +72,7 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "icons/*",
-        "data/*"
+        "icons/*"
       ],
       "matches": [
         "<all_urls>"

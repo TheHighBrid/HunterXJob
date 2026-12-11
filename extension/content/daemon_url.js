@@ -6,7 +6,7 @@
   const DEFAULT_DAEMON_URL = "http://localhost:8000";
 
   function isPrivateOrLoopbackHost(rawHost) {
-    const host = String(rawHost || "").toLowerCase().replace(/^\[|\]$/g, "");
+    const host = String(rawHost || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
     if (!host) return false;
     if (
       host === "localhost" ||

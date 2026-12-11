@@ -247,8 +247,14 @@
 
     getForegroundContainer() {
       const openDialog = document.querySelector("dialog[open], [role='dialog']:not([aria-hidden='true']), .modal.show, .jobs-easy-apply-modal, #ia-container");
-      if (openDialog && openDialog.offsetParent !== null) {
-        return openDialog;
+      if (openDialog) {
+        const style = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+          ? window.getComputedStyle(openDialog)
+          : null;
+        const isFixedVisible = Boolean(style && style.position === "fixed" && style.display !== "none" && style.visibility !== "hidden");
+        if (openDialog.offsetParent !== null || isFixedVisible) {
+          return openDialog;
+        }
       }
 
       const platform = this.detectPlatform();
@@ -287,7 +293,7 @@
         ".jobsearch-CompanyInfoContainer",
         "[data-automation-id='companyName']",
         ".company-name",
-        "[class*='company']",
+        "[class*='company-name'], [class*='companyName']",
       ];
       for (const sel of companySelectors) {
         const el = document.querySelector(sel);

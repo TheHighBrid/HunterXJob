@@ -527,3 +527,186 @@ def test_extension_worker_and_options_hardening():
     options_src = (EXT_DIR / "options" / "options.js").read_text(encoding="utf-8")
     assert "isSensitive" in options_src
     assert "•••••••• (sensitive)" in options_src
+    assert "alert(" not in options_src
+    assert "chrome.runtime.lastError" in options_src
+
+    popup_src = (EXT_DIR / "popup" / "popup.js").read_text(encoding="utf-8")
+    assert popup_src.count("chrome.runtime.lastError") >= 3
+    assert "Daemon Auth Required" in popup_src
+
+    content_src = (EXT_DIR / "content" / "content.js").read_text(encoding="utf-8")
+    assert "sender && sender.tab" in content_src
+    assert "syncDaemon" in content_src
+
+    hud_src = (EXT_DIR / "content" / "floating_hud.js").read_text(encoding="utf-8")
+    assert "addEventListener" in hud_src
+    assert "document.onmousemove" not in hud_src
+    assert "escapeHtml" not in hud_src
+
+
+def test_extension_manifest_does_not_expose_data_to_web_pages():
+    manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+    war = manifest.get("web_accessible_resources", [])
+    exposed = [res for entry in war for res in entry.get("resources", [])]
+    assert not any(res.startswith("data") for res in exposed)
+
+
+def test_extension_truth_guard_controls_and_dom_hardening():
+    node = _require_node()
+    engine_path = EXT_DIR / "content" / "autofill_engine.js"
+    detectors_path = EXT_DIR / "content" / "detectors.js"
+    guard_path = EXT_DIR / "content" / "daemon_url.js"
+    script = f"""
+    const assert = require("assert");
+    const {{ AutofillEngine }} = require({json.dumps(str(engine_path))});
+    const {{ HunterXDetectors }} = require({json.dumps(str(detectors_path))});
+    const {{ normalizeDaemonUrl }} = require({json.dumps(str(guard_path))});
+
+    (async () => {{
+      // 1. Trailing-dot loopback host normalization
+      assert.deepStrictEqual(normalizeDaemonUrl("http://localhost.:8011/"), {{ ok: true, url: "http://localhost.:8011", error: null }});
+      assert.strictEqual(normalizeDaemonUrl("http://evil.com.:8011/").ok, false);
+
+      // 2. Truth Guard blocks unverified US citizenship, French EEO/legal fuzzy matches, and sensitive keys
+      const engine = new AutofillEngine();
+      await engine.init(
+        {{ contact: {{}}, full_name: "", facts: [] }},
+        {{
+          us_citizen: {{ value: "Yes", confidence: 1.0 }},
+          canadian_citizen: {{ value: "Yes", confidence: 1.0 }},
+          disability: {{ value: "No", confidence: 1.0 }},
+          veteran_status: {{ value: "No", confidence: 1.0 }},
+          casier_judiciaire: {{ value: "Non", confidence: 1.0 }}
+        }}
+      );
+
+      assert.strictEqual(engine.matchFieldAnswer("Are you a US citizen?", "radio"), null);
+      const caCit = engine.matchFieldAnswer("Canadian Citizen", "radio");
+      assert.strictEqual(caCit.value, "No");
+      assert.strictEqual(caCit.review_required, true);
+      assert.ok(caCit.source.includes("Truth Guard"));
+      assert.strictEqual(engine.matchFieldAnswer("Disability status", "select"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Veteran status", "select"), null);
+      assert.strictEqual(engine.matchFieldAnswer("Avez-vous un casier judiciaire ?", "radio"), null);
+
+      const usEligible = engine.matchFieldAnswer("Are you eligible to work in the United States?", "radio");
+      assert.strictEqual(usEligible, null);
+
+      // Even if a matching rule resolves an affirmative US auth without verified US fact, Truth Guard fails closed
+      await engine.init(
+        {{ contact: {{}}, full_name: "", facts: [] }},
+        {{ work_authorization_US: {{ value: "Yes", confidence: 1.0 }} }}
+      );
+      const usAuthFallback = engine.matchFieldAnswer("Are you authorized to work in the US?", "radio");
+      assert.strictEqual(usAuthFallback.value, "No");
+      assert.strictEqual(usAuthFallback.review_required, true);
+
+      // 3. Controlled React <select> setter and non-boolean checkbox safety
+      const selectDispatched = [];
+      let protoSetterUsed = false;
+      class FakeSelect {{}}
+      Object.defineProperty(FakeSelect.prototype, "value", {{
+        set(v) {{ protoSetterUsed = true; this._v = v; }},
+        get() {{ return this._v; }},
+        configurable: true,
+      }});
+      const fakeSelect = new FakeSelect();
+      fakeSelect.tagName = "SELECT";
+      fakeSelect.classList = {{ add: () => {{}} }};
+      fakeSelect.setAttribute = () => {{}};
+      fakeSelect.dispatchEvent = (ev) => selectDispatched.push(ev.type);
+
+      const fakeCheckbox = {{
+        tagName: "INPUT",
+        type: "checkbox",
+        checked: false,
+        classList: {{ add: () => {{}} }},
+        setAttribute: () => {{}},
+        dispatchEvent: () => {{}},
+        click: () => {{ fakeCheckbox.checked = !fakeCheckbox.checked; }},
+      }};
+
+      let clickedOption = false;
+      const fakeListbox = {{
+        querySelectorAll: () => [
+          {{ getAttribute: () => "ca", textContent: "Canada" }},
+          {{ getAttribute: () => "us", textContent: "United States" }},
+        ].map((o) => ({{ ...o, click: () => {{ clickedOption = o.textContent; }} }})),
+      }};
+      const fakeCombobox = {{
+        tagName: "DIV",
+        id: "country_cbx",
+        offsetParent: null,
+        classList: {{ add: () => {{}} }},
+        setAttribute: () => {{}},
+        getAttribute: (k) => ({{ role: "combobox", "aria-controls": "country_list", "aria-label": "Country" }}[k] || null),
+        closest: () => null,
+      }};
+      const fakeDateInput = {{
+        tagName: "INPUT",
+        type: "date",
+        id: "start_date",
+        name: "start_date",
+        value: "",
+        offsetParent: {{}},
+        classList: {{ add: () => {{}} }},
+        setAttribute: () => {{}},
+        getAttribute: (k) => ({{ type: "date", "aria-label": "Available Start Date" }}[k] || null),
+        closest: () => null,
+        dispatchEvent: () => {{}},
+      }};
+      const fakeRoot = {{
+        querySelectorAll: (sel) => sel.includes("combobox") ? [fakeDateInput, fakeCombobox] : [],
+      }};
+
+      global.window = {{
+        HTMLInputElement: {{ prototype: {{}} }},
+        HTMLTextAreaElement: {{ prototype: {{}} }},
+        HTMLSelectElement: FakeSelect,
+        getComputedStyle: () => ({{ position: "fixed", display: "block", visibility: "visible" }}),
+      }};
+      global.document = {{
+        getElementById: (id) => (id === "country_list" ? fakeListbox : null),
+        querySelector: (sel) => (sel.includes("dialog") ? {{ offsetParent: null }} : null),
+      }};
+      global.Event = class Event {{ constructor(type) {{ this.type = type; }} }};
+
+      // Foreground container detects position:fixed dialog even with offsetParent === null
+      assert.ok(HunterXDetectors.getForegroundContainer() !== null);
+
+      const scanned = engine.extractFieldDescriptors(fakeRoot);
+      assert.strictEqual(scanned.length, 2);
+      assert.strictEqual(scanned[0].controlType, "date");
+      assert.strictEqual(scanned[1].kind, "combobox");
+      assert.deepStrictEqual(scanned[1].descriptor.options, ["Canada", "United States"]);
+
+      const selectItem = {{
+        kind: "select",
+        element: fakeSelect,
+        options: [{{ text: "Canada", value: "CA", element: {{ value: "CA" }} }}],
+        descriptor: {{ id: "sel1", name: "sel1", label: "Country", control_type: "select", options: ["Canada"] }},
+      }};
+      const chkItem = {{
+        kind: "checkbox",
+        element: fakeCheckbox,
+        descriptor: {{ id: "chk1", name: "chk1", label: "Confirm", control_type: "checkbox", options: [] }},
+      }};
+
+      const report = engine.applyEvaluatedAnswers(null, {{
+        answers: [
+          {{ field_id: "sel1", value: "Canada", matched_option: "Canada", source: "test", confidence: 1.0, review_required: false }},
+          {{ field_id: "chk1", value: "Canadian Citizen", matched_option: null, source: "test", confidence: 1.0, review_required: false }},
+          {{ field_id: "country_cbx", value: "Canada", matched_option: "Canada", source: "test", confidence: 1.0, review_required: false }},
+        ]
+      }}, [selectItem, chkItem, scanned[1]]);
+
+      assert.strictEqual(protoSetterUsed, true);
+      assert.ok(selectDispatched.includes("input") && selectDispatched.includes("change"));
+      assert.strictEqual(clickedOption, "Canada");
+      assert.strictEqual(report.filled.length, 2);
+      assert.strictEqual(report.skipped.length, 1);
+      assert.ok(report.skipped[0].reason.includes("non-boolean"));
+    }})().catch((err) => {{ console.error(err); process.exit(1); }});
+    """
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    assert proc.returncode == 0, f"Node hardening test failed:\n{proc.stderr}\n{proc.stdout}"

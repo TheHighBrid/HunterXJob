@@ -17,7 +17,12 @@
   const AFFIRMATIVE_RE = /^(yes|oui|true|1|i\s*do|i\s*agree|authorized|hold|active)$/i;
   const CLEARANCE_CLAIM_RE = /(reliability|secret|top\s*secret|enhanced|level\s*[123i]+)/i;
   const NON_CANDIDATE_CONTEXT_RE = /\b(supervisor|manager|referee|reference|emergency|spouse|partner|parent|guardian|relative|witness|recommender|employer|company|organization|organisation|school|university|college|institution)\b/i;
-  const SENSITIVE_LEGAL_OR_EEO_RE = /criminal\s*record|felony|convict|misdemeanor|background\s*check|verification\s*des\s*antecedents|non[\s-]*compete|export\s*control|\bitar\b|sanction|disability|handicap|veteran|armed\s*forces|\brace\b|ethnic|\bgender\b|pronoun|sexual\s*orientation|self[\s-]*identif|\beeo\b|employment\s*equity|terms\s*(?:and|&)?\s*conditions|privacy\s*(?:policy|notice)|certify\s+that|under\s+penalty\s+of\s+perjury/i;
+  const SENSITIVE_LEGAL_OR_EEO_RE = /criminal\s*record|felony|convict|misdemeanor|background\s*check|verification\s*des\s*antecedents|casier\s*judiciaire|antecedents\s*judiciaires|non[\s-]*compete|export\s*control|\bitar\b|sanction|disability|handicap|personne\s*handicapee|veteran|ancien\s*combattant|etat\s*de\s*veteran|armed\s*forces|\brace\b|ethnic|minorite\s*visible|autochtone|\bgender\b|identite\s*de\s*genre|pronoun|sexual\s*orientation|orientation\s*sexuelle|self[\s-]*identif|\beeo\b|employment\s*equity|equite\s*en\s*matiere\s*d\s*emploi|terms\s*(?:and|&)?\s*conditions|conditions\s*d\s*utilisation|privacy\s*(?:policy|notice)|politique\s*de\s*confidentialite|certify\s+that|under\s+penalty\s+of\s+perjury|j\s*atteste|sous\s*peine\s*de\s*parjure/i;
+  const US_WORK_AUTH_RE = /(?:authorized|eligible|permitted)\s*to\s*work\s*in\s*(?:the\s*)?u(?:nited)?\s*s|\bu\.?s\.?\s*work\s*authori[sz]ation/i;
+  const US_CITIZEN_RE = /\bu\.?s\.?\s*citizen(?:ship)?\b|\bcitizen\s+of\s+the\s+united\s+states\b/i;
+  const US_SPONSORSHIP_RE = /(?:require|need).*sponsorship\s*in\s*(?:the\s*)?u(?:nited)?\s*s|\bu\.?s\.?\s*(?:visa\s*)?sponsorship/i;
+  const CA_WORK_AUTH_RE = /legally\s*authorized\s*to\s*work\s*in\s*canada|eligible\s*to\s*work\s*in\s*canada|droit\s*de\s*travailler\s*au\s*canada/i;
+  const CA_CITIZEN_RE = /canadian\s*citizen|permanent\s*resident|citoyen\s*canadien|statut\s*au\s*canada/i;
   const BLOCKED_FUZZY_VAULT_KEYS = new Set([
     "terms_consent",
     "agreement_consent",
@@ -27,7 +32,30 @@
     "declaration_consent",
     "background_check_consent",
     "criminal_record",
+    "criminal_convictions",
     "non_compete",
+    "us_citizen",
+    "canadian_citizen",
+    "citizenship_status",
+    "work_authorization_us",
+    "work_authorization_ca",
+    "sponsorship_us",
+    "sponsorship_ca",
+    "sponsorship_required_us",
+    "sponsorship_required_ca",
+    "security_clearance",
+    "government_clearance",
+    "police_clearance",
+    "cpa_designation",
+    "cfa_designation",
+    "pmp_designation",
+    "peng_designation",
+    "bar_admission",
+    "disability",
+    "veteran_status",
+    "gender",
+    "race_ethnicity",
+    "voluntary_self_identification",
   ]);
 
   function escapeCssSelectorValue(value) {
@@ -83,6 +111,26 @@
         element.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "a" }));
         element.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, cancelable: true, key: "a" }));
       }
+      element.dispatchEvent(new Event("blur", { bubbles: true }));
+    }
+
+    /**
+     * Dispatch native value + events on <select> so React-controlled dropdowns sync state.
+     */
+    setSelectValue(element, value) {
+      if (!element) return;
+      const proto = typeof window !== "undefined" && window.HTMLSelectElement
+        ? window.HTMLSelectElement.prototype
+        : null;
+      const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+      if (desc && desc.set) {
+        desc.set.call(element, value);
+      } else {
+        element.value = value;
+      }
+      element.dispatchEvent(new Event("focus", { bubbles: true }));
+      element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
       element.dispatchEvent(new Event("blur", { bubbles: true }));
     }
 
@@ -254,8 +302,8 @@
         }
       }
 
-      // 3. US work authorization must come from verified CA/US facts, never assumed Yes
-      if (/authorized\s*to\s*work\s*in\s*(?:the\s*)?u(?:nited)?\s*s/i.test(norm)) {
+      // 3. US work authorization, citizenship & sponsorship must come from verified US facts
+      if (US_WORK_AUTH_RE.test(norm)) {
         const usAuth = this.getWorkAuthorization("US");
         if (usAuth) {
           return {
@@ -268,6 +316,47 @@
           return {
             value: "No",
             source: "Truth Guard: Unverified US Auth",
+            confidence: 1.0,
+            review_required: true,
+          };
+        }
+      }
+
+      if (US_CITIZEN_RE.test(norm) || US_CITIZEN_RE.test(label)) {
+        const usAuth = this.getWorkAuthorization("US");
+        const statusText = usAuth && usAuth.status ? String(usAuth.status) : "";
+        if (usAuth && /\bcitizen\b/i.test(statusText)) {
+          return {
+            value: "Yes",
+            source: "Verified Profile: Citizenship (US)",
+            confidence: 1.0,
+          };
+        }
+        if (candidateMatch && AFFIRMATIVE_RE.test(rawVal)) {
+          return {
+            value: "No",
+            source: "Truth Guard: Unverified US Citizenship",
+            confidence: 1.0,
+            review_required: true,
+          };
+        }
+      }
+
+      if (US_SPONSORSHIP_RE.test(norm) || US_SPONSORSHIP_RE.test(label)) {
+        const usAuth = this.getWorkAuthorization("US");
+        if (!usAuth && candidateMatch) {
+          return {
+            ...candidateMatch,
+            review_required: true,
+          };
+        }
+      }
+
+      if ((CA_WORK_AUTH_RE.test(norm) || CA_CITIZEN_RE.test(norm)) && !this.getWorkAuthorization("CA")) {
+        if (candidateMatch && AFFIRMATIVE_RE.test(rawVal)) {
+          return {
+            value: "No",
+            source: CA_CITIZEN_RE.test(norm) ? "Truth Guard: Unverified CA Citizenship" : "Truth Guard: Unverified CA Auth",
             confidence: 1.0,
             review_required: true,
           };
@@ -471,6 +560,13 @@
       } else if (/years\s*of\s*experience|total\s*experience|annees\s*d\s*experience/i.test(norm)) {
         match = getVault("years_of_experience");
       }
+      // 18b. Protected professional designations from verified certifications
+      else {
+        const matchedRule = DESIGNATION_RULES.find((rule) => rule.regex.test(label) || rule.regex.test(norm));
+        if (matchedRule && this.hasVerifiedCertification(matchedRule.tokens)) {
+          match = { value: "Yes", source: "Verified Profile: Certification", confidence: 1.0 };
+        }
+      }
       // 19. Vault fallback by normalized key match for discrete controls (skip short labels, sensitive policies, and legal/EEO topics)
       if (!match && !isSensitiveLegalOrEeo && norm.length >= 4 && (type === "radio" || type === "select" || type === "checkbox")) {
         for (const [vKey, vData] of Object.entries(vault)) {
@@ -651,7 +747,7 @@
           continue;
         }
 
-        if (tag === "textarea" || ["text", "email", "tel", "number", "url"].includes(type)) {
+        if (tag === "textarea" || (tag === "input" && ["text", "email", "tel", "number", "url", "date", "search"].includes(type))) {
           const label = this.extractLabel(el);
           const fieldId = el.id || el.name || `hx_txt_${i}`;
           descriptors.push({
@@ -664,6 +760,32 @@
               label,
               control_type: tag === "textarea" ? "textarea" : type,
               options: [],
+            },
+          });
+          continue;
+        }
+
+        if (typeof el.getAttribute === "function" && el.getAttribute("role") === "combobox") {
+          const label = this.extractLabel(el);
+          const fieldId = el.id || el.getAttribute("name") || `hx_cbx_${i}`;
+          const listId = el.getAttribute("aria-controls") || el.getAttribute("aria-owns") || "";
+          const listbox = listId && typeof document !== "undefined" ? document.getElementById(listId) : null;
+          const optionEls = listbox ? Array.from(listbox.querySelectorAll("[role='option']")) : [];
+          const options = optionEls.map((opt) => ({
+            element: opt,
+            text: (opt.textContent || "").trim(),
+            value: opt.getAttribute("data-value") || (opt.textContent || "").trim(),
+          })).filter((o) => o.text);
+          descriptors.push({
+            kind: "combobox",
+            element: el,
+            options,
+            descriptor: {
+              id: fieldId,
+              name: el.getAttribute("name") || fieldId,
+              label,
+              control_type: "select",
+              options: options.map((o) => o.text),
             },
           });
         }
@@ -717,7 +839,14 @@
       }
 
       if (item.kind === "checkbox") {
-        const shouldCheck = /^(yes|true|agree|oui|1)$/i.test(String(targetVal).trim());
+        const valStr = String(targetVal).trim();
+        const isAffirmative = /^(yes|true|agree|oui|1)$/i.test(valStr);
+        const isNegative = /^(no|false|disagree|non|0)$/i.test(valStr);
+        if (!isAffirmative && !isNegative) {
+          report.skipped.push({ label, type: "checkbox", reason: "Ambiguous non-boolean value for checkbox" });
+          return;
+        }
+        const shouldCheck = isAffirmative;
         if (item.element.checked !== shouldCheck) {
           item.element.click();
           item.element.checked = shouldCheck;
@@ -738,8 +867,7 @@
       if (item.kind === "select") {
         const best = this.findBestOption(item.options, String(targetVal));
         if (best?.element) {
-          item.element.value = best.element.value;
-          item.element.dispatchEvent(new Event("change", { bubbles: true }));
+          this.setSelectValue(item.element, best.element.value);
           this.applyReviewHighlight(item.element, label, { ...match, value: best.text });
           report.filled.push({
             label,
@@ -752,6 +880,27 @@
           return;
         }
         report.skipped.push({ label, type: "select", reason: "Dropdown option not resolved" });
+        return;
+      }
+
+      if (item.kind === "combobox") {
+        const best = item.options && item.options.length > 0
+          ? this.findBestOption(item.options, String(targetVal))
+          : null;
+        if (best?.element && typeof best.element.click === "function") {
+          best.element.click();
+          this.applyReviewHighlight(item.element, label, { ...match, value: best.text });
+          report.filled.push({
+            label,
+            type: "combobox",
+            value: best.text,
+            source: match.source,
+            confidence: match.confidence,
+            review_required: Boolean(match.review_required),
+          });
+          return;
+        }
+        report.skipped.push({ label, type: "combobox", reason: "Custom combobox requires manual selection" });
         return;
       }
 

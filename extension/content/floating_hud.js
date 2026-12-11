@@ -352,41 +352,37 @@
     }
 
     makeDraggable(handle) {
-      let posX = 0;
-      let posY = 0;
+      if (!handle) return;
       let mouseX = 0;
       let mouseY = 0;
-      handle.onmousedown = (e) => {
+      const onMouseMove = (ev) => {
+        ev.preventDefault();
+        const deltaX = mouseX - ev.clientX;
+        const deltaY = mouseY - ev.clientY;
+        mouseX = ev.clientX;
+        mouseY = ev.clientY;
+        const maxLeft = Math.max(0, (window.innerWidth || 0) - (this.hudEl.offsetWidth || 0));
+        const maxTop = Math.max(0, (window.innerHeight || 0) - (this.hudEl.offsetHeight || 0));
+        const nextTop = Math.min(maxTop, Math.max(0, this.hudEl.offsetTop - deltaY));
+        const nextLeft = Math.min(maxLeft, Math.max(0, this.hudEl.offsetLeft - deltaX));
+        this.hudEl.style.top = `${nextTop}px`;
+        this.hudEl.style.left = `${nextLeft}px`;
+        this.hudEl.style.right = "auto";
+        this.hudEl.style.bottom = "auto";
+      };
+      const onMouseUp = () => {
+        document.removeEventListener("mouseup", onMouseUp);
+        document.removeEventListener("mousemove", onMouseMove);
+      };
+      handle.addEventListener("mousedown", (e) => {
         if (e.target.tagName.toLowerCase() === "button" || e.target.closest("button")) return;
         e.preventDefault();
         mouseX = e.clientX;
         mouseY = e.clientY;
-        document.onmouseup = () => {
-          document.onmouseup = null;
-          document.onmousemove = null;
-        };
-        document.onmousemove = (ev) => {
-          ev.preventDefault();
-          posX = mouseX - ev.clientX;
-          posY = mouseY - ev.clientY;
-          mouseX = ev.clientX;
-          mouseY = ev.clientY;
-          this.hudEl.style.top = (this.hudEl.offsetTop - posY) + "px";
-          this.hudEl.style.left = (this.hudEl.offsetLeft - posX) + "px";
-          this.hudEl.style.right = "auto";
-          this.hudEl.style.bottom = "auto";
-        };
-      };
+        document.addEventListener("mouseup", onMouseUp);
+        document.addEventListener("mousemove", onMouseMove);
+      });
     }
-  }
-
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
   }
 
   window.HunterXHUD = new FloatingHUD();
