@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden ATS form extractors, browser inspection/filler, redirect validator, and AI client safety",
+  "active_task": "Harden certification dossier integrity, diagnostics PII/secret scrubbing, extension sync/build safety, and portal/adapter URL matching",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/ats-forms-browser-ssrf-symlink-safety",
-  "commit": "8067ea7dc9b777cbf104caf9b44ca2f4197e939c",
-  "description": "Enforce domain-pinned redirect validation in safe_https_get and ATS form fetchers, block redirect-following clients in Greenhouse/Ashby/Lever fetchers, close path-traversal and arbitrary-URL ref escapes in Workday/SmartRecruiters/medium ATS/Canadian gov portals, enforce response size and 3xx fail-closed checks across all form fetchers, reject symlinks and redact errors in browser_filler/greenhouse_browser/canadian_gov_portals, and bound AI client responses.",
-  "started_at": "2026-12-10T19:38:00-05:00",
-  "last_updated": "2026-12-10T19:49:00-05:00",
+  "branch": "fix/certification-diagnostics-extension-portal-safety",
+  "commit": "59367fca972a66d8befa4fa3dfc9dc1732334050",
+  "description": "Made certification_system.py fail-closed on unconfirmed records, missing platforms, symlinks, negative signals, malformed JSON payloads, and dossier digests; hardened /api/certification/dossier and /api/diagnostics/export in main.py; strengthened diagnostics.py PII/secret scrubbing; enforced symlink, atomic 0o600 write, sensitive-policy, and release-zip safety in cli_extension.py; and fixed portal_mappings.py word-boundary/path-boundary/Workday-host matching and adapter_runtime.py URL validation.",
+  "started_at": "2026-12-10T20:08:00-05:00",
+  "last_updated": "2026-12-10T20:25:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T19:38:00-05:00",
-      "note": "Created branch fix/ats-forms-browser-ssrf-symlink-safety from 1b82127 after auditing untouched v2/app ATS form, browser_filler, greenhouse_browser, redirect_validator, and ai modules."
+      "timestamp": "2026-12-10T20:08:00-05:00",
+      "note": "Created branch fix/certification-diagnostics-extension-portal-safety from b79a620 after auditing certification_system.py, main.py dossier/diagnostics handlers, diagnostics.py, cli_extension.py, portal_mappings.py, and adapter_runtime.py."
     },
     {
-      "timestamp": "2026-12-10T19:49:00-05:00",
-      "note": "Landed 8067ea7 on fix/ats-forms-browser-ssrf-symlink-safety with regression tests across test_phase4_security.py, test_greenhouse_form.py, test_ats_forms.py, test_smartrecruiters_and_workday.py, test_canadian_gov_portals.py, and test_browser_filler.py. Verified ruff check (All checks passed!), compileall, bandit, and full v2 pytest suite (964 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-10T20:25:00-05:00",
+      "note": "Landed 59367fc on fix/certification-diagnostics-extension-portal-safety with regression tests across test_certification_system.py, test_dashboard_api.py, test_extension_safety_and_parity.py, test_operational_intelligence.py, and test_portal_credentials_and_targeting.py. Verified ruff check (All checks passed!), compileall, bandit, and full v2 pytest suite (969 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
