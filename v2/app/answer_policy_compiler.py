@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from app.question_catalog import normalize_text
+from app.question_catalog import _strip_accents, normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -68,44 +68,77 @@ class MasterAnswerPolicy:
     def find_match(self, question_text: str) -> tuple[PolicyQuestionItem | None, float]:
         """Find the best matching PolicyQuestionItem for the given question text.
 
+        Ranks exact normalized equality > longest compiled regex match >
+        bounded phrase containment > high token Jaccard similarity.
         Returns (matched_item, score).
         """
         normalized = normalize_text(question_text)
         if not normalized:
             return None, 0.0
+        stripped_raw = _strip_accents(question_text)
+        n_tokens = set(normalized.split())
 
         best_item: PolicyQuestionItem | None = None
+        best_rank: tuple[int, float, int] = (-1, 0.0, 0)
         best_score = 0.0
 
-        for item in self.items_list:
-            # 1. Exact regex pattern match
-            for pat in item.compiled_patterns:
-                if pat.search(question_text) or pat.search(normalized):
-                    return item, 100.0
-
-            # 2. Token overlap with item question phrases
+        for idx, item in enumerate(self.items_list):
+            # 1. Exact normalized phrase equality (highest priority)
             for q in item.questions:
                 q_norm = normalize_text(q)
-                if q_norm == normalized:
-                    return item, 100.0
-                if q_norm in normalized or normalized in q_norm:
-                    score = 90.0
-                    if score > best_score:
-                        best_score = score
+                if q_norm and q_norm == normalized:
+                    rank = (3, float(len(q_norm)), -idx)
+                    if rank > best_rank:
+                        best_rank = rank
+                        best_score = 100.0
                         best_item = item
 
-                # Token set intersection
+            # 2. Compiled regex pattern match (longest matched span wins)
+            for pat in item.compiled_patterns:
+                m = pat.search(stripped_raw) or pat.search(normalized)
+                if m:
+                    rank = (2, float(len(m.group(0))), -idx)
+                    if rank > best_rank:
+                        best_rank = rank
+                        best_score = 100.0
+                        best_item = item
+
+            # 3. Safe containment & token Jaccard similarity
+            for q in item.questions:
+                q_norm = normalize_text(q)
+                if not q_norm:
+                    continue
+                if len(q_norm) >= 6 and re.search(rf"(?<!\w){re.escape(q_norm)}(?!\w)", normalized):
+                    rank = (1, float(len(q_norm)), -idx)
+                    if rank > best_rank:
+                        best_rank = rank
+                        best_score = 90.0
+                        best_item = item
+                elif (
+                    len(normalized) >= 12
+                    and len(n_tokens) >= 2
+                    and re.search(rf"(?<!\w){re.escape(normalized)}(?!\w)", q_norm)
+                ):
+                    rank = (1, float(len(normalized)), -idx)
+                    if rank > best_rank:
+                        best_rank = rank
+                        best_score = 90.0
+                        best_item = item
+
                 q_tokens = set(q_norm.split())
-                n_tokens = set(normalized.split())
-                if q_tokens and n_tokens:
+                if q_tokens and n_tokens and (len(n_tokens) >= 2 or len(q_tokens) == 1):
                     inter = q_tokens & n_tokens
                     union = q_tokens | n_tokens
                     jaccard = len(inter) / len(union) if union else 0.0
-                    if jaccard >= 0.70 and jaccard * 100 > best_score:
-                        best_score = jaccard * 100
-                        best_item = item
+                    if jaccard >= 0.70:
+                        score = jaccard * 100.0
+                        rank = (0, score, -idx)
+                        if rank > best_rank:
+                            best_rank = rank
+                            best_score = score
+                            best_item = item
 
-        if best_score >= 70.0:
+        if best_item is not None and best_score >= 70.0:
             return best_item, best_score
         return None, 0.0
 
@@ -114,10 +147,13 @@ _POLICY_CACHE: MasterAnswerPolicy | None = None
 
 
 def _compile_pattern_from_phrase(phrase: str) -> re.Pattern[str]:
-    """Turn a question phrase into a flexible matching regex."""
-    escaped = re.escape(phrase.strip("? .!"))
-    # Allow whitespace and punctuation flexibility
-    pattern_str = r"\b" + re.sub(r"\\\s+", r"\\s+", escaped) + r"\b"
+    """Turn a question phrase into an accent-insensitive, boundary-aware regex."""
+    cleaned = _strip_accents(phrase).strip("? .!")
+    tokens = cleaned.split()
+    if not tokens:
+        raise ValueError("empty phrase")
+    body = r"\s+".join(re.escape(tok) for tok in tokens)
+    pattern_str = r"(?<!\w)" + body + r"(?!\w)"
     return re.compile(pattern_str, re.IGNORECASE)
 
 
@@ -128,39 +164,59 @@ def load_master_policy(path: Path | str | None = None, *, force_reload: bool = F
         return _POLICY_CACHE
 
     target_path = Path(path) if path else DEFAULT_POLICY_PATH
-    if not target_path.is_file():
+    if not target_path.is_file() and path is None:
         target_path = _resolve_vault_path("HunterXJob_Master_Answer_Policy_v3.yaml")
+    if target_path.is_symlink():
+        raise ValueError(f"Master Answer Policy path cannot be a symlink: {target_path}")
     if not target_path.is_file():
         raise FileNotFoundError(f"Master Answer Policy YAML not found at {target_path}")
 
-    raw = yaml.safe_load(target_path.read_text(encoding="utf-8")) or {}
+    raw = yaml.safe_load(target_path.read_text(encoding="utf-8"))
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Master Answer Policy YAML must be a mapping, got {type(raw).__name__}")
+
+    question_bank = raw.get("question_bank") or []
+    if not isinstance(question_bank, list):
+        raise ValueError("Master Answer Policy 'question_bank' must be a list")
 
     items_by_key: dict[str, PolicyQuestionItem] = {}
     items_list: list[PolicyQuestionItem] = []
 
-    for entry in raw.get("question_bank", []):
+    for entry in question_bank:
+        if not isinstance(entry, dict):
+            continue
         key = str(entry.get("key") or "").strip()
         if not key:
             continue
 
-        raw_questions = [str(q).strip() for q in entry.get("questions") or [] if str(q).strip()]
+        raw_questions = [str(q).strip() for q in (entry.get("questions") or []) if str(q).strip()]
         compiled: list[re.Pattern[str]] = []
         for q in raw_questions:
             try:
                 compiled.append(_compile_pattern_from_phrase(q))
-            except re.error as e:
+            except (re.error, ValueError) as e:
                 logger.debug("Failed compiling pattern for %r: %s", q, e)
+
+        try:
+            stage = int(entry.get("stage") or 1)
+        except (TypeError, ValueError):
+            stage = 1
+
+        raw_cond = entry.get("condition")
+        condition = str(raw_cond).strip() if raw_cond not in (None, "") else None
 
         item = PolicyQuestionItem(
             key=key,
-            stage=int(entry.get("stage") or 1),
-            category=str(entry.get("category") or "general"),
+            stage=stage,
+            category=str(entry.get("category") or "general").strip() or "general",
             questions=raw_questions,
-            mode=str(entry.get("mode") or "auto").strip().lower(),
+            mode=str(entry.get("mode") or "auto").strip().lower() or "auto",
             answer=str(entry.get("answer") or "").strip(),
-            answer_variants=[str(v).strip() for v in entry.get("answer_variants") or [] if str(v).strip()],
-            option_equivalents=[str(o).strip() for o in entry.get("option_equivalents") or [] if str(o).strip()],
-            condition=entry.get("condition"),
+            answer_variants=[str(v).strip() for v in (entry.get("answer_variants") or []) if str(v).strip()],
+            option_equivalents=[str(o).strip() for o in (entry.get("option_equivalents") or []) if str(o).strip()],
+            condition=condition,
             sensitive=bool(entry.get("sensitive")),
             notes=str(entry.get("notes") or "").strip(),
             compiled_patterns=compiled,
@@ -168,13 +224,17 @@ def load_master_policy(path: Path | str | None = None, *, force_reload: bool = F
         items_by_key[key] = item
         items_list.append(item)
 
+    decision_contract = raw.get("decision_contract")
+    targeting = raw.get("targeting")
+    profile_facts = raw.get("profile_facts")
+
     policy = MasterAnswerPolicy(
         schema_version=str(raw.get("schema_version") or "3.0"),
         project=str(raw.get("project") or "HunterXJob"),
         as_of=str(raw.get("as_of") or "2026-10-27"),
-        decision_contract=raw.get("decision_contract") or {},
-        targeting=raw.get("targeting") or {},
-        profile_facts=raw.get("profile_facts") or {},
+        decision_contract=decision_contract if isinstance(decision_contract, dict) else {},
+        targeting=targeting if isinstance(targeting, dict) else {},
+        profile_facts=profile_facts if isinstance(profile_facts, dict) else {},
         items_by_key=items_by_key,
         items_list=items_list,
     )
@@ -191,10 +251,14 @@ def get_seed_records(json_path: Path | str | None = None) -> list[dict[str, Any]
     import json
 
     target = Path(json_path) if json_path else DEFAULT_SEED_JSON_PATH
-    if not target.is_file():
+    if not target.is_file() and json_path is None:
         target = _resolve_vault_path("HunterXJob_Vault_Seed_POST_api_answers.json")
+    if target.is_symlink():
+        raise ValueError(f"Seed records path cannot be a symlink: {target}")
     if not target.is_file():
         return []
 
     data = json.loads(target.read_text(encoding="utf-8"))
-    return data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        return []
+    return [row for row in data if isinstance(row, dict)]

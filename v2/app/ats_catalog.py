@@ -72,7 +72,18 @@ class ATSPlatformEntry:
 
     @property
     def is_live_certified(self) -> bool:
-        return self.capabilities.live_submission is CapabilityStatus.LIVE_SUBMIT_CERTIFIED
+        caps = self.capabilities
+        return all(
+            status is CapabilityStatus.LIVE_SUBMIT_CERTIFIED
+            for status in (
+                caps.discovery,
+                caps.form_parsing,
+                caps.in_page_filling,
+                caps.file_upload,
+                caps.dry_run_verification,
+                caps.live_submission,
+            )
+        )
 
     @property
     def is_dry_run_certified(self) -> bool:
@@ -215,7 +226,10 @@ ATS_REGISTRY: dict[str, ATSPlatformEntry] = {
 
 def get_platform_capabilities(platform_id: str) -> ATSPlatformEntry | None:
     """Retrieve capability-specific entry for an ATS platform."""
-    return ATS_REGISTRY.get(platform_id.lower())
+    key = (platform_id or "").strip().lower()
+    if not key:
+        return None
+    return ATS_REGISTRY.get(key)
 
 
 def get_full_ats_manifest() -> dict[str, Any]:

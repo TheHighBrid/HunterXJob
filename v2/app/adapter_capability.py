@@ -100,8 +100,22 @@ class TenantCapability:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TenantCapability:
+        if not isinstance(data, dict):
+            raise ValueError("capability payload must be a mapping")
+        tenant = str(data.get("tenant") or "").strip()
+        if not tenant:
+            raise ValueError("tenant is required")
+
+        def _str_list(key: str) -> list[str]:
+            raw = data.get(key)
+            if raw is None:
+                return []
+            if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
+                raise ValueError(f"{key} must be a list of strings")
+            return [str(item) for item in raw]
+
         return cls(
-            tenant=data["tenant"],
+            tenant=tenant,
             public_discovery=DiscoveryMode(data.get("public_discovery", "none")),
             authenticated_status=AuthStatus(data.get("authenticated_status", "none")),
             draft_fill=bool(data.get("draft_fill", False)),
@@ -109,13 +123,13 @@ class TenantCapability:
             submit=SubmitMode(data.get("submit", "none")),
             receipt_verification=ReceiptVerification(data.get("receipt_verification", "none")),
             official_entry_url=data.get("official_entry_url"),
-            allowed_redirect_origins=data.get("allowed_redirect_origins", []),
-            supported_flow=data.get("supported_flow", ""),
+            allowed_redirect_origins=_str_list("allowed_redirect_origins"),
+            supported_flow=str(data.get("supported_flow") or ""),
             test_evidence=data.get("test_evidence"),
             last_verification_date=data.get("last_verification_date"),
-            restrictions=data.get("restrictions", []),
+            restrictions=_str_list("restrictions"),
             operating_mode=SubmitMode(data.get("operating_mode", "none")),
-            feature_flag=data.get("feature_flag", ""),
+            feature_flag=str(data.get("feature_flag") or ""),
         )
 
 
@@ -299,9 +313,22 @@ TENANT_CAPABILITIES: dict[str, TenantCapability] = {
 }
 
 
+def _normalize_tenant(tenant: str | None) -> str:
+    return (tenant or "").strip().lower()
+
+
+def _supports_automatic_submit(cap: TenantCapability) -> bool:
+    return (
+        cap.submit == SubmitMode.AUTOMATIC
+        and cap.draft_fill
+        and cap.review
+        and cap.receipt_verification != ReceiptVerification.NONE
+    )
+
+
 def get_capability(tenant: str) -> TenantCapability | None:
     """Get the capability record for a tenant."""
-    return TENANT_CAPABILITIES.get(tenant)
+    return TENANT_CAPABILITIES.get(_normalize_tenant(tenant))
 
 
 def list_capabilities() -> dict[str, TenantCapability]:
@@ -310,18 +337,29 @@ def list_capabilities() -> dict[str, TenantCapability]:
 
 
 def is_submit_allowed(tenant: str) -> bool:
-    """Return True if automatic submit is enabled for this tenant."""
-    cap = TENANT_CAPABILITIES.get(tenant)
+    """Return True only if automatic submit is both supported and explicitly enabled."""
+    cap = get_capability(tenant)
     if cap is None:
         return False
-    return cap.operating_mode == SubmitMode.AUTOMATIC
+    return cap.operating_mode == SubmitMode.AUTOMATIC and _supports_automatic_submit(cap)
 
 
 def set_operating_mode(tenant: str, mode: SubmitMode) -> None:
-    """Set the operating mode for a tenant (owner action only)."""
-    cap = TENANT_CAPABILITIES.get(tenant)
-    if cap is not None:
-        cap.operating_mode = mode
+    """Set the operating mode for a tenant (owner action only), bounded by capability."""
+    cap = get_capability(tenant)
+    if cap is None:
+        raise KeyError(f"unknown tenant {tenant!r}")
+    if mode == SubmitMode.AUTOMATIC and not _supports_automatic_submit(cap):
+        raise ValueError(
+            f"tenant {cap.tenant!r} is not certified for automatic submission "
+            f"(submit={cap.submit.value}, draft_fill={cap.draft_fill}, review={cap.review}, "
+            f"receipt={cap.receipt_verification.value})"
+        )
+    if mode == SubmitMode.ASSISTED and cap.submit not in (SubmitMode.ASSISTED, SubmitMode.AUTOMATIC):
+        raise ValueError(f"tenant {cap.tenant!r} does not support assisted submission")
+    if mode == SubmitMode.DRY_RUN and not cap.draft_fill:
+        raise ValueError(f"tenant {cap.tenant!r} does not support draft_fill dry-run mode")
+    cap.operating_mode = mode
 
 
 __all__ = [

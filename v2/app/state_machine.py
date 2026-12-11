@@ -191,6 +191,7 @@ ALLOWED[PipelineStage.closed.value] = frozenset({PipelineStage.discovered.value}
 
 #: Stages from which a job can never again be prepared or dry-run without re-gating.
 INACTIVE_STAGES = frozenset({PipelineStage.duplicate.value, PipelineStage.closed.value, PipelineStage.blocked.value})
+VALID_STAGES = frozenset(stage.value for stage in PipelineStage)
 
 
 class IllegalTransition(ValueError):
@@ -198,8 +199,12 @@ class IllegalTransition(ValueError):
 
 
 def can_transition(from_stage: str | None, to_stage: str) -> bool:
+    if to_stage not in VALID_STAGES:
+        return False
     if from_stage is None:
         return True
+    if from_stage not in VALID_STAGES:
+        return False
     if from_stage == to_stage:
         return True
     allowed = ALLOWED.get(from_stage)

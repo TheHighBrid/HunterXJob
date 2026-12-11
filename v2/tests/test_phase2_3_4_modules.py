@@ -324,6 +324,37 @@ def test_adapter_capability_defaults_and_roundtrip():
     assert "gc_jobs" in list_capabilities() and len(TENANT_CAPABILITIES) >= 8
 
 
+def test_adapter_capability_fail_closed_submit_and_mode_bounds():
+    from app.adapter_capability import set_operating_mode
+
+    assert get_capability("  GREENHOUSE ") is get_capability("greenhouse")
+    assert get_capability("   ") is None
+
+    # Even if operating_mode were forced to AUTOMATIC on an uncertified tenant, is_submit_allowed stays False
+    cap = get_capability("td")
+    assert cap is not None
+    orig_mode = cap.operating_mode
+    try:
+        with pytest.raises(ValueError, match="not certified for automatic submission"):
+            set_operating_mode("td", SubmitMode.AUTOMATIC)
+        with pytest.raises(ValueError, match="does not support assisted submission"):
+            set_operating_mode("td", SubmitMode.ASSISTED)
+        with pytest.raises(ValueError, match="does not support draft_fill"):
+            set_operating_mode("td", SubmitMode.DRY_RUN)
+        with pytest.raises(KeyError, match="unknown tenant"):
+            set_operating_mode("nonexistent_portal", SubmitMode.DRY_RUN)
+
+        cap.operating_mode = SubmitMode.AUTOMATIC
+        assert is_submit_allowed("td") is False
+    finally:
+        cap.operating_mode = orig_mode
+
+    with pytest.raises(ValueError, match="tenant is required"):
+        TenantCapability.from_dict({"tenant": "  "})
+    with pytest.raises(ValueError, match="allowed_redirect_origins"):
+        TenantCapability.from_dict({"tenant": "x", "allowed_redirect_origins": "https://evil.example"})
+
+
 def test_credential_store_origin_and_expiry_guards(monkeypatch):
     store = CredentialStore()
     calls = []

@@ -60,12 +60,31 @@ class _Fact(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+def _validate_safe_url(value: str) -> str:
+    """Reject non-HTTP(S) schemes (e.g. javascript:, data:, file:) when a scheme is present."""
+    stripped = (value or "").strip()
+    if not stripped:
+        return ""
+    scheme_match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", stripped)
+    if scheme_match and scheme_match.group(1).lower() not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme {scheme_match.group(1)!r}; only http/https allowed")
+    return stripped
+
+
 class ContactData(_Fact):
     field: Literal[
         "first_name", "last_name", "preferred_name", "email", "phone", "location",
         "linkedin_url", "github_url", "website_url",
     ]
     value: str = Field(min_length=1, max_length=300)
+
+    @field_validator("value")
+    @classmethod
+    def _safe_contact_url(cls, value: str, info) -> str:
+        field_name = info.data.get("field")
+        if field_name in ("linkedin_url", "github_url", "website_url"):
+            return _validate_safe_url(value)
+        return value
 
 
 class SummaryData(_Fact):
@@ -140,6 +159,11 @@ class ProjectData(_Dated):
     url: str = Field(default="", max_length=300)
     summary: str = _Text
     skills: list[str] = Field(default_factory=list, max_length=30)
+
+    @field_validator("url")
+    @classmethod
+    def _safe_project_url(cls, value: str) -> str:
+        return _validate_safe_url(value)
 
 
 class AchievementData(_Fact):
@@ -310,6 +334,8 @@ def _contact_entries(collector: _Collector, contact: Any) -> None:
             continue
         if name not in CONTACT_FIELDS:
             raise ProfileError(f"contact: unknown field {name!r} (allowed: {', '.join(CONTACT_FIELDS)})")
+        if isinstance(value, (bool, dict, list, tuple, set)):
+            raise ProfileError(f"contact.{name} must be a scalar value")
         collector.add("contact", {"field": name, "value": str(value), "verified": verified}, f"contact.{name}")
 
 

@@ -344,3 +344,63 @@ def test_cli_autonomous_live_gate_and_profile_symlink_guards(monkeypatch, tmp_pa
     desc_link = tmp_path / "desc-link.txt"
     desc_link.symlink_to(desc)
     assert cli.main(["materials", "preview", "--title", "Fraud Analyst", "--description-file", str(desc_link)]) == 1
+
+
+def test_state_machine_rejects_unknown_stages_and_review_queue_protects_terminal_records():
+    from app.models import Application, Job, PipelineStage, ReviewTask
+    from app.review_queue import open_task
+    from app.state_machine import can_transition
+
+    # State machine must reject bogus stage names even on None or self-transitions
+    assert can_transition(None, "bogus_stage") is False
+    assert can_transition("bogus_stage", "bogus_stage") is False
+    assert can_transition(PipelineStage.discovered.value, "bogus_stage") is False
+
+    db = _db()
+    closed_job = Job(
+        id="job-closed-1",
+        source="greenhouse",
+        external_id="jc1",
+        title="Analyst",
+        company="Maple",
+        url="https://user:secret@boards.greenhouse.io/maple/jobs/1",
+        stage=PipelineStage.closed.value,
+    )
+    confirmed_app = Application(
+        id="app-conf-1",
+        job_id=closed_job.id,
+        mode="dry_run",
+        stage=PipelineStage.confirmed.value,
+    )
+    db.add_all([closed_job, confirmed_app])
+    db.commit()
+
+    task = open_task(
+        db,
+        reason_code="ambiguous_question",
+        title="Check question",
+        detail="Initial detail",
+        application=confirmed_app,
+        job=closed_job,
+        url="https://user:secret@boards.greenhouse.io/maple/jobs/1",
+        hold=True,
+    )
+    db.refresh(closed_job)
+    db.refresh(confirmed_app)
+    assert closed_job.stage == PipelineStage.closed.value
+    assert confirmed_app.stage == PipelineStage.confirmed.value
+    assert task.url == "https://boards.greenhouse.io/maple/jobs/1"
+
+    # Calling open_task again with the same key deduplicates rather than spamming open tasks
+    task2 = open_task(
+        db,
+        reason_code="ambiguous_question",
+        title="Check question",
+        detail="Updated detail",
+        application=confirmed_app,
+        job=closed_job,
+        hold=False,
+    )
+    assert task2.id == task.id
+    assert task2.detail == "Updated detail"
+    assert db.query(ReviewTask).count() == 1

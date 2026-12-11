@@ -305,3 +305,20 @@ def test_resume_import_rejects_symlink_and_oversized_docx_stream(tmp_path, monke
     monkeypatch.setattr(resume_import, "MAX_RESUME_BYTES", 64)
     with pytest.raises(ProfileError, match="too large"):
         resume_import._docx_text(docx_path)
+
+
+def test_profile_rejects_non_scalar_contact_and_unsafe_url_schemes():
+    from app.profile import ProfileError, drafts_from_document, validate_fact
+
+    with pytest.raises(ProfileError, match="scalar"):
+        drafts_from_document({"contact": {"email": ["a@example.com"]}}, origin="test")
+
+    with pytest.raises(ProfileError, match="unsupported URL scheme"):
+        validate_fact("contact", {"field": "website_url", "value": "javascript:alert(1)"})
+
+    with pytest.raises(ProfileError, match="unsupported URL scheme"):
+        validate_fact("project", {"name": "Site", "url": "file:///etc/passwd"})
+
+    # Domain without scheme or https URL remains valid
+    assert validate_fact("contact", {"field": "linkedin_url", "value": "https://linkedin.com/in/avery"})["value"] == "https://linkedin.com/in/avery"
+    assert validate_fact("contact", {"field": "website_url", "value": "melato.ca"})["value"] == "melato.ca"

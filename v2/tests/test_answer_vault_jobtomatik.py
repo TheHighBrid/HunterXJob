@@ -143,3 +143,61 @@ def test_seed_answer_vault_and_load(db_session):
     assert vault.get("current_company").value == "MELATO"
     assert vault.has("willing_to_relocate")
     assert vault.get("willing_to_relocate").value == "No"
+
+
+def test_master_policy_find_match_prefers_longest_specific_match_and_guards_yaml(tmp_path):
+    from app.answer_policy_compiler import get_seed_records
+
+    custom_yaml = tmp_path / "policy.yaml"
+    custom_yaml.write_text(
+        """
+schema_version: '3.0'
+question_bank:
+  - key: general_employed
+    category: employment
+    mode: auto
+    answer: Self-employed
+    questions:
+      - Are you currently employed?
+  - key: employed_elsewhere
+    category: employment
+    mode: auto
+    answer: 'No'
+    questions:
+      - Are you currently employed by another company?
+  - key: salary_expectation
+    category: compensation
+    mode: auto
+    answer: '60000'
+    questions:
+      - Prétentions salariales?
+""",
+        encoding="utf-8",
+    )
+    policy = load_master_policy(custom_yaml)
+    matched, _ = policy.find_match("Are you currently employed by another company?")
+    assert matched is not None and matched.key == "employed_elsewhere"
+
+    # Accent-insensitive compiled regex match
+    fr_matched, _ = policy.find_match("Quelles sont vos pretentions salariales?")
+    assert fr_matched is not None and fr_matched.key == "salary_expectation"
+
+    # Tiny single-word query must not match inside longer question phrases
+    tiny_matched, _ = policy.find_match("company")
+    assert tiny_matched is None
+
+    # Symlink and malformed YAML fail closed
+    link_yaml = tmp_path / "link.yaml"
+    link_yaml.symlink_to(custom_yaml)
+    with pytest.raises(ValueError, match="symlink"):
+        load_master_policy(link_yaml)
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("- not a mapping\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="mapping"):
+        load_master_policy(bad_yaml)
+
+    bad_seed = tmp_path / "seed_link.json"
+    bad_seed.symlink_to(custom_yaml)
+    with pytest.raises(ValueError, match="symlink"):
+        get_seed_records(bad_seed)

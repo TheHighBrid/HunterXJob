@@ -119,3 +119,60 @@ def test_classify_question_broad_scope():
     item_prior = classify_question("Have you ever applied to or interviewed with Wealthsimple before?")
     assert item_prior is not None
     assert "prior" in item_prior["canonical_key"]
+
+
+def test_boolean_value_rejects_contradictory_and_neutral_prefixes():
+    assert boolean_value("Yes, I do not consent") is None
+    assert boolean_value("Yes, I decline") is None
+    assert boolean_value("Oui, je refuse") is None
+    assert boolean_value("No preference") is None
+    assert boolean_value("No opinion") is None
+    assert boolean_value("Non-binary") is None
+    assert boolean_value("Non binary") is None
+    assert boolean_value("Non-applicable") is None
+
+
+def test_score_option_blocks_polarity_inversion_short_substrings_and_single_stems():
+    # Negation polarity inversions must never score via Tier 3/4
+    assert score_option("Authorized to work", OptionRecord("1", "Not authorized to work", "no")) == 0
+    assert score_option("I consent", OptionRecord("1", "I do not consent", "no")) == 0
+    assert score_option("Protected veteran", OptionRecord("1", "I am not a protected veteran", "no")) == 0
+    assert score_option("Have a disability", OptionRecord("1", "No, I do not have a disability", "no")) == 0
+
+    # Short substring traps must score 0
+    assert score_option("No", OptionRecord("1", "Technology", "tech")) == 0
+    assert score_option("No", OptionRecord("2", "Unknown", "unk")) == 0
+    assert score_option("US", OptionRecord("3", "Australia", "au")) == 0
+    assert score_option("Male", OptionRecord("4", "M", "m")) == 0
+    assert score_option("Yes", OptionRecord("5", "Yesterday", "yday")) == 0
+
+    # Unrelated single synonym stem must score 0; full cross-lingual synonym matches at 84
+    assert score_option("Immediate start", OptionRecord("6", "Immediate family member works here", "fam")) == 0
+    assert score_option("Permanent resident", OptionRecord("7", "Not a permanent resident", "no_pr")) == 0
+    assert score_option("Authorized", OptionRecord("8", "Autorisé", "auth")) == 84
+    assert score_option("Bilingual", OptionRecord("9", "Bilingue", "bil")) == 84
+    assert score_option(
+        "Bilingual / Bilingue (English & French / Anglais et Français)",
+        OptionRecord("10", "Bilingue (Français et Anglais)", "bilingue"),
+    ) == 84
+
+
+def test_classify_question_preserves_regex_boundaries_and_review_mode_sensitivity():
+    # \bgender\b must remain a word-boundary regex and match standalone "gender"
+    gender_item = classify_question("Please select your gender")
+    assert gender_item is not None
+    assert gender_item["canonical_key"] == "gender_identity"
+
+    # Accent-stripped French patterns still match ASCII and accented inputs
+    fr_auth = classify_question("Etes-vous autorisee a travailler au Canada?")
+    assert fr_auth is not None and fr_auth["canonical_key"] == "work_authorization"
+    fr_res = classify_question("Residez-vous au Canada?")
+    assert fr_res is not None and fr_res["canonical_key"] == "located_in_canada"
+
+    # Master policy fallback for review/assessment items marks legal sensitivity & omits auto-answer suggestions
+    test_item = classify_question("Are you willing to complete a skills assessment?")
+    assert test_item is not None
+    assert test_item["canonical_key"] == "pre_employment_test"
+    assert test_item["default_mode"] == "review"
+    assert test_item["sensitivity"] == "legal"
+    assert test_item["suggested_answers"] == []

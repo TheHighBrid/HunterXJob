@@ -29,15 +29,51 @@ _PLACEHOLDERS = {
     "", "select", "select one", "choose", "choose one", "please select",
     "make a selection", "--", "none selected", "select...",
 }
+_NEGATION_TOKENS = frozenset({
+    "not", "no", "never", "none", "neither", "nor", "non", "pas", "jamais",
+    "aucun", "aucune", "without", "sans", "don't", "doesn't", "didn't",
+    "can't", "cannot", "won't", "isn't", "aren't", "refuse", "decline",
+})
+_NON_BOOLEAN_PREFIXES = (
+    "no preference",
+    "no opinion",
+    "no answer",
+    "no comment",
+    "non applicable",
+    "non-applicable",
+    "non binary",
+    "non-binary",
+    "non profit",
+    "non-profit",
+)
+_CONTRADICTORY_YES_PHRASES = (
+    "not consent",
+    "do not consent",
+    "not agree",
+    "do not agree",
+    "not authorized",
+    "not eligible",
+    "not willing",
+    "decline",
+    "refuse",
+    "je refuse",
+    "pas d'accord",
+    "pas d accord",
+)
+
+
+def _strip_accents(value: Any) -> str:
+    """Strip combining diacritics and smart quotes while preserving regex syntax."""
+    raw = str(value or "")
+    text = unicodedata.normalize("NFKD", raw)
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.sub(r"[\u2018\u2019\u201c\u201d]", "'", text)
 
 
 def normalize_text(value: Any) -> str:
     """Normalize text by stripping diacritics/accents, lowercasing, and normalizing punctuation."""
     raw = str(value or "").replace("\u2026", " ").replace("...", " ")
-    text = unicodedata.normalize("NFKD", raw)
-    text = "".join(char for char in text if not unicodedata.combining(char))
-    text = text.casefold()
-    text = re.sub(r"[\u2018\u2019\u201c\u201d]", "'", text)
+    text = _strip_accents(raw).casefold()
     text = re.sub(r"[^a-z0-9+#./' -]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -45,15 +81,46 @@ def normalize_text(value: Any) -> str:
 def boolean_value(value: Any) -> bool | None:
     """Determine boolean truthiness with English and French support."""
     normalized = normalize_text(value)
+    if not normalized:
+        return None
     if normalized in _YES:
         return True
     if normalized in _NO:
         return False
     if normalized.startswith(("yes ", "oui ", "true ")):
+        if any(phrase in normalized for phrase in _CONTRADICTORY_YES_PHRASES):
+            return None
         return True
     if normalized.startswith(("no ", "non ", "false ")):
+        if any(normalized == prefix or normalized.startswith(prefix + " ") for prefix in _NON_BOOLEAN_PREFIXES):
+            return None
         return False
     return None
+
+
+def _has_negation_polarity(normalized: str) -> bool:
+    """Return True when normalized text carries explicit negation/refusal tokens."""
+    if not normalized:
+        return False
+    if boolean_value(normalized) is False:
+        return True
+    tokens = {tok.strip(".,'\"/()[]") for tok in normalized.split()}
+    return bool(tokens & _NEGATION_TOKENS)
+
+
+def _polarity_conflict(ans_norm: str, ans_bool: bool | None, candidate_norm: str) -> bool:
+    """Return True when candidate has opposite boolean or negation polarity to answer."""
+    cand_bool = boolean_value(candidate_norm)
+    if ans_bool is not None and cand_bool is not None and ans_bool != cand_bool:
+        return True
+    return _has_negation_polarity(ans_norm) != _has_negation_polarity(candidate_norm)
+
+
+def _whole_boundary_contains(shorter: str, longer: str) -> bool:
+    """Match ``shorter`` inside ``longer`` only on non-word boundaries (min len 3)."""
+    if len(shorter) < 3 or len(longer) < len(shorter):
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(shorter)}(?!\w)", longer))
 
 
 @dataclass(frozen=True)
@@ -129,24 +196,40 @@ def score_option(answer: str, option: OptionRecord) -> int:
     ):
         return 92
 
-    # 3. Token similarity & cross-lingual synonym stems
-    answer_tokens = set(normalized_answer.split())
-    label_tokens = set(label.split())
-    if answer_tokens and label_tokens:
-        union = answer_tokens | label_tokens
-        intersection = answer_tokens & label_tokens
-        if union and (len(intersection) / len(union) >= 0.65):
-            return 84
-        stem_ans = {_SYNONYM_STEMS.get(w, w) for w in answer_tokens if len(w) > 2}
-        stem_lbl = {_SYNONYM_STEMS.get(w, w) for w in label_tokens if len(w) > 2}
-        stem_inter = stem_ans & stem_lbl
-        if len(stem_inter) >= 2 or (len(stem_inter) >= 1 and any(s in _SYNONYM_STEMS.values() for s in stem_inter)):
-            return 84
+    label_conflict = bool(label) and _polarity_conflict(normalized_answer, answer_bool, label)
+    value_conflict = bool(value) and _polarity_conflict(normalized_answer, answer_bool, value)
 
-    # 4. Substring containment
-    if len(normalized_answer) >= 2 and (
-        normalized_answer in label or label in normalized_answer
-        or normalized_answer in value or value in normalized_answer
+    # 3. Token similarity & cross-lingual synonym stems (blocked on polarity conflict)
+    if label and not label_conflict:
+        answer_tokens = set(normalized_answer.split())
+        label_tokens = set(label.split())
+        if answer_tokens and label_tokens:
+            union = answer_tokens | label_tokens
+            intersection = answer_tokens & label_tokens
+            if union and (len(intersection) / len(union) >= 0.65):
+                return 84
+            stem_ans = {_SYNONYM_STEMS.get(w, w) for w in answer_tokens if len(w) > 2}
+            stem_lbl = {_SYNONYM_STEMS.get(w, w) for w in label_tokens if len(w) > 2}
+            stem_union = stem_ans | stem_lbl
+            stem_inter = stem_ans & stem_lbl
+            min_stem_len = min(len(stem_ans), len(stem_lbl))
+            if stem_union and (
+                (len(stem_inter) / len(stem_union) >= 0.65)
+                or (len(stem_inter) >= 2 and min_stem_len > 0 and (len(stem_inter) / min_stem_len) >= 0.75)
+            ):
+                return 84
+
+    # 4. Word-boundary containment (minimum length >= 3, blocked on polarity conflict)
+    if (
+        label
+        and not label_conflict
+        and (_whole_boundary_contains(normalized_answer, label) or _whole_boundary_contains(label, normalized_answer))
+    ):
+        return 70
+    if (
+        value
+        and not value_conflict
+        and (_whole_boundary_contains(normalized_answer, value) or _whole_boundary_contains(value, normalized_answer))
     ):
         return 70
 
@@ -791,8 +874,15 @@ def classify_question(question_text: str) -> dict[str, Any] | None:
     matches: list[tuple[int, int, dict[str, Any]]] = []
     for index, item in enumerate(QUESTION_CATALOG):
         for pattern in item["patterns"]:
-            norm_pattern = normalize_text(pattern)
-            match = re.search(pattern, normalized, flags=re.IGNORECASE) or re.search(norm_pattern, normalized, flags=re.IGNORECASE)
+            accent_stripped_pattern = _strip_accents(pattern)
+            match = None
+            for candidate_pat in (pattern, accent_stripped_pattern):
+                try:
+                    match = re.search(candidate_pat, normalized, flags=re.IGNORECASE)
+                except re.error:
+                    continue
+                if match:
+                    break
             if match:
                 matches.append((len(match.group(0)), -index, item))
 
@@ -806,16 +896,26 @@ def classify_question(question_text: str) -> dict[str, Any] | None:
         policy = load_master_policy()
         pol_item, score = policy.find_match(question_text)
         if pol_item is not None and score >= 70.0:
+            is_sensitive_or_hold = bool(
+                pol_item.sensitive
+                or pol_item.category in {"legal", "demographic", "consent", "government", "medical", "assessments"}
+                or pol_item.mode in {"review", "disabled"}
+            )
+            suggested = (
+                []
+                if pol_item.mode in {"review", "disabled", "skip_optional"}
+                else [v for v in (pol_item.answer, *pol_item.answer_variants[:3]) if v]
+            )
             return {
                 "canonical_key": pol_item.key,
                 "label": pol_item.key.replace("_", " ").title(),
                 "category": pol_item.category,
-                "sensitivity": "legal" if pol_item.sensitive else "standard",
+                "sensitivity": "legal" if is_sensitive_or_hold else "standard",
                 "description": pol_item.notes or pol_item.key,
                 "patterns": pol_item.questions,
                 "setup_group": pol_item.category.title(),
-                "suggested_answers": [pol_item.answer, *pol_item.answer_variants[:3]],
-                "fallback_suggestions": pol_item.answer_variants,
+                "suggested_answers": suggested,
+                "fallback_suggestions": pol_item.answer_variants if pol_item.mode not in {"review", "disabled"} else [],
                 "default_mode": pol_item.mode,
                 "policy_item": pol_item,
             }
