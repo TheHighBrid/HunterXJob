@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden Improvement Kernel telemetry adapters (agent_gang, allo, fidelis, pedit, hunterxjob) and sandbox runner fail-closed scoring, redaction, SSRF, and ID uniqueness",
+  "active_task": "Harden read-only browser inspector redirect/SSRF and symlink guards, real_forms fail-closed bounds, vault/CLI validation & redaction, API artifact/error hardening, and greenhouse_certify atomic writes",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/improvement-kernel-adapters-sandbox-safety",
-  "commit": "e8770599c8b93c65a2fdf371934025a9e1130090",
-  "description": "Added shared adapter validation/clamping/redaction helpers in _common.py; fixed AgentGangAdapter missing trace_id crash, PII redaction, and Tier 1 fail-closed scoring; hardened AlloAdapter numeric/turns/voice_name handling; fixed FidelisAdapter millisecond run_id collisions, zero-dim bypass, NaN/negative metrics, loopback-only Ollama SSRF guard, and artifact failure code mapping; hardened PeditAdapter span/evaluation negative/NaN bounds, Tier 1 fail-closed scoring, and PII scrubbing; preserved clamped outputs on HunterXJobAdapter failures; and made SandboxRunner fail-closed on empty/symlinked/malformed datasets.",
-  "started_at": "2026-12-10T23:06:00-05:00",
-  "last_updated": "2026-12-10T23:16:00-05:00",
+  "branch": "fix/browser-inspector-vault-api-certify-safety",
+  "commit": "8341da8e2afa984e19d3ba282e17c40c3de5729e",
+  "description": "Hardened greenhouse_browser.py (_ReadOnlyRouter hop-by-hop HTTP redirect SSRF validation with max_redirects=0 and 5-hop cap, graphql_get_rewrite max_redirects=0, _read_page post-redirect unsafe URL guard, and symlink screenshot/trace checks), real_forms.py (explicit AshbyJobRef type check and finite positive browser timeout clamping), main.py & remote_api.py (artifact symlink rejection and PII/secret scrubbing on HTTP error responses), vault_store.py & cli_vault.py (v7 sensitivity/value_type/version & control-char validation, sensitive CLI output redaction with --show-sensitive opt-in, and non-crashing CLI validation errors), and scripts/greenhouse_certify.py (symlink-safe 0o600 mkstemp atomic writes and checkpoint symlink rejection).",
+  "started_at": "2026-12-10T23:38:00-05:00",
+  "last_updated": "2026-12-10T23:55:30-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T23:06:00-05:00",
-      "note": "Created branch fix/improvement-kernel-adapters-sandbox-safety from 64397f4 and completed audit of improvement_kernel/adapters/* and sandbox/runner.py."
+      "timestamp": "2026-12-10T23:38:00-05:00",
+      "note": "Created branch fix/browser-inspector-vault-api-certify-safety from 3501046 and completed audit of greenhouse_browser.py, real_forms.py, main.py, remote_api.py, vault_store.py, cli_vault.py, and scripts/greenhouse_certify.py."
     },
     {
-      "timestamp": "2026-12-10T23:16:00-05:00",
-      "note": "Landed e877059 on fix/improvement-kernel-adapters-sandbox-safety with regression tests in v2/tests/test_improvement_kernel.py. Verified ruff check . (All checks passed!), compileall, targeted tests (76 passed), and full v2 pytest suite (994 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-10T23:55:30-05:00",
+      "note": "Landed 8341da8 on fix/browser-inspector-vault-api-certify-safety with regression tests across test_recovery_gate1.py, test_greenhouse_form.py, test_remote_api.py, test_profile.py, and test_certification.py. Verified ruff check . (All checks passed!), compileall, targeted tests (258 passed, 1 deselected), and full v2 pytest suite (1000 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
