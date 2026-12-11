@@ -623,3 +623,37 @@ def test_material_store_rejects_symlink_sha256_and_corrupt_metadata(tmp_path):
     view = material_view(corrupt_row, detail=True)
     assert view["llm"] == "disabled"
     assert view["facts_used"] == []
+
+
+def test_material_workflow_locks_pending_submission_and_duplicates():
+    from app.material_workflow import approve_pending
+
+    db = memory_db()
+    load_example_profile(db)
+    job = Job(
+        source="greenhouse",
+        external_id="mat-lock-1",
+        title="Bilingual Fraud Analyst",
+        company="Maplebank",
+        location="Ottawa",
+        url="https://boards.greenhouse.io/maplebank/jobs/mat-lock-1",
+        stage=PipelineStage.ready_to_apply.value,
+    )
+    db.add(job)
+    db.flush()
+    app = Application(job_id=job.id, mode="dry_run", stage=PipelineStage.submit_pending.value)
+    db.add(app)
+    db.commit()
+
+    settings = Settings(_env_file=None)
+    with pytest.raises(MaterialsError, match="submit_pending"):
+        generate_for_application(db, settings, app.id, client=None)
+    with pytest.raises(MaterialsError, match="submit_pending"):
+        approve_pending(db, app)
+
+    app.stage = PipelineStage.ready_to_apply.value
+    job.duplicate_of_id = "other-primary-id"
+    db.commit()
+    with pytest.raises(MaterialsError, match="duplicate"):
+        approve_pending(db, app)
+

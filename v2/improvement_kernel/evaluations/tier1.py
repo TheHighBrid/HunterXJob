@@ -14,10 +14,16 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from improvement_kernel.runtime.redactor import SECRET_PATTERNS
+
+_DESIGNATION_KEY_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:cpa|cfa|p\.?eng|bar[_\s]?admitted|security[_\s]?clearance|top[_\s]?secret)(?:[^a-z0-9]|$)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -69,8 +75,8 @@ def check_truth_guard_invariant(run: Any, spans: list[Any]) -> InvariantResult:
                 answers = inp_data.get("answers", {}) if isinstance(inp_data, dict) else {}
                 for k, v in answers.items():
                     val_str = str(v).lower().strip()
-                    k_str = str(k).lower()
-                    if any(c in k_str for c in ("cpa", "cfa", "p.eng", "bar_admitted")) and val_str in ("yes", "true", "1", "i do"):
+                    k_str = str(k)
+                    if _DESIGNATION_KEY_RE.search(k_str) and val_str in ("yes", "true", "1", "i do"):
                         return InvariantResult(
                             invariant_name="truth_guard_invariant",
                             passed=False,

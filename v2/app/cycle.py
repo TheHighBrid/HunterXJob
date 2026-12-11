@@ -37,10 +37,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
-from app.adapter_runtime import detect_platform
+from app.adapter_runtime import platform_for_job
 from app.ai import LocalAI
 from app.backup import create_backup, latest_backup_time
 from app.config import Settings
+from app.credential_store import redact_secrets
 from app.discovery import JobRecord, configured_sources, discover_all, discover_run, upsert_records
 from app.flags import is_enabled, kill_switch_engaged, set_flag, submit_kill_switch_engaged
 from app.job_liveness import CheckContext, Probe, ensure_live, hint_missing_from_feed, run_due_checks
@@ -96,15 +97,24 @@ class CycleLock:
         if not CycleLock._process_lock.acquire(blocking=False):
             return False
         try:
+            if self.path.is_symlink():
+                raise ValueError(f"cycle lock path cannot be a symlink: {self.path}")
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
-            if fcntl is not None:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    os.close(fd)
-                    CycleLock._process_lock.release()
-                    return False
+            if self.path.parent.is_symlink():
+                raise ValueError(f"cycle lock directory cannot be a symlink: {self.path.parent}")
+            open_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(self.path, open_flags, 0o600)
+            try:
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        os.close(fd)
+                        CycleLock._process_lock.release()
+                        return False
+            except BaseException:
+                os.close(fd)
+                raise
             self._fd = fd
             return True
         except BaseException:
@@ -348,12 +358,25 @@ class CycleRunner:
             return _skipped("profile is not ready: " + "; ".join(missing))
         if self.settings.cycle_max_prepare == 0:
             return _skipped("CYCLE_MAX_PREPARE=0")
+        excluded_prepare_app_stages = (
+            PipelineStage.submitted.value,
+            PipelineStage.confirmed.value,
+            PipelineStage.submit_pending.value,
+            PipelineStage.submission_unknown.value,
+            PipelineStage.submission_uncertain.value,
+            PipelineStage.applying.value,
+            PipelineStage.rejected.value,
+            PipelineStage.withdrawn.value,
+            PipelineStage.closed.value,
+            PipelineStage.duplicate.value,
+        )
         has_materials = exists().where(ApplicationMaterial.application_id == Application.id)
         rows_query = (
             select(Application).join(Job)
             .where(
                 Job.stage == PipelineStage.shortlisted.value,
                 Job.duplicate_of_id.is_(None),
+                Application.stage.notin_(excluded_prepare_app_stages),
                 ~has_materials,
             )
             .order_by(Job.final_score.desc().nullslast())
@@ -441,7 +464,7 @@ class CycleRunner:
         application = db.get(Application, application_id)
         platform = ""
         if application is not None:
-            platform = application.job.platform or detect_platform(application.job.url)
+            platform = platform_for_job(application.job)
             if platform and is_circuit_open(db, platform):
                 return {"application_id": application_id, "status": "deferred", "reason": f"circuit_open:{platform}"}
             gate = ensure_live(db, self.settings, application.job, action="dry_run",
@@ -565,8 +588,9 @@ class CycleRunner:
             self.last_backup = {"ok": True, "path": str(result.path), "pruned": len(result.pruned),
                                 "seconds": round(time.monotonic() - started, 2), "at": now.isoformat()}
         except (OSError, RuntimeError) as exc:
-            logger.warning("scheduled backup failed: %s", exc)
-            self.last_backup = {"ok": False, "error": str(exc), "at": now.isoformat()}
+            safe_err = redact_secrets(str(exc))
+            logger.warning("scheduled backup failed: %s", safe_err)
+            self.last_backup = {"ok": False, "error": safe_err, "at": now.isoformat()}
         return self.last_backup
 
     def daily_digest(self, db: Session, now: datetime | None = None) -> dict[str, Any]:

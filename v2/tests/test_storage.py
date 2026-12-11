@@ -232,3 +232,21 @@ def test_backup_replaces_preexisting_partial_symlink_safely(tmp_path):
     result = create_backup(database, backup_dir, retention=2, now=now)
     assert result.path.is_file()
     assert victim.read_text(encoding="utf-8") == "do-not-overwrite"
+
+
+def test_backup_rejects_symlink_database_and_backup_dir(tmp_path):
+    database = _seeded_db(tmp_path)
+    sym_db = tmp_path / "sym.db"
+    sym_db.symlink_to(database)
+    with pytest.raises(BackupError, match="symlink"):
+        create_backup(sym_db, tmp_path / "backups", retention=2)
+
+    real_dir = tmp_path / "real_backups"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "sym_backups"
+    sym_dir.symlink_to(real_dir)
+    with pytest.raises(BackupError, match="symlink"):
+        create_backup(database, sym_dir, retention=2)
+    with pytest.raises(BackupError, match="symlink"):
+        prune_backups(sym_dir, 1)
+

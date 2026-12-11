@@ -49,8 +49,16 @@ GENERATABLE_STAGES = frozenset({
     PipelineStage.ready_to_apply.value, PipelineStage.needs_review.value, PipelineStage.validated.value,
 })
 _LOCKED_APPLICATION_STAGES = frozenset({
-    PipelineStage.submitted.value, PipelineStage.confirmed.value, PipelineStage.submission_uncertain.value,
+    PipelineStage.submitted.value,
+    PipelineStage.confirmed.value,
+    PipelineStage.submit_pending.value,
+    PipelineStage.submission_unknown.value,
+    PipelineStage.submission_uncertain.value,
     PipelineStage.applying.value,
+    PipelineStage.rejected.value,
+    PipelineStage.withdrawn.value,
+    PipelineStage.closed.value,
+    PipelineStage.duplicate.value,
 })
 _USE_SETTINGS: Any = object()
 
@@ -126,8 +134,10 @@ def generate_for_application(db: Session, settings: Settings, application_id: st
     if application is None:
         raise MaterialsError(404, "application not found")
     job = application.job
-    if job.stage not in GENERATABLE_STAGES or application.stage in _LOCKED_APPLICATION_STAGES:
+    if job.stage not in GENERATABLE_STAGES:
         raise MaterialsError(409, f"materials cannot be generated while the job is {job.stage}")
+    if application.stage in _LOCKED_APPLICATION_STAGES:
+        raise MaterialsError(409, f"materials cannot be generated while the application is {application.stage}")
     duplicate = duplicate_guard(db, job, "prepare")
     if duplicate:
         raise MaterialsError(409, duplicate)
@@ -209,6 +219,10 @@ def reject_material(db: Session, material_id: str, note: str = "") -> Applicatio
 
 def approve_pending(db: Session, application: Application) -> list[str]:
     """Approve every pending draft of an application (review-task approval). Returns approved ids."""
+    if application.stage in _LOCKED_APPLICATION_STAGES:
+        raise MaterialsError(409, f"materials are locked while the application is {application.stage}")
+    if application.job is not None and application.job.duplicate_of_id is not None:
+        raise MaterialsError(409, "materials cannot be approved for a duplicate posting")
     rows = pending_drafts(db, application.id)
     for row in rows:
         _check_approvable(db, row)

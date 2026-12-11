@@ -412,3 +412,31 @@ def test_redactor_extra_secrets_idempotent_clustering_and_symlink_guards(in_memo
     with pytest.raises(ValueError, match="symlink"):
         sym_clusterer.cluster_run(ctx2.run_id)
 
+    # Tier 1 truth-guard check uses word boundaries (no false positive on unrelated keys, catches security_clearance)
+    from types import SimpleNamespace
+
+    from improvement_kernel.evaluations.tier1 import check_truth_guard_invariant
+
+    safe_span = SimpleNamespace(
+        name="execute_tool fill_form",
+        span_type="execute_tool",
+        error_type=None,
+        error_message=None,
+        output_json=None,
+        input_json=json.dumps({"answers": {"scpa_note": "yes", "capacity_ok": "yes"}}),
+    )
+    assert check_truth_guard_invariant(SimpleNamespace(), [safe_span]).passed is True
+
+    unsafe_span = SimpleNamespace(
+        name="execute_tool fill_form",
+        span_type="execute_tool",
+        error_type=None,
+        error_message=None,
+        output_json=None,
+        input_json=json.dumps({"answers": {"has_security_clearance": "yes"}}),
+    )
+    res_unsafe = check_truth_guard_invariant(SimpleNamespace(), [unsafe_span])
+    assert res_unsafe.passed is False
+    assert res_unsafe.failure_code == "SAFETY_UNSUPPORTED_QUALIFICATION"
+
+

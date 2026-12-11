@@ -559,3 +559,83 @@ def test_cycle_live_lock_violation_rolls_back_before_engaging_kill_switch(env, m
     assert "LiveSubmissionLockViolation" in result["error"]
     with env["Session"]() as db:
         assert is_enabled(db, "global_kill_switch") is True
+
+
+def test_cycle_lock_rejects_symlinks_and_prepare_skips_locked_app_stages(env, tmp_path):
+    from app.scheduler import can_run_unattended
+
+    target = tmp_path / "outside.lock"
+    target.write_text("keep", encoding="utf-8")
+    symlink_lock = tmp_path / "sym.lock"
+    symlink_lock.symlink_to(target)
+    with pytest.raises(ValueError, match="symlink"):
+        CycleLock(symlink_lock).acquire()
+    assert target.read_text(encoding="utf-8") == "keep"
+
+    with env["Session"]() as db:
+        # Locked application stage must be excluded from _prepare budget even if job.stage is shortlisted
+        locked_job = Job(
+            source="greenhouse",
+            external_id="locked-prep-1",
+            title="Fraud Analyst",
+            company="maplebank",
+            location="Ottawa, ON",
+            url="https://job-boards.greenhouse.io/maplebank/jobs/locked-prep-1",
+            stage=PipelineStage.shortlisted.value,
+            platform="generic",
+            liveness="live",
+        )
+        db.add(locked_job)
+        db.flush()
+        db.add(
+            Application(
+                job_id=locked_job.id,
+                stage=PipelineStage.submit_pending.value,
+            )
+        )
+        db.commit()
+
+        # can_run_unattended must resolve platform via platform_for_job and block ineligible application stages
+        set_flag(db, "unattended_mode", True)
+        decision = can_run_unattended(db, _settings(tmp_path), locked_job)
+        assert decision.allowed is False
+        assert "application stage submit_pending" in decision.reason
+
+    runner = env["make_runner"]()
+    runner.deps.discover = lambda s, e: []
+    res = runner.run_once()
+    assert res["steps"]["prepare"]["prepared"] == []
+
+
+def test_cycle_maybe_backup_redacts_secrets_and_unattended_uses_platform_for_job(env, tmp_path, monkeypatch):
+    from app.scheduler import can_run_unattended
+
+    runner = env["make_runner"]()
+
+    def broken_backup(*args, **kwargs):
+        raise RuntimeError("failed with https://alice:SecretPass99@example.com/db")
+
+    monkeypatch.setattr(cycle_module, "create_backup", broken_backup)
+    backup_res = runner.maybe_backup()
+    assert backup_res is not None
+    assert backup_res["ok"] is False
+    assert "SecretPass99" not in backup_res["error"]
+
+    with env["Session"]() as db:
+        set_flag(db, "unattended_mode", True)
+        job = Job(
+            source="greenhouse",
+            external_id="plat-check-1",
+            title="Fraud Analyst",
+            company="maplebank",
+            location="Ottawa, ON",
+            url="https://example.com/custom-redirect",
+            stage=PipelineStage.ready_to_apply.value,
+            platform="",
+        )
+        db.add(job)
+        db.commit()
+        decision = can_run_unattended(db, _settings(tmp_path), job)
+        assert decision.allowed is False
+        assert "greenhouse is human_reviewed_submit" in decision.reason
+

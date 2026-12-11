@@ -50,6 +50,8 @@ def prune_backups(backup_dir: Path, retention: int) -> list[Path]:
     """Delete the oldest backups so that at most ``retention`` remain."""
     if retention < 1:
         raise BackupError("retention must be at least 1")
+    if backup_dir.expanduser().is_symlink():
+        raise BackupError("backup directory cannot be a symlink")
     backups = list_backups(backup_dir)
     doomed = backups[: max(0, len(backups) - retention)]
     for path in doomed:
@@ -59,10 +61,16 @@ def prune_backups(backup_dir: Path, retention: int) -> list[Path]:
 
 def create_backup(database: Path, backup_dir: Path, retention: int, now: datetime | None = None) -> BackupResult:
     """Copy ``database`` to ``backup_dir`` and prune old copies."""
-    database = database.expanduser().resolve()
+    expanded_db = database.expanduser()
+    if expanded_db.is_symlink():
+        raise BackupError(f"database path cannot be a symlink: {expanded_db}")
+    database = expanded_db.resolve()
     if not database.is_file():
         raise BackupError(f"database not found: {database}")
-    backup_dir = backup_dir.expanduser().resolve()
+    expanded_dir = backup_dir.expanduser()
+    if expanded_dir.is_symlink():
+        raise BackupError(f"backup directory cannot be a symlink: {expanded_dir}")
+    backup_dir = expanded_dir.resolve()
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%S%fZ")
     target = backup_dir / f"{BACKUP_PREFIX}{stamp}{BACKUP_SUFFIX}"

@@ -44,13 +44,22 @@ _NEGATIVE_CONFIRMATION_MARKERS = (
     "confirmation uncertain",
     "not submitted",
     "not been submitted",
+    "not received",
+    "not been received",
     "unable to submit",
+    "unable to confirm",
+    "could not submit",
+    "could not confirm",
     "failed to submit",
     "submission failed",
+    "submission error",
+    "error submitting",
     "error verifying your application",
     "flagged as possible spam",
     "submit your application again",
     "please fix the errors",
+    "n'a pas été soumise",
+    "n'a pas été reçue",
 )
 
 
@@ -118,10 +127,10 @@ def evidence_is_sufficient(*, confirmation_text: str | None, candidate_id: str |
     text = (confirmation_text or "").lower()
     if (candidate_id or "").strip():
         return True
-    if is_confirmation_url(final_url):
-        return True
     if has_negative_confirmation_signal(text):
         return False
+    if is_confirmation_url(final_url):
+        return True
     return any(marker in text for marker in CONFIRMATION_MARKERS)
 
 

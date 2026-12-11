@@ -16,7 +16,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.adapter_runtime import ADAPTER_CATALOG, detect_platform
+from app.adapter_runtime import ADAPTER_CATALOG, platform_for_job
 from app.config import Settings
 from app.credential_store import redact_mapping, redact_secrets
 from app.dedup import duplicate_guard
@@ -175,9 +175,17 @@ def can_run_unattended(db: Session, settings: Settings, job: Job | None = None, 
             return SchedulerDecision(False, "duplicate posting")
         if job.stage in _UNATTENDED_INELIGIBLE_STAGES:
             return SchedulerDecision(False, f"job stage {job.stage} is not eligible")
+        ineligible_app = db.execute(
+            select(Application.stage).where(
+                Application.job_id == job.id,
+                Application.stage.in_(_UNATTENDED_INELIGIBLE_STAGES),
+            )
+        ).first()
+        if ineligible_app is not None:
+            return SchedulerDecision(False, f"application stage {ineligible_app[0]} is not eligible")
         if is_company_blacklisted(settings, job.company):
             return SchedulerDecision(False, "employer excluded")
-        platform = job.platform or detect_platform(job.url)
+        platform = platform_for_job(job)
         info = ADAPTER_CATALOG.get(platform)
         if info is None:
             return SchedulerDecision(False, "unknown platform")

@@ -404,3 +404,31 @@ def test_state_machine_rejects_unknown_stages_and_review_queue_protects_terminal
     assert task2.id == task.id
     assert task2.detail == "Updated detail"
     assert db.query(ReviewTask).count() == 1
+
+
+def test_evidence_negative_markers_override_confirmation_url_without_candidate_id():
+    assert (
+        evidence_is_sufficient(
+            confirmation_text="Unable to confirm your application; please fix the errors.",
+            candidate_id=None,
+            final_url="https://jobs.example.com/apply/confirmation",
+        )
+        is False
+    )
+    assert (
+        evidence_is_sufficient(
+            confirmation_text="Votre candidature n'a pas été reçue.",
+            candidate_id=None,
+            final_url="https://jobs.example.com/apply/submitted",
+        )
+        is False
+    )
+    assert (
+        evidence_is_sufficient(
+            confirmation_text="Could not submit application due to server error.",
+            candidate_id=None,
+            final_url=None,
+        )
+        is False
+    )
+
