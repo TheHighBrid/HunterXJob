@@ -593,9 +593,16 @@ def get_certification_dossier() -> dict[str, object]:
 
     from app.certification_system import DEFAULT_DOSSIER_PATH, build_certification_dossier
 
-    if DEFAULT_DOSSIER_PATH.exists() and not DEFAULT_DOSSIER_PATH.is_symlink():
+    if (
+        DEFAULT_DOSSIER_PATH.is_file()
+        and not DEFAULT_DOSSIER_PATH.is_symlink()
+        and not DEFAULT_DOSSIER_PATH.parent.is_symlink()
+    ):
         try:
-            return json.loads(DEFAULT_DOSSIER_PATH.read_text(encoding="utf-8"))
+            if DEFAULT_DOSSIER_PATH.stat().st_size <= 5_000_000:
+                parsed = json.loads(DEFAULT_DOSSIER_PATH.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    return parsed
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             logger.debug("Failed to read cached certification dossier: %s", exc)
     return build_certification_dossier(output_path=None)
@@ -856,6 +863,7 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
     from datetime import UTC, datetime
 
     from app.certification_system import build_certification_dossier
+    from app.diagnostics import scrub_pii
     from app.flags import snapshot as flags_snapshot
     from app.models import Job, ReviewTask
     from app.profile import verified_profile
@@ -879,7 +887,11 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
     profile = verified_profile(db)
     try:
         db_path = getattr(current, "database_file", None) or getattr(current, "database_path", None) or "./data/hunterxjob-v2.db"
-        dossier = build_certification_dossier(db_path=db_path, output_path=None)
+        dossier = build_certification_dossier(
+            db_path=db_path,
+            output_path=None,
+            allow_live_submission=current.allow_live_submission,
+        )
         dossier_summary = {
             "status": dossier.get("overall_certification_status"),
             "total_verified_submissions": dossier.get("evidence_ledger", {}).get("total_verified_submissions", 0),
@@ -887,7 +899,7 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
             "milestones": {k: v.get("passed") for k, v in (dossier.get("milestones") or {}).items()},
         }
     except Exception as exc:  # noqa: BLE001
-        dossier_summary = {"status": "unavailable", "error": str(exc)}
+        dossier_summary = {"status": "unavailable", "error": scrub_pii(f"{type(exc).__name__}: {exc}")[:200]}
 
     return {
         "timestamp": datetime.now(UTC).isoformat(),

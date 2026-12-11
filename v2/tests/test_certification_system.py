@@ -116,3 +116,95 @@ def test_safety_invariants_fail_closed_on_tampered_evidence():
     # Gate 2 must fail closed
     assert milestones["gate2"].passed is False
     assert "concrete_confirmation_signals_present" in milestones["gate2"].blockers
+    assert milestones["gate2"].checks["zero_false_positive_submissions"] is False
+
+
+def test_certification_dossier_truthful_empty_and_fail_closed_checks(tmp_path):
+    import sqlite3
+
+    # Empty DB must never fabricate live_verified platforms or allow_real_application_submit=True
+    empty_db = tmp_path / "empty.db"
+    con = sqlite3.connect(empty_db)
+    con.execute("CREATE TABLE jobs (id TEXT, company TEXT, title TEXT, platform TEXT, url TEXT, stage TEXT, updated_at TEXT)")
+    con.execute("CREATE TABLE pipeline_events (job_id TEXT, to_stage TEXT, payload_json TEXT, created_at TEXT)")
+    con.commit()
+    con.close()
+
+    dossier = build_certification_dossier(
+        db_path=empty_db,
+        output_path=None,
+        allow_live_submission=False,
+    )
+    assert dossier["overall_certification_status"] == "IN_PROGRESS"
+    assert dossier["coverage_matrix"]["ashby"]["live_verified"] is False
+    assert dossier["coverage_matrix"]["greenhouse"]["live_verified"] is False
+    assert dossier["safety_invariants"]["allow_real_application_submit"] is False
+    assert dossier["safety_invariants"]["false_submitted_records"] == 0
+    assert dossier["evidence_ledger"]["total_verified_submissions"] == 0
+    assert isinstance(dossier["dossier_digest"], str) and len(dossier["dossier_digest"]) == 64
+
+    # Negative confirmation signal, non-dict payload, and malformed sha256 fail closed
+    con = sqlite3.connect(empty_db)
+    con.execute(
+        "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("job-1", "Acme", "Analyst", "greenhouse", "https://boards.greenhouse.io/acme/jobs/1", "submitted", "2026-10-25T00:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO pipeline_events VALUES (?, ?, ?, ?)",
+        ("job-1", "submitted", json.dumps({"receipt": "Thank you for applying, however your application was not submitted", "sha256": "not-hex"}), "2026-10-25T00:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("job-2", "Beta", "Analyst", "ashby", "https://jobs.ashbyhq.com/beta/2", "submitted", "2026-10-25T00:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO pipeline_events VALUES (?, ?, ?, ?)",
+        ("job-2", "submitted", json.dumps(["not-a-dict"]), "2026-10-25T00:00:00Z"),
+    )
+    con.commit()
+    con.close()
+
+    dossier2 = build_certification_dossier(db_path=empty_db, output_path=None, allow_live_submission=False)
+    assert dossier2["safety_invariants"]["credited_real_submissions"] == 0
+    assert dossier2["safety_invariants"]["false_submitted_records"] == 2
+    assert dossier2["coverage_matrix"]["greenhouse"]["live_verified"] is False
+    assert dossier2["coverage_matrix"]["ashby"]["live_verified"] is False
+    assert dossier2["milestones"]["gate2"]["checks"]["zero_false_positive_submissions"] is False
+
+    # Symlinked DB and symlinked output target are rejected
+    symlink_db = tmp_path / "link.db"
+    symlink_db.symlink_to(empty_db)
+    with pytest.raises(ValueError, match="symlink"):
+        EvidenceLedger(symlink_db).extract_submitted_evidence()
+
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    link_out = tmp_path / "dossier_link.json"
+    link_out.symlink_to(outside)
+    with pytest.raises(ValueError, match="symlink"):
+        build_certification_dossier(db_path=empty_db, output_path=link_out, allow_live_submission=False)
+
+
+def test_evaluate_milestones_caps_score_and_validates_bounds():
+    records = [
+        SubmissionEvidenceRecord(
+            job_id=f"j-{i}",
+            company="SingleCo",
+            title="Analyst",
+            platform="ashby",
+            url=f"https://jobs.ashbyhq.com/single/{i}",
+            submitted_at="2026-10-25T00:00:00Z",
+            receipt_text="Thank you for applying",
+            receipt_sha256="a" * 64,
+            is_concrete_confirmation=True,
+            evidence_snapshot_hash="b" * 64,
+        )
+        for i in range(6)
+    ]
+    milestones = evaluate_milestones(records, min_live_submissions=5)
+    assert milestones["gate2"].passed is False
+    assert "multi_employer_coverage_verified" in milestones["gate2"].blockers
+    assert milestones["gate2"].score < 100.0
+
+    with pytest.raises(ValueError, match="min_live_submissions"):
+        evaluate_milestones(records, min_live_submissions=0)

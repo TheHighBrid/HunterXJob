@@ -417,3 +417,102 @@ def test_extension_engine_blocks_third_party_fuzzy_consent_and_out_of_order_answ
     """
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
     assert proc.returncode == 0, f"Node engine hardening test failed:\n{proc.stderr}\n{proc.stdout}"
+
+
+def test_cli_extension_sync_and_build_enforce_sensitive_filtering_and_symlink_guards(tmp_path):
+    import stat
+    import zipfile
+
+    from app.cli_extension import _build_extension_zip, _sync_extension_data
+    from app.db import make_engine
+    from app.migrations import run_migrations
+    from app.models import AnswerPolicy
+
+    db_path = tmp_path / "ext_test.db"
+    eng = make_engine(f"sqlite:///{db_path}")
+    run_migrations(eng)
+    Session = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
+    with Session() as db:
+        db.add(
+            ProfileFact(
+                key="contact:email",
+                category="contact",
+                source="manual",
+                provenance="test",
+                verified=True,
+                data_json=json.dumps({"field": "email", "value": "alex@example.com"}),
+            )
+        )
+        db.add(
+            AnswerPolicy(
+                key="notice_period",
+                value="Immediately",
+                scope="global",
+                source="user",
+                confidence=1.0,
+                sensitive=False,
+            )
+        )
+        db.add(
+            AnswerPolicy(
+                key="salary_expectation",
+                value="90000",
+                scope="global",
+                source="user",
+                confidence=1.0,
+                sensitive=True,
+            )
+        )
+        db.add(
+            AnswerPolicy(
+                key="citizenship",
+                value="Canadian Citizen",
+                scope="global",
+                source="user",
+                confidence=1.0,
+                sensitive=False,
+                sensitivity_level="high",
+            )
+        )
+        db.commit()
+    eng.dispose()
+
+    ext_dir = tmp_path / "extension"
+    ext_dir.mkdir()
+    (ext_dir / "manifest.json").write_text('{"manifest_version": 3}', encoding="utf-8")
+
+    # Default sync excludes sensitive/high-sensitivity policies and writes 0o600 files
+    summary = _sync_extension_data(db_path=db_path, ext_dir=ext_dir, include_sensitive=False)
+    assert summary == {"facts": 1, "policies": 1, "skipped_sensitive": 2}
+    vault_file = ext_dir / "data" / "default_vault.json"
+    profile_file = ext_dir / "data" / "default_profile.json"
+    assert stat.S_IMODE(vault_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(profile_file.stat().st_mode) == 0o600
+    vault_data = json.loads(vault_file.read_text(encoding="utf-8"))
+    assert "notice_period" in vault_data
+    assert "salary_expectation" not in vault_data
+    assert "citizenship" not in vault_data
+
+    # Packaging skips symlinks and omits data/default_profile.json by default
+    outside = tmp_path / "secret.txt"
+    outside.write_text("leaked", encoding="utf-8")
+    (ext_dir / "evil_link.txt").symlink_to(outside)
+    releases_dir = tmp_path / "releases"
+    zip_path = _build_extension_zip(ext_dir=ext_dir, releases_dir=releases_dir, include_profile=False)
+    with zipfile.ZipFile(zip_path) as zf:
+        names = set(zf.namelist())
+        assert "manifest.json" in names
+        assert "data/default_vault.json" in names
+        assert "data/default_profile.json" not in names
+        assert "evil_link.txt" not in names
+
+    # Symlinked db_path and symlinked output targets are refused
+    link_db = tmp_path / "link.db"
+    link_db.symlink_to(db_path)
+    with pytest.raises(ValueError, match="symlink"):
+        _sync_extension_data(db_path=link_db, ext_dir=ext_dir)
+
+    vault_file.unlink()
+    vault_file.symlink_to(outside)
+    with pytest.raises(ValueError, match="symlink"):
+        _sync_extension_data(db_path=db_path, ext_dir=ext_dir)

@@ -103,3 +103,38 @@ def test_insufficient_data_status(db_session):
     assert "smartrecruiters" in health
     # Only 1 attempt -> insufficient data
     assert health["smartrecruiters"].health_status == "insufficient_data"
+
+
+def test_scrub_pii_redacts_urls_headers_provider_tokens_and_ids():
+    raw = (
+        "POST https://alice:SecretPass99@jobs.example.com/apply failed\n"
+        "Authorization: CustomScheme tok_12345\n"
+        "Cookie: sid=deadbeef9876\n"
+        "X-API-Key: hunterx-secret-api-key-9999\n"
+        "password='MySecretPassword!1' token=tok_abc_12345\n"
+        "leaked key sk-proj1234567890abcdef1234 and ghp_1234567890abcdefghij123456\n"
+        "SIN 123-456-789"
+    )
+    scrubbed = scrub_pii(raw)
+    for leaked in (
+        "SecretPass99",
+        "tok_12345",
+        "deadbeef9876",
+        "hunterx-secret-api-key-9999",
+        "MySecretPassword!1",
+        "tok_abc_12345",
+        "sk-proj1234567890abcdef1234",
+        "ghp_1234567890abcdefghij123456",
+        "123-456-789",
+    ):
+        assert leaked not in scrubbed
+    assert "[REDACTED_CREDENTIALS]" in scrubbed
+    assert "[REDACTED_HEADER]" in scrubbed
+    assert "[REDACTED_SECRET]" in scrubbed
+    assert "[REDACTED_TOKEN]" in scrubbed
+    assert "[REDACTED_ID]" in scrubbed
+
+    # Non-string errors do not crash classify_failure
+    rec = classify_failure(None, platform="greenhouse")
+    assert rec.category is FailureCategory.UNEXPECTED_PLATFORM_BEHAVIOUR
+    assert rec.scrubbed_detail == ""

@@ -35,21 +35,44 @@ class FailureCategory(str, Enum):
     UNEXPECTED_PLATFORM_BEHAVIOUR = "unexpected_platform_behaviour"
 
 
-# PII scrubbing patterns
+# PII & secret scrubbing patterns
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")
+_URL_USERINFO_RE = re.compile(r"(https?://)([^/\s:@]+:[^/\s@]+)@", re.IGNORECASE)
 _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
-_API_KEY_RE = re.compile(r"(?:api[_-]?key|token|secret)[=:\s]+[A-Za-z0-9_\-]{16,}", re.IGNORECASE)
+_API_KEY_RE = re.compile(
+    r"(?:api[_-]?key|apikey)\s*[=:]\s*['\"]?([^\s'\",;]{4,})['\"]?",
+    re.IGNORECASE,
+)
+_SECRET_KV_RE = re.compile(
+    r"(password|passwd|secret|token|client_secret|access_token|refresh_token)\s*[=:]\s*['\"]?([^\s'\",;]{4,})['\"]?",
+    re.IGNORECASE,
+)
+_HEADER_SECRET_RE = re.compile(
+    r"(?im)^(\s*(?:authorization|x-api-key|cookie|set-cookie)\s*:\s*)(.+)$",
+)
+_PROVIDER_TOKEN_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIzaSy[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b"
+)
+_SSN_SIN_RE = re.compile(r"\b(?:\d{3}[-\s]\d{3}[-\s]\d{3}|\d{3}[-\s]\d{2}[-\s]\d{4})\b")
 
 
-def scrub_pii(text: str) -> str:
+def scrub_pii(text: Any) -> str:
     """Scrub candidate PII and credentials from error logs and diagnostic evidence."""
-    if not text:
+    if text is None:
         return ""
-    scrubbed = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
-    scrubbed = _PHONE_RE.sub("[REDACTED_PHONE]", scrubbed)
+    scrubbed = str(text)
+    if not scrubbed:
+        return ""
+    scrubbed = _URL_USERINFO_RE.sub(r"\1[REDACTED_CREDENTIALS]@", scrubbed)
     scrubbed = _BEARER_RE.sub("Bearer [REDACTED_TOKEN]", scrubbed)
     scrubbed = _API_KEY_RE.sub("api_key=[REDACTED_KEY]", scrubbed)
+    scrubbed = _SECRET_KV_RE.sub(r"\1=[REDACTED_SECRET]", scrubbed)
+    scrubbed = _HEADER_SECRET_RE.sub(r"\1[REDACTED_HEADER]", scrubbed)
+    scrubbed = _PROVIDER_TOKEN_RE.sub("[REDACTED_TOKEN]", scrubbed)
+    scrubbed = _EMAIL_RE.sub("[REDACTED_EMAIL]", scrubbed)
+    scrubbed = _PHONE_RE.sub("[REDACTED_PHONE]", scrubbed)
+    scrubbed = _SSN_SIN_RE.sub("[REDACTED_ID]", scrubbed)
     return scrubbed
 
 
@@ -73,7 +96,7 @@ class DiagnosticRecord:
 
 
 def classify_failure(
-    raw_error: str,
+    raw_error: Any,
     *,
     platform: str = "generic",
     adapter_version: str = "2.0.0",
@@ -81,8 +104,9 @@ def classify_failure(
     http_status: int | None = None,
 ) -> DiagnosticRecord:
     """Classify a raw error message or exception into the standardized taxonomy."""
-    error_lower = (raw_error or "").lower()
-    clean_error = scrub_pii(raw_error)
+    raw_text = "" if raw_error is None else str(raw_error)
+    error_lower = raw_text.lower()
+    clean_error = scrub_pii(raw_text)
 
     # 1. CAPTCHA & Bot challenges
     if any(k in error_lower for k in ("captcha", "datadome", "cloudflare", "turnstile", "anti-bot", "challenge")):

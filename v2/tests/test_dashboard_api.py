@@ -54,14 +54,25 @@ def test_dashboard_renders_html(client_env):
     assert "Scotiabank, BMO, RBC, TD, Melato" not in response.text
 
 
-def test_certification_dossier_endpoint(client_env):
+def test_certification_dossier_endpoint(client_env, monkeypatch, tmp_path):
+    from app import certification_system
+
+    # Even if cached dossier path is a symlink, endpoint ignores it and builds truthful dossier
+    outside = tmp_path / "forged_dossier.json"
+    outside.write_text('{"overall_certification_status": "CERTIFIED", "forged": true}', encoding="utf-8")
+    symlink_dossier = tmp_path / "dossier_link.json"
+    symlink_dossier.symlink_to(outside)
+    monkeypatch.setattr(certification_system, "DEFAULT_DOSSIER_PATH", symlink_dossier)
+
     response = client_env.get("/api/certification/dossier", headers=HEADERS)
     assert response.status_code == 200
     data = response.json()
+    assert "forged" not in data
     assert "evidence_ledger" in data
     assert "coverage_matrix" in data
     assert "milestones" in data
     assert data["candidate"] == "Mohamed Alem"
+    assert isinstance(data.get("dossier_digest"), str) and len(data["dossier_digest"]) == 64
     ledger = data["evidence_ledger"]
     assert isinstance(ledger["records"], list)
     assert ledger["total_verified_submissions"] == len(ledger["records"])
@@ -141,7 +152,9 @@ def test_job_artifacts_endpoints(client_env, tmp_path):
     assert client_env.get("/api/jobs/../artifacts/post_submit.png", headers=HEADERS).status_code in (400, 404)
 
 
-def test_export_system_diagnostics(client_env):
+def test_export_system_diagnostics(client_env, monkeypatch):
+    from app import certification_system
+
     res = client_env.get("/api/diagnostics/export", headers=HEADERS)
     assert res.status_code == 200
     data = res.json()
@@ -152,6 +165,20 @@ def test_export_system_diagnostics(client_env):
     assert "profile" in data
     assert "certification_dossier_summary" in data
     assert data["posture"]["live_submission_locked"] is True
+    assert isinstance(data["certification_dossier_summary"].get("dossier_digest"), str)
+    assert len(data["certification_dossier_summary"]["dossier_digest"]) == 64
+
+    # Error messages in dossier summary must be PII-scrubbed
+    def boom(**kwargs):
+        raise RuntimeError("DB failure for mohamed@example.com with sk-1234567890abcdef1234")
+
+    monkeypatch.setattr(certification_system, "build_certification_dossier", boom)
+    res_err = client_env.get("/api/diagnostics/export", headers=HEADERS)
+    assert res_err.status_code == 200
+    err_summary = res_err.json()["certification_dossier_summary"]
+    assert err_summary["status"] == "unavailable"
+    assert "mohamed@example.com" not in err_summary["error"]
+    assert "sk-1234567890abcdef1234" not in err_summary["error"]
 
 
 def test_answers_crud_endpoints(client_env):

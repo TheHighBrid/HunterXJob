@@ -58,9 +58,28 @@ def test_match_portal_for_url_uses_parsed_hostname_and_blocks_spoofs():
     ):
         assert match_portal_for_url(spoof) is None
 
-    # Company fallback still resolves official employers
+    # Company fallback still resolves official employers without substring false positives
     assert match_portal_for_url("https://custom.example/apply", company="TD Bank").portal_key == "td"
     assert match_portal_for_url("https://custom.example/apply", company="rbc").portal_key == "rbc"
+    assert match_portal_for_url("https://custom.example/apply", company="Visa Inc.").portal_key == "visa"
+    assert match_portal_for_url("https://custom.example/apply", company="Advising Corp") is None
+    assert match_portal_for_url("https://custom.example/apply", company="Provisional Bank") is None
+
+    # Path-prefix and Workday subdomain boundaries must be strict
+    assert match_portal_for_url("https://www.bankofcanada.ca/careers/posting-1").portal_key == "bank_of_canada"
+    assert match_portal_for_url("https://www.bankofcanada.ca/careers-evil/posting-1") is None
+    assert match_portal_for_url("https://rbc.evil.wd3.myworkdayjobs.com/RBC/job/1") is None
+    assert match_portal_for_url("javascript://jobs.rbc.com/apply") is None
+
+
+def test_adapter_runtime_url_safety_guards():
+    from app.adapter_runtime import detect_platform, greenhouse_board_url
+
+    assert detect_platform("javascript://boards.greenhouse.io/acme/jobs/1") == "generic"
+    assert detect_platform("file://acme.wd3.myworkdayjobs.com/job/1") == "generic"
+    assert greenhouse_board_url("acme", "123") == "https://boards.greenhouse.io/acme/jobs/123"
+    with pytest.raises(ValueError, match="non-empty"):
+        greenhouse_board_url("../..", "")
 
 
 # ------------------------------------------------------------------ targeting salary floor

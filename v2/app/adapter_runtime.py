@@ -27,6 +27,8 @@ def detect_platform(url: str) -> str:
     if raw_url.lower().startswith("mailto:"):
         return "email"
     parsed = urlparse(raw_url)
+    if parsed.scheme and parsed.scheme.lower() not in {"http", "https"}:
+        return "generic"
     host = (parsed.hostname or "").lower().rstrip(".")
     path = parsed.path.lower()
     query = parsed.query.lower()
@@ -357,4 +359,6 @@ def plan_for_html(html: str, vault: AnswerVault) -> tuple[str | None, FillPlan]:
 def greenhouse_board_url(token: str, job_id: str) -> str:
     token = re.sub(r"[^A-Za-z0-9_-]", "", token)
     job_id = re.sub(r"[^0-9A-Za-z_-]", "", job_id)
+    if not token or not job_id:
+        raise ValueError("Greenhouse token and job_id must be non-empty")
     return f"https://boards.greenhouse.io/{token}/jobs/{job_id}"

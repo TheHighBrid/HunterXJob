@@ -5,6 +5,7 @@ and credential enrollment can reuse shared workflows.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -276,7 +277,8 @@ def match_portal_for_url(url: str, company: str = "") -> PortalMapping | None:
     lower_url = (url or "").strip().lower()
     lower_company = (company or "").strip().lower()
     parsed = urlsplit(lower_url) if lower_url else None
-    hostname = (parsed.hostname or "").lower().rstrip(".") if parsed else ""
+    scheme = (parsed.scheme or "").lower() if parsed else ""
+    hostname = (parsed.hostname or "").lower().rstrip(".") if (parsed and scheme in {"", "http", "https"}) else ""
     req_path = parsed.path or "/" if parsed else "/"
 
     if hostname:
@@ -287,14 +289,21 @@ def match_portal_for_url(url: str, company: str = "") -> PortalMapping | None:
             if (
                 host
                 and (hostname == host or hostname.endswith(f".{host}"))
-                and (not mapping_path or req_path.startswith(mapping_path))
+                and (
+                    not mapping_path
+                    or req_path == mapping_path
+                    or req_path.startswith(f"{mapping_path}/")
+                )
             ):
                 return mapping
             tenant = str(mapping.ats_config.get("tenant") or "").lower()
-            if tenant and hostname.endswith(".myworkdayjobs.com") and hostname.startswith(f"{tenant}."):
+            if tenant and re.fullmatch(rf"{re.escape(tenant)}\.(?:wd\d+\.)?myworkdayjobs\.com", hostname):
                 return mapping
     for key, mapping in ALL_PORTAL_MAPPINGS.items():
-        if lower_company and (key == lower_company or mapping.portal_name.lower() in lower_company):
+        if not lower_company:
+            continue
+        portal_name = mapping.portal_name.lower()
+        if key == lower_company or re.search(rf"(?<![a-z0-9]){re.escape(portal_name)}(?![a-z0-9])", lower_company):
             return mapping
     return None
 
