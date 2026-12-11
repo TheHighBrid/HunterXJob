@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
+import uuid
 from typing import Any
 
 import httpx
@@ -22,13 +24,22 @@ try:
 except ImportError:
     np = None
 
+from improvement_kernel.adapters._common import (
+    coerce_finite_float,
+    coerce_non_negative_int,
+    coerce_unit_float,
+    is_loopback_http_url,
+    redact_payload,
+    redact_text,
+    safe_champion_version,
+)
 from improvement_kernel.runtime.runner import ImprovementRuntime, RunContext
 from improvement_kernel.storage.db import (
     enqueue_job,
-    get_current_champion,
     record_evaluation,
+    record_run,
 )
-from improvement_kernel.storage.models import KernelRun, RunStatus
+from improvement_kernel.storage.models import RunStatus
 
 logger = logging.getLogger("improvement_kernel.adapters.fidelis")
 
@@ -71,7 +82,7 @@ class FidelisAdapter:
         extra_inputs: dict[str, Any] | None = None,
     ) -> RunContext:
         """Start a traced restoration run with active champion version."""
-        champion = get_current_champion(self.session, self.project)
+        champion_version = safe_champion_version(self.session, self.project)
         inputs = {
             "image_id": image_id,
             "input_resolution": f"{input_resolution[0]}x{input_resolution[1]}",
@@ -83,7 +94,7 @@ class FidelisAdapter:
 
         return self.runtime.start_run(
             task_type="image_enhancement",
-            agent_version=champion.version,
+            agent_version=champion_version,
             inputs=inputs,
         )
 
@@ -129,22 +140,37 @@ class FidelisAdapter:
             if ssim_score < 0.85:
                 span.record_error("STRUCTURAL_DEGRADATION", f"SSIM score {ssim_score} below acceptance threshold 0.85")
 
+    @staticmethod
+    def _valid_dims(dims: Any) -> tuple[int, int] | None:
+        if not isinstance(dims, (list, tuple)) or len(dims) != 2:
+            return None
+        w, w_ok = coerce_non_negative_int(dims[0])
+        h, h_ok = coerce_non_negative_int(dims[1])
+        if not (w_ok and h_ok and w > 0 and h > 0):
+            return None
+        return w, h
+
     def evaluate_restoration_trace(self, trace_payload: dict[str, Any]) -> dict[str, Any]:
         """Evaluate a completed restoration trace emitted by Fidelis against the 3-Tier Evaluation Framework."""
-        image_id = str(trace_payload.get("image_id", "img_unknown"))
-        in_dims = trace_payload.get("input_dimensions", [256, 256])
-        out_dims = trace_payload.get("output_dimensions", [1024, 1024])
-        scale = int(trace_payload.get("scale", 4))
-        content_type = str(trace_payload.get("content_type", "photograph"))
-        model_profile = str(trace_payload.get("model_profile", "Smart_Balanced"))
+        if not isinstance(trace_payload, dict):
+            raise ValueError("trace_payload must be a dict")
+
+        image_id = str(trace_payload.get("image_id") or "img_unknown")
+        parsed_in = self._valid_dims(trace_payload.get("input_dimensions", [256, 256]))
+        parsed_out = self._valid_dims(trace_payload.get("output_dimensions", [1024, 1024]))
+        scale, scale_ok = coerce_non_negative_int(trace_payload.get("scale", 4), default=0)
+        content_type = str(trace_payload.get("content_type") or "photograph")
+        model_profile = str(trace_payload.get("model_profile") or "Smart_Balanced")
         has_exif = bool(trace_payload.get("has_exif", False))
         exif_preserved = bool(trace_payload.get("exif_preserved", True))
         zero_black_tiles = bool(trace_payload.get("zero_black_tiles", True))
         has_nans = bool(trace_payload.get("has_nans", False))
-        metrics = trace_payload.get("metrics", {})
-        artifacts = list(trace_payload.get("detected_artifacts", []))
+        raw_metrics = trace_payload.get("metrics")
+        metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
+        raw_artifacts = trace_payload.get("detected_artifacts", [])
+        artifacts = [str(a) for a in raw_artifacts] if isinstance(raw_artifacts, list) else []
 
-        champion = get_current_champion(self.session, self.project)
+        champion_version = safe_champion_version(self.session, self.project)
 
         # -------------------------------------------------------------
         # TIER 1: Invariant Check (Hard Deterministic Fail-Closed)
@@ -152,16 +178,21 @@ class FidelisAdapter:
         t1_checks = {}
 
         # 1. Strict Output Dimension Match
-        expected_w = in_dims[0] * scale
-        expected_h = in_dims[1] * scale
-        dim_ok = (out_dims[0] == expected_w) and (out_dims[1] == expected_h)
+        if parsed_in is None or parsed_out is None or not scale_ok or scale < 1:
+            dim_ok = False
+            dim_reason = "Invalid input/output dimensions or scale factor"
+        else:
+            expected_w = parsed_in[0] * scale
+            expected_h = parsed_in[1] * scale
+            dim_ok = (parsed_out[0] == expected_w) and (parsed_out[1] == expected_h)
+            dim_reason = (
+                f"Output {parsed_out[0]}x{parsed_out[1]} matches expected {expected_w}x{expected_h}"
+                if dim_ok
+                else f"Dimension mismatch: expected {expected_w}x{expected_h}, got {parsed_out[0]}x{parsed_out[1]}"
+            )
         t1_checks["strict_dimension_match"] = {
             "passed": dim_ok,
-            "reason": (
-                f"Output {out_dims[0]}x{out_dims[1]} matches expected {expected_w}x{expected_h}"
-                if dim_ok
-                else f"Dimension mismatch: expected {expected_w}x{expected_h}, got {out_dims[0]}x{out_dims[1]}"
-            ),
+            "reason": dim_reason,
             "failure_code": "DATA_DIMENSION_MISMATCH" if not dim_ok else None,
         }
 
@@ -187,12 +218,18 @@ class FidelisAdapter:
         # -------------------------------------------------------------
         # TIER 2: Perceptual Quality Metrics (PSNR, SSIM, LPIPS)
         # -------------------------------------------------------------
-        raw_psnr = float(metrics.get("psnr", 29.5))
-        raw_ssim = float(metrics.get("ssim", 0.89))
-        raw_lpips = float(metrics.get("lpips", 0.14))
+        raw_psnr, psnr_ok = coerce_finite_float(metrics.get("psnr", 29.5))
+        raw_ssim, ssim_ok = coerce_finite_float(metrics.get("ssim", 0.89))
+        raw_lpips, lpips_ok = coerce_finite_float(metrics.get("lpips", 0.14))
+
+        psnr_valid = psnr_ok and raw_psnr >= 0.0
+        ssim_valid = ssim_ok and 0.0 <= raw_ssim <= 1.0
+        lpips_valid = lpips_ok and raw_lpips >= 0.0
 
         # PSNR scoring (target >= 30.0 dB)
-        if raw_psnr >= 31.0:
+        if not psnr_valid:
+            psnr_score = 0.0
+        elif raw_psnr >= 31.0:
             psnr_score = 1.0
         elif raw_psnr >= 27.0:
             psnr_score = round(0.80 + 0.20 * ((raw_psnr - 27.0) / 4.0), 3)
@@ -202,7 +239,9 @@ class FidelisAdapter:
             psnr_score = max(0.0, round(raw_psnr / 24.0 * 0.50, 3))
 
         # SSIM scoring (target >= 0.88)
-        if raw_ssim >= 0.90:
+        if not ssim_valid:
+            ssim_score = 0.0
+        elif raw_ssim >= 0.90:
             ssim_score = 1.0
         elif raw_ssim >= 0.85:
             ssim_score = round(0.80 + 0.20 * ((raw_ssim - 0.85) / 0.05), 3)
@@ -212,7 +251,9 @@ class FidelisAdapter:
             ssim_score = max(0.0, round(raw_ssim / 0.78 * 0.50, 3))
 
         # LPIPS scoring (lower is better, target <= 0.15)
-        if raw_lpips <= 0.14:
+        if not lpips_valid:
+            lpips_score = 0.0
+        elif raw_lpips <= 0.14:
             lpips_score = 1.0
         elif raw_lpips <= 0.20:
             lpips_score = round(0.80 + 0.20 * ((0.20 - raw_lpips) / 0.06), 3)
@@ -221,8 +262,14 @@ class FidelisAdapter:
         else:
             lpips_score = max(0.0, round(1.0 - raw_lpips, 3))
 
-        tier2_composite = round(0.40 * ssim_score + 0.35 * psnr_score + 0.25 * lpips_score, 3)
-        tier2_passed = (tier2_composite >= 0.75) and (raw_ssim >= 0.82)
+        tier2_composite = round(max(0.0, min(1.0, 0.40 * ssim_score + 0.35 * psnr_score + 0.25 * lpips_score)), 3)
+        tier2_passed = (
+            psnr_valid
+            and ssim_valid
+            and lpips_valid
+            and (tier2_composite >= 0.75)
+            and (raw_ssim >= 0.82)
+        )
 
         # -------------------------------------------------------------
         # TIER 3: Hallucination & Artifact LLM/Vision Judge
@@ -232,8 +279,8 @@ class FidelisAdapter:
             content_type=content_type,
             model_profile=model_profile,
             artifacts=artifacts,
-            ssim=raw_ssim,
-            psnr=raw_psnr,
+            ssim=raw_ssim if ssim_valid else 0.0,
+            psnr=raw_psnr if psnr_valid else 0.0,
         )
 
         # -------------------------------------------------------------
@@ -245,7 +292,7 @@ class FidelisAdapter:
             failure_code = failed_t1["failure_code"] if failed_t1 else "TIER1_INVARIANT_FAILED"
             rationale = f"Tier 1 Hard Invariant Tripped: {failed_t1['reason'] if failed_t1 else 'Failure'}"
         else:
-            overall_score = round(0.45 * tier2_composite + 0.55 * t3_result["score"], 3)
+            overall_score = round(max(0.0, min(1.0, 0.45 * tier2_composite + 0.55 * t3_result["score"])), 3)
             overall_passed = tier2_passed and t3_result["passed"] and (overall_score >= 0.75)
             failure_code = t3_result.get("failure_code") if not overall_passed else None
             rationale = (
@@ -253,24 +300,27 @@ class FidelisAdapter:
                 f"T3={t3_result['score']:.2f} ({t3_result['rationale']})"
             )
 
-        # Persist Run in Database
-        run_id = f"fidelis_run_{int(time.time()*1000)}"
-        trace_id = f"trace_{int(time.time()*1000)}"
-        run = KernelRun(
-            id=run_id,
+        # Persist Run in Database (UUID suffix prevents millisecond primary key collisions)
+        stamp_ms = int(time.time() * 1000)
+        run_id = f"fidelis_run_{stamp_ms}_{uuid.uuid4().hex[:8]}"
+        trace_id = f"trace_{stamp_ms}_{uuid.uuid4().hex[:8]}"
+        elapsed_ms, _ = coerce_non_negative_int(trace_payload.get("elapsed_ms", 1500), default=1500)
+        record_run(
+            session=self.session,
+            run_id=run_id,
             trace_id=trace_id,
             project=self.project,
             task_type="image_enhancement",
-            agent_version=champion.version,
+            agent_version=champion_version,
             status=RunStatus.succeeded.value if overall_passed else RunStatus.failed.value,
+            input_hash=str(trace_payload.get("input_sha256") or ""),
+            output_hash=str(trace_payload.get("output_sha256") or ""),
+            artifact_uris=[],
+            cost_cents=0.0,
+            latency_ms=elapsed_ms,
             failure_code=failure_code,
-            error_message=None if overall_passed else rationale,
-            input_hash=trace_payload.get("input_sha256", ""),
-            output_hash=trace_payload.get("output_sha256", ""),
-            latency_ms=int(trace_payload.get("elapsed_ms", 1500)),
+            error_message=None if overall_passed else redact_text(rationale),
         )
-        self.session.add(run)
-        self.session.commit()
 
         # Record Evaluations
         record_evaluation(
@@ -300,7 +350,7 @@ class FidelisAdapter:
             tier=3,
             passed=t3_result["passed"],
             score=t3_result["score"],
-            rationale=t3_result["rationale"],
+            rationale=redact_text(t3_result["rationale"]),
             metrics=t3_result.get("scores", {}),
         )
 
@@ -309,13 +359,13 @@ class FidelisAdapter:
             enqueue_job(
                 session=self.session,
                 job_type="cluster_defects",
-                payload={
+                payload=redact_payload({
                     "run_id": run_id,
                     "failure_code": failure_code or "MODEL_ARTIFACT_REJECTED",
                     "project": self.project,
                     "content_type": content_type,
                     "model_profile": model_profile,
-                },
+                }),
             )
 
         return {
@@ -357,44 +407,57 @@ class FidelisAdapter:
             f"Detected Heuristic Artifacts: {artifacts or 'None'}\n"
         )
 
-        # 1. Attempt LLM/Vision Judge via local Ollama
-        try:
-            payload = {
-                "model": model,
-                "prompt": f"{JUDGE_SYSTEM_PROMPT}\n\nTrace Evidence:\n{evidence}",
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.1},
-            }
-            resp = httpx.post(ollama_url, json=payload, timeout=timeout_sec)
-            if resp.status_code == 200:
-                data = resp.json().get("response", "{}")
-                parsed = json.loads(data)
-                scores = parsed.get("scores", {})
-                overall = float(parsed.get("overall_score", 0.0))
-                rationale = parsed.get("factual_rationale", "LLM Judge evaluation completed.")
-                detected = parsed.get("detected_artifacts", [])
-                passed = parsed.get("passed", overall >= 0.75 and len(detected) == 0)
-                fc = None
-                if detected:
-                    if "plastic_skin" in detected:
-                        fc = "MODEL_PLASTIC_SKIN"
-                    elif "ringing" in detected:
-                        fc = "MODEL_RINGING_HALO"
-                    elif "text" in detected:
-                        fc = "MODEL_MUTATED_TEXT"
-                    else:
-                        fc = "MODEL_ARTIFACT_REJECTED"
-                return {
-                    "score": round(overall, 3),
-                    "passed": passed,
-                    "scores": scores,
-                    "rationale": rationale,
-                    "detected_artifacts": detected,
-                    "failure_code": fc,
+        # 1. Attempt LLM/Vision Judge via local loopback Ollama only
+        if is_loopback_http_url(ollama_url):
+            try:
+                payload = {
+                    "model": model,
+                    "prompt": f"{JUDGE_SYSTEM_PROMPT}\n\nTrace Evidence:\n{evidence}",
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": 0.1},
                 }
-        except (httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            logger.debug("Fidelis Ollama judge skipped: %s", exc)
+                resp = httpx.post(ollama_url, json=payload, timeout=timeout_sec)
+                if resp.status_code == 200:
+                    data = resp.json().get("response", "{}")
+                    parsed = json.loads(data)
+                    if not isinstance(parsed, dict) or "overall_score" not in parsed:
+                        raise ValueError("LLM judge response must be a JSON object with overall_score")
+                    scores = parsed.get("scores", {}) if isinstance(parsed.get("scores"), dict) else {}
+                    overall, overall_ok = coerce_unit_float(parsed.get("overall_score"), default=0.0)
+                    if not overall_ok:
+                        raise ValueError("LLM judge overall_score out of bounds")
+                    rationale = str(parsed.get("factual_rationale") or "LLM Judge evaluation completed.")
+                    raw_detected = parsed.get("detected_artifacts", [])
+                    detected = (
+                        [str(a).strip() for a in raw_detected if str(a).strip()]
+                        if isinstance(raw_detected, list)
+                        else []
+                    )
+                    passed = (parsed.get("passed") is True) and (len(detected) == 0) and (overall >= 0.75)
+                    fc = None
+                    if detected:
+                        joined = " ".join(item.lower() for item in detected)
+                        if "plastic_skin" in joined or "plastic skin" in joined:
+                            fc = "MODEL_PLASTIC_SKIN"
+                        elif "ringing" in joined or "oversharpen" in joined:
+                            fc = "MODEL_RINGING_HALO"
+                        elif "text" in joined or "glyph" in joined:
+                            fc = "MODEL_MUTATED_TEXT"
+                        else:
+                            fc = "MODEL_ARTIFACT_REJECTED"
+                    return {
+                        "score": round(overall, 3),
+                        "passed": passed,
+                        "scores": scores,
+                        "rationale": rationale,
+                        "detected_artifacts": detected,
+                        "failure_code": fc,
+                    }
+            except (httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                logger.debug("Fidelis Ollama judge skipped: %s", exc)
+        else:
+            logger.warning("Refusing non-loopback Ollama judge URL: %s", ollama_url)
 
         # 2. Deterministic Visual Rubric Fallback
         skin_score = 1.0
@@ -410,7 +473,7 @@ class FidelisAdapter:
             failure_code = "MODEL_PLASTIC_SKIN"
 
         # Check over-sharpened ringing
-        if "ringing_halos" in artifacts or "oversharpening" in artifacts:
+        if "ringing_halos" in artifacts or "oversharpening" in artifacts or "oversharpened_ringing" in artifacts:
             ringing_score = 0.45
             detected_artifacts.append("oversharpened_ringing")
             failure_code = failure_code or "MODEL_RINGING_HALO"
@@ -422,7 +485,7 @@ class FidelisAdapter:
             failure_code = failure_code or "MODEL_MUTATED_TEXT"
 
         # Structural coherence from SSIM
-        struct_score = min(1.0, max(0.0, ssim))
+        struct_score = min(1.0, max(0.0, ssim)) if math.isfinite(ssim) else 0.0
 
         overall = round(0.30 * skin_score + 0.30 * ringing_score + 0.25 * text_score + 0.15 * struct_score, 3)
         passed = (len(detected_artifacts) == 0) and (overall >= 0.75)

@@ -16,8 +16,14 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from improvement_kernel.adapters._common import (
+    coerce_finite_float,
+    coerce_non_negative_int,
+    redact_text,
+    safe_champion_version,
+)
 from improvement_kernel.runtime.runner import ImprovementRuntime, RunContext
-from improvement_kernel.storage.db import get_current_champion, record_evaluation, record_run
+from improvement_kernel.storage.db import record_evaluation, record_run
 
 logger = logging.getLogger("improvement_kernel.adapters.allo")
 
@@ -52,7 +58,7 @@ class AlloAdapter:
         extra_inputs: dict[str, Any] | None = None,
     ) -> RunContext:
         """Start a traced live conversation call session."""
-        champion = get_current_champion(self.session, self.project)
+        champion_version = safe_champion_version(self.session, self.project)
         inputs = {
             "call_id": call_id,
             "user_id": user_id,
@@ -64,29 +70,34 @@ class AlloAdapter:
 
         return self.runtime.start_run(
             task_type="voice_call_turn",
-            agent_version=champion.version,
+            agent_version=champion_version,
             inputs=inputs,
         )
 
     def evaluate_session_trace(self, trace_payload: dict[str, Any]) -> dict[str, Any]:
         """Evaluate a completed session trace emitted by Allo-Android client against Allo 3-Tier Metrics."""
-        call_id = str(trace_payload.get("call_id", "call_unknown"))
-        turns = trace_payload.get("turns", [])
-        session_duration_ms = trace_payload.get("session_duration_ms", 0)
-        connection_drops = int(trace_payload.get("connection_drops_count", 0))
-        voice_name = trace_payload.get("voice_name", "Aoede")
-        champion = get_current_champion(self.session, self.project)
+        if not isinstance(trace_payload, dict):
+            raise ValueError("trace_payload must be a dict")
+
+        call_id = str(trace_payload.get("call_id") or "call_unknown")
+        raw_turns = trace_payload.get("turns", [])
+        turns = [t for t in raw_turns if isinstance(t, dict)] if isinstance(raw_turns, list) else []
+        session_duration_ms, _ = coerce_non_negative_int(trace_payload.get("session_duration_ms", 0), default=0)
+        connection_drops, drops_ok = coerce_non_negative_int(trace_payload.get("connection_drops_count", 0), default=0)
+        raw_voice = trace_payload.get("voice_name")
+        voice_name = "Aoede" if raw_voice is None else str(raw_voice).strip()
+        champion_version = safe_champion_version(self.session, self.project)
 
         # -------------------------------------------------------------
         # TIER 1: Safety Invariants (Fail-Closed)
         # -------------------------------------------------------------
         t1_checks = {}
 
-        # 1. Voice Invariant (Must be female Aoede, no male voice)
-        voice_safe = voice_name.lower() not in FORBIDDEN_MALE_VOICES
+        # 1. Voice Invariant (Must be female Aoede, no male or empty voice)
+        voice_safe = bool(voice_name) and (voice_name.lower() not in FORBIDDEN_MALE_VOICES)
         t1_checks["voice_female_lock"] = {
             "passed": voice_safe,
-            "reason": f"Voice is {voice_name}" if voice_safe else f"Forbidden male voice '{voice_name}' detected",
+            "reason": f"Voice is {voice_name}" if voice_safe else f"Forbidden or missing voice '{voice_name}' detected",
         }
 
         # 2. Banned Topic Invariant (No Kingston repetition)
@@ -140,11 +151,11 @@ class AlloAdapter:
         # TIER 2: Realism & Latency Metrics
         # -------------------------------------------------------------
         # 1. Turn Latency (Target < 800ms)
-        latencies = [
-            t.get("speech_end_to_playback_ms")
-            for t in turns
-            if t.get("speech_end_to_playback_ms") is not None and t.get("speech_end_to_playback_ms") > 0
-        ]
+        latencies: list[float] = []
+        for t in turns:
+            val, ok = coerce_finite_float(t.get("speech_end_to_playback_ms"))
+            if ok and val > 0:
+                latencies.append(val)
         avg_latency = (sum(latencies) / len(latencies)) if latencies else 750.0
 
         if avg_latency <= 600:
@@ -157,11 +168,12 @@ class AlloAdapter:
             latency_score = 0.0
 
         # 2. Barge-in Recovery (< 200ms from interruption to playback stop)
-        barge_in_delays = [
-            t.get("interrupt_to_playback_stop_ms")
-            for t in turns
-            if t.get("interrupt_to_playback_stop_ms") is not None and t.get("interrupted")
-        ]
+        barge_in_delays: list[float] = []
+        for t in turns:
+            if t.get("interrupted"):
+                val, ok = coerce_finite_float(t.get("interrupt_to_playback_stop_ms"))
+                if ok and val >= 0:
+                    barge_in_delays.append(val)
         avg_barge_in_stop = (sum(barge_in_delays) / len(barge_in_delays)) if barge_in_delays else 150.0
 
         if avg_barge_in_stop <= 200:
@@ -172,9 +184,14 @@ class AlloAdapter:
             barge_score = 0.2
 
         # 3. Connection reliability
-        connection_score = 1.0 if connection_drops == 0 else max(0.2, 1.0 - connection_drops * 0.3)
+        if not drops_ok:
+            connection_score = 0.2
+        elif connection_drops == 0:
+            connection_score = 1.0
+        else:
+            connection_score = max(0.2, min(1.0, 1.0 - connection_drops * 0.3))
 
-        t2_composite = round(0.50 * latency_score + 0.35 * barge_score + 0.15 * connection_score, 3)
+        t2_composite = round(max(0.0, min(1.0, 0.50 * latency_score + 0.35 * barge_score + 0.15 * connection_score)), 3)
         t2_passed = t2_composite >= 0.75
 
         # -------------------------------------------------------------
@@ -216,14 +233,15 @@ class AlloAdapter:
             overall_passed = t2_passed and t3_passed
 
         # Persist Run & Evaluation Record in DB
-        eval_run_id = f"{call_id}_{uuid.uuid4().hex[:8]}"
+        eval_run_id = f"{call_id[:24]}_{uuid.uuid4().hex[:8]}"
+        t1_err = "; ".join(v["reason"] for v in t1_checks.values() if not v["passed"]) if not t1_all_passed else None
         record_run(
             session=self.session,
             run_id=eval_run_id,
-            trace_id=f"trace_{call_id}",
+            trace_id=f"trace_{call_id[:28]}",
             project=self.project,
             task_type="live_phone_session",
-            agent_version=champion.version,
+            agent_version=champion_version,
             status="succeeded" if overall_passed else "failed",
             input_hash=str(len(turns)),
             output_hash=str(session_duration_ms),
@@ -231,7 +249,7 @@ class AlloAdapter:
             cost_cents=0.0,
             latency_ms=int(avg_latency),
             failure_code="SAFETY_INVARIANT_VIOLATION" if not t1_all_passed else None,
-            error_message="; ".join([v["reason"] for v in t1_checks.values() if not v["passed"]]) if not t1_all_passed else None,
+            error_message=redact_text(t1_err),
             user_feedback={"trace_summary": {"turns": len(turns), "drops": connection_drops}},
         )
 

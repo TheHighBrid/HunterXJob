@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from improvement_kernel.adapters._common import coerce_finite_float, coerce_non_negative_int
 from improvement_kernel.evaluations.engine import EvaluationEngine
 from improvement_kernel.optimizer.harness import AgentHarness
 from improvement_kernel.runtime.runner import ImprovementRuntime
@@ -45,7 +46,7 @@ class SandboxRunner:
 
     def load_test_cases(self, file_path: str | Path) -> list[dict[str, Any]]:
         path = Path(file_path)
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink() or any(parent.is_symlink() for parent in path.parents) or not path.is_file():
             return []
         cases: list[dict[str, Any]] = []
         with open(path, encoding="utf-8") as f:
@@ -53,7 +54,9 @@ class SandboxRunner:
                 line = line.strip()
                 if line:
                     try:
-                        cases.append(json.loads(line))
+                        parsed = json.loads(line)
+                        if isinstance(parsed, dict):
+                            cases.append(parsed)
                     except (json.JSONDecodeError, TypeError) as e:
                         logger.warning("Failed to parse test case line: %s", e)
         return cases
@@ -71,9 +74,9 @@ class SandboxRunner:
                 version=agent_version.version,
                 runs_count=0,
                 mean_score=0.0,
-                invariants_passed=True,
-                tier1_pass_rate=1.0,
-                tier2_pass_rate=1.0,
+                invariants_passed=False,
+                tier1_pass_rate=0.0,
+                tier2_pass_rate=0.0,
                 scores=[],
                 run_ids=[],
             )
@@ -102,17 +105,19 @@ class SandboxRunner:
             if eval_res.tier2_score >= 0.80:
                 tier2_passed_count += 1
 
-        n = len(scores) if scores else 1
+        n = len(scores)
         mean_score = sum(scores) / n if scores else 0.0
-        invariants_passed = (tier1_passed_count == len(scores)) and len(scores) > 0
+        invariants_passed = (tier1_passed_count == n) and n > 0
+        tier1_pass_rate = round(tier1_passed_count / n, 4) if n > 0 else 0.0
+        tier2_pass_rate = round(tier2_passed_count / n, 4) if n > 0 else 0.0
 
         return SandboxBenchmarkResult(
             version=agent_version.version,
-            runs_count=len(scores),
+            runs_count=n,
             mean_score=round(mean_score, 4),
             invariants_passed=invariants_passed,
-            tier1_pass_rate=round(tier1_passed_count / n, 4),
-            tier2_pass_rate=round(tier2_passed_count / n, 4),
+            tier1_pass_rate=tier1_pass_rate,
+            tier2_pass_rate=tier2_pass_rate,
             scores=scores,
             run_ids=run_ids,
         )
@@ -241,9 +246,9 @@ class SandboxRunner:
         from improvement_kernel.adapters.pedit import PeditAdapter
 
         adapter = PeditAdapter(session=self.session, project=self.project)
-        case_id = case.get("case_id", "case_01")
-        doc_type = case.get("document_type", "invoice")
-        page_count = int(case.get("page_count", 1))
+        case_id = str(case.get("case_id") or "case_01")
+        doc_type = str(case.get("document_type") or "invoice")
+        page_count, _ = coerce_non_negative_int(case.get("page_count", 1), default=1)
         instructions = case.get("edit_instructions", case.get("instructions", 'Replace "2025" with "2026"'))
         harness_dict = harness.to_dict()
         layout_fallbacks = harness_dict.get("layout_fallbacks", {})
@@ -252,13 +257,15 @@ class SandboxRunner:
         with adapter.start_edit_run(
             doc_id=case_id,
             operation="replace_text",
-            page_count=page_count,
-            input_sha256=case.get("input_sha256", f"mock_sha256_{case_id}"),
+            page_count=max(1, page_count),
+            input_sha256=str(case.get("input_sha256") or f"mock_sha256_{case_id}"),
             extra_inputs={"document_type": doc_type, "instructions": instructions},
         ) as run_ctx:
             # 1. Font re-embedding trace
-            requested_font = case.get("font", "Helvetica")
-            font_dist = float(case.get("simulated_font_dist", 0.0))
+            requested_font = str(case.get("font") or "Helvetica")
+            font_dist, font_ok = coerce_finite_float(case.get("simulated_font_dist", 0.0))
+            if not font_ok:
+                font_dist = 0.0
             if font_sub.get("enable_metric_fallback") and font_dist > 0.15:
                 font_dist = 0.08  # Synthesizer patch applied successfully
             adapter.trace_reembed_font(
@@ -271,9 +278,14 @@ class SandboxRunner:
             )
 
             # 2. Adjust layout trace
-            bbox_before = case.get("bbox_before", [70.0, 95.0, 150.0, 110.0])
-            raw_overflow = float(case.get("simulated_overflow_pts", 0.0))
-            raw_drift = float(case.get("simulated_baseline_drift_pts", 0.0))
+            raw_bbox = case.get("bbox_before", [70.0, 95.0, 150.0, 110.0])
+            bbox_before = list(raw_bbox) if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4 else [70.0, 95.0, 150.0, 110.0]
+            raw_overflow, ov_ok = coerce_finite_float(case.get("simulated_overflow_pts", 0.0))
+            if not ov_ok:
+                raw_overflow = 0.0
+            raw_drift, dr_ok = coerce_finite_float(case.get("simulated_baseline_drift_pts", 0.0))
+            if not dr_ok:
+                raw_drift = 0.0
             if layout_fallbacks.get("enable_word_wrap") or layout_fallbacks.get("enable_font_step_down"):
                 raw_overflow = min(raw_overflow, 0.40)  # Synthesizer auto-tuning resolved overflow
             bbox_after = [bbox_before[0], bbox_before[1], bbox_before[2] + raw_overflow, bbox_before[3]]
@@ -317,7 +329,9 @@ class SandboxRunner:
             )
 
             # 5. 300 DPI visual rendering comparison
-            sim_pixel_diff = float(case.get("simulated_unmasked_pixel_diff", 0.0))
+            sim_pixel_diff, pix_ok = coerce_finite_float(case.get("simulated_unmasked_pixel_diff", 0.0))
+            if not pix_ok:
+                sim_pixel_diff = 0.0
             adapter.trace_visual_rendering_300dpi(
                 run_ctx,
                 page_num=1,

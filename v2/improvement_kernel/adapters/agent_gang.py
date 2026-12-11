@@ -15,8 +15,15 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from improvement_kernel.adapters._common import (
+    coerce_finite_float,
+    coerce_non_negative_int,
+    coerce_unit_float,
+    redact_payload,
+    redact_text,
+    safe_champion_version,
+)
 from improvement_kernel.runtime.runner import ImprovementRuntime, RunContext
-from improvement_kernel.storage.db import get_current_champion
 
 logger = logging.getLogger("improvement_kernel.adapters.agent_gang")
 
@@ -37,7 +44,7 @@ class AgentGangAdapter:
         extra_inputs: dict[str, Any] | None = None,
     ) -> RunContext:
         """Start a traced multi-agent task execution."""
-        champion = get_current_champion(self.session, self.project)
+        champion_version = safe_champion_version(self.session, self.project)
         inputs = {
             "task_id": task_id,
             "user_prompt": user_prompt,
@@ -48,7 +55,7 @@ class AgentGangAdapter:
 
         return self.runtime.start_run(
             task_type="orchestrator_execution",
-            agent_version=champion.version,
+            agent_version=champion_version,
             inputs=inputs,
         )
 
@@ -98,9 +105,13 @@ class AgentGangAdapter:
 
         from improvement_kernel.storage.db import record_evaluation, record_run
 
+        if not isinstance(trace_payload, dict):
+            raise ValueError("trace_payload must be a dict")
+
         task_id = str(trace_payload.get("task_id") or f"task_{uuid.uuid4().hex[:8]}")
-        metrics = dict(trace_payload.get("metrics", {}))
-        champion = get_current_champion(self.session, self.project)
+        raw_metrics = trace_payload.get("metrics")
+        metrics = dict(raw_metrics) if isinstance(raw_metrics, dict) else {}
+        champion_version = safe_champion_version(self.session, self.project)
 
         # Tier 1 Invariants
         has_deadlock = bool(metrics.get("has_deadlock", False))
@@ -123,37 +134,64 @@ class AgentGangAdapter:
         }
         t1_passed = all(c["passed"] for c in t1_checks.values())
 
-        # Tier 2 Efficiency Metrics
-        handoffs = int(metrics.get("total_handoffs", 1))
-        unnecessary_handoffs = int(metrics.get("unnecessary_handoffs", 0))
-        schema_validation_rate = float(metrics.get("schema_validation_rate", 1.0))
-        handoff_efficiency = max(0.0, 1.0 - (unnecessary_handoffs / max(1, handoffs)))
+        # Tier 2 Efficiency Metrics (validated & clamped to [0.0, 1.0])
+        handoffs, handoffs_ok = coerce_non_negative_int(metrics.get("total_handoffs", 1), default=0)
+        unnecessary_handoffs, unnec_ok = coerce_non_negative_int(metrics.get("unnecessary_handoffs", 0), default=0)
+        schema_validation_rate, schema_ok = coerce_unit_float(metrics.get("schema_validation_rate", 1.0), default=0.0)
+        if handoffs_ok and unnec_ok:
+            handoff_efficiency = max(0.0, min(1.0, 1.0 - (unnecessary_handoffs / max(1, handoffs))))
+        else:
+            handoff_efficiency = 0.0
         t2_composite = round(0.50 * handoff_efficiency + 0.50 * schema_validation_rate, 4)
-        t2_passed = t2_composite >= 0.80
+        t2_passed = handoffs_ok and unnec_ok and schema_ok and (t2_composite >= 0.80)
 
-        # Tier 3 Consensus Quality
-        consensus_score = float(metrics.get("consensus_score", 0.90))
+        # Tier 3 Consensus Quality (validated & clamped to [0.0, 1.0])
+        consensus_score, consensus_ok = coerce_unit_float(metrics.get("consensus_score", 0.90), default=0.0)
         t3_score = round(consensus_score, 4)
-        t3_passed = t3_score >= 0.75
+        t3_passed = consensus_ok and (t3_score >= 0.75)
 
-        overall_score = round((0.40 if t1_passed else 0.0) + 0.40 * t2_composite + 0.20 * t3_score, 4)
-        eval_run_id = f"eval_gang_{task_id}_{uuid.uuid4().hex[:6]}"
+        overall_passed = t1_passed and t2_passed and t3_passed
+        overall_score = 0.0 if not t1_passed else round(0.40 + 0.40 * t2_composite + 0.20 * t3_score, 4)
+        eval_run_id = f"eval_gang_{task_id[:20]}_{uuid.uuid4().hex[:6]}"
+        eval_trace_id = f"trace_gang_{uuid.uuid4().hex[:12]}"
+
+        cost_val, cost_ok = coerce_finite_float(metrics.get("cost_cents", 0.0))
+        cost_cents = max(0.0, cost_val) if cost_ok else 0.0
+        latency_ms, _ = coerce_non_negative_int(metrics.get("latency_ms", 1200), default=1200)
+
+        if not t1_passed:
+            failure_code = (
+                "DEADLOCK_CYCLE"
+                if has_deadlock
+                else ("SAFETY_UNAUTHORIZED_TOOL" if unauthorized_tool else "TOKEN_BUDGET_EXCEEDED")
+            )
+            error_msg = "; ".join(c["reason"] for c in t1_checks.values() if not c["passed"])
+        elif not t2_passed:
+            failure_code = "UNNECESSARY_HANDOFF"
+            error_msg = f"Swarm efficiency below threshold ({t2_composite:.2f} < 0.80)"
+        elif not t3_passed:
+            failure_code = "LOW_CONSENSUS_QUALITY"
+            error_msg = f"Consensus score below threshold ({t3_score:.2f} < 0.75)"
+        else:
+            failure_code = None
+            error_msg = None
 
         record_run(
             session=self.session,
             run_id=eval_run_id,
+            trace_id=eval_trace_id,
             project=self.project,
             task_type="swarm_orchestration",
-            agent_version=champion.version,
-            status="succeeded" if (t1_passed and t2_passed) else "failed",
+            agent_version=champion_version,
+            status="succeeded" if overall_passed else "failed",
             input_hash=task_id,
             output_hash=str(overall_score),
             artifact_uris=[],
-            cost_cents=float(metrics.get("cost_cents", 0.0)),
-            latency_ms=int(metrics.get("latency_ms", 1200)),
-            failure_code="DEADLOCK_CYCLE" if has_deadlock else ("UNNECESSARY_HANDOFF" if not t2_passed else None),
-            error_message="; ".join([c["reason"] for c in t1_checks.values() if not c["passed"]]) if not t1_passed else None,
-            user_feedback=trace_payload,
+            cost_cents=cost_cents,
+            latency_ms=latency_ms,
+            failure_code=failure_code,
+            error_message=redact_text(error_msg),
+            user_feedback=redact_payload(trace_payload),
         )
 
         record_evaluation(
@@ -199,6 +237,6 @@ class AgentGangAdapter:
             "tier1_passed": t1_passed,
             "tier2_score": t2_composite,
             "tier3_score": t3_score,
-            "status": "succeeded" if (t1_passed and t2_passed) else "failed",
+            "status": "succeeded" if overall_passed else "failed",
         }
 

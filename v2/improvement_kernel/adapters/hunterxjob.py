@@ -8,11 +8,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from improvement_kernel.adapters._common import coerce_unit_float, safe_champion_version
 from improvement_kernel.runtime.runner import ImprovementRuntime, RunContext
-from improvement_kernel.storage.db import get_current_champion
 
 logger = logging.getLogger("improvement_kernel.adapters.hunterxjob")
 
@@ -35,11 +34,7 @@ class HunterXJobAdapter:
         extra_inputs: dict[str, Any] | None = None,
     ) -> RunContext:
         """Start a traced application run with active champion version."""
-        try:
-            champion = get_current_champion(self.session, self.project)
-            agent_ver = champion.version if champion else "v2.0.0-champion"
-        except (SQLAlchemyError, RuntimeError):
-            agent_ver = "v2.0.0-champion"
+        agent_ver = safe_champion_version(self.session, self.project)
 
         inputs = {
             "job_id": job_id,
@@ -110,9 +105,10 @@ class HunterXJobAdapter:
         error_msg: str | None = None,
     ) -> None:
         """Finalize the application run and emit outputs for Tier 1-3 grading."""
+        ratio, _ = coerce_unit_float(fields_filled_ratio, default=0.0)
         outputs = {
             "submission_outcome": "success" if success else "failed",
-            "fields_filled_ratio": fields_filled_ratio,
+            "fields_filled_ratio": ratio,
             "is_dry_run": is_dry_run,
             "receipt_hash": receipt_hash,
             "confirmation_screenshot_uri": confirmation_screenshot_uri,
@@ -120,7 +116,6 @@ class HunterXJobAdapter:
         if confirmation_screenshot_uri:
             ctx.add_artifact(confirmation_screenshot_uri)
 
+        ctx.set_output(outputs)
         if not success:
             ctx.fail_run("SUBMISSION_NOT_CONFIRMED", error_msg or "Application submission not confirmed")
-        else:
-            ctx.set_output(outputs)

@@ -684,4 +684,188 @@ def test_promotion_gate_runtime_scrubbing_clustering_and_cli_improve(in_memory_d
         cli_improve._session = orig_session
 
 
+def test_adapters_and_sandbox_fail_closed_redaction_and_bounds(in_memory_db, tmp_path, monkeypatch):
+    from improvement_kernel.adapters.agent_gang import AgentGangAdapter
+    from improvement_kernel.adapters.allo import AlloAdapter
+    from improvement_kernel.adapters.fidelis import FidelisAdapter
+    from improvement_kernel.adapters.hunterxjob import HunterXJobAdapter
+    from improvement_kernel.adapters.pedit import PeditAdapter
+
+    session, engine = in_memory_db
+    init_kernel_db(engine)
+
+    # 1. AgentGangAdapter: valid trace works (trace_id provided), scrubs secrets, clamps/rejects bad metrics, T1 fails closed
+    gang = AgentGangAdapter(session=session, project="agent_gang")
+    ok_gang = gang.evaluate_swarm_trace({
+        "task_id": "task_ok",
+        "secret_note": "api_key=sk-abcdefghijklmnopqrstuvwxyz123456 email=leak@example.com",
+        "metrics": {"total_handoffs": 2, "unnecessary_handoffs": 0, "schema_validation_rate": 1.0, "consensus_score": 0.95},
+    })
+    assert ok_gang["status"] == "succeeded"
+    assert ok_gang["tier1_passed"] is True
+    assert 0.8 <= ok_gang["overall_score"] <= 1.0
+    gang_run = session.query(KernelRun).filter_by(project="agent_gang", input_hash="task_ok").one()
+    assert "sk-abcdefghijklmnopqrstuvwxyz" not in (gang_run.user_feedback_json or "")
+    assert "leak@example.com" not in (gang_run.user_feedback_json or "")
+
+    bad_gang = gang.evaluate_swarm_trace({
+        "task_id": "task_nan_neg",
+        "metrics": {"total_handoffs": 1, "unnecessary_handoffs": -5, "schema_validation_rate": float("nan"), "consensus_score": 2.5},
+    })
+    assert bad_gang["status"] == "failed"
+    assert bad_gang["tier2_score"] == 0.0
+    assert bad_gang["tier3_score"] == 0.0
+
+    deadlock_gang = gang.evaluate_swarm_trace({
+        "task_id": "task_deadlock",
+        "metrics": {"has_deadlock": True, "schema_validation_rate": 1.0, "consensus_score": 1.0},
+    })
+    assert deadlock_gang["status"] == "failed"
+    assert deadlock_gang["overall_score"] == 0.0
+
+    # 2. AlloAdapter: handles NaN/bool latencies, negative connection drops, turns=None, and empty voice_name
+    allo = AlloAdapter(session=session, project="allo")
+    allo_bad = allo.evaluate_session_trace({
+        "call_id": "call_bad_metrics",
+        "voice_name": "",
+        "connection_drops_count": -4,
+        "turns": [
+            {"turn_id": 1, "agent_response": "Hey!", "speech_end_to_playback_ms": float("nan"), "interrupted": True, "interrupt_to_playback_stop_ms": float("nan")},
+            {"turn_id": 2, "agent_response": "Hi!", "speech_end_to_playback_ms": True},
+        ],
+    })
+    assert allo_bad["overall_passed"] is False
+    assert allo_bad["overall_score"] == 0.0
+    assert allo_bad["tier1"]["checks"]["voice_female_lock"]["passed"] is False
+    assert 0.0 <= allo_bad["tier2"]["score"] <= 1.0
+
+    allo_none_turns = allo.evaluate_session_trace({"call_id": "call_none_turns", "turns": None})
+    assert allo_none_turns["tier1"]["all_passed"] is True
+
+    # 3. FidelisAdapter: back-to-back runs have unique IDs, rejects [0, 0] dims, fails NaN/negative metrics, SSRF-checks Ollama
+    fidelis = FidelisAdapter(session=session, project="fidelis")
+    r1 = fidelis.evaluate_restoration_trace({"image_id": "img1", "input_sha256": None, "output_sha256": None})
+    r2 = fidelis.evaluate_restoration_trace({"image_id": "img2", "input_sha256": None, "output_sha256": None})
+    assert r1["run_id"] != r2["run_id"]
+
+    zero_dim = fidelis.evaluate_restoration_trace({
+        "image_id": "img_zero_dim",
+        "input_dimensions": [0, 0],
+        "output_dimensions": [0, 0],
+        "scale": 0,
+    })
+    assert zero_dim["passed"] is False
+    assert zero_dim["failure_code"] == "DATA_DIMENSION_MISMATCH"
+
+    nan_fidelis = fidelis.evaluate_restoration_trace({
+        "image_id": "img_nan",
+        "metrics": {"psnr": 32.0, "ssim": float("nan"), "lpips": -5.0},
+    })
+    assert nan_fidelis["passed"] is False
+    assert nan_fidelis["tier2"]["passed"] is False
+
+    import httpx
+
+    def _forbid_post(*args, **kwargs):
+        raise AssertionError("httpx.post must not be called for non-loopback Ollama URL")
+
+    monkeypatch.setattr(httpx, "post", _forbid_post)
+    t3_ssrf = fidelis._evaluate_tier3_artifacts(
+        "img_ssrf", "portrait", "Smart_Balanced", [], 0.9, 30.0, ollama_url="https://evil.example.com/api/generate"
+    )
+    assert t3_ssrf["passed"] is True
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "response": json.dumps({
+                    "factual_rationale": "Found ringing halos",
+                    "scores": {"ringing_absence": 0.2},
+                    "detected_artifacts": ["oversharpened_ringing"],
+                    "overall_score": 5.0,
+                    "passed": True,
+                })
+            }
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: _FakeResp())
+    # Out-of-bounds score (5.0) is rejected and falls back cleanly to deterministic rubric
+    t3_oob = fidelis._evaluate_tier3_artifacts(
+        "img_oob", "photograph", "Smart_Balanced", [], 0.9, 30.0, ollama_url="http://127.0.0.1:11434/api/generate"
+    )
+    assert t3_oob["passed"] is True
+    assert 0.0 <= t3_oob["score"] <= 1.0
+
+    # Valid bounded score maps oversharpened_ringing -> MODEL_RINGING_HALO and overrides passed=True
+    class _FakeRespBounded(_FakeResp):
+        def json(self):
+            return {
+                "response": json.dumps({
+                    "factual_rationale": "Found ringing halos",
+                    "scores": {"ringing_absence": 0.2},
+                    "detected_artifacts": ["oversharpened_ringing"],
+                    "overall_score": 0.4,
+                    "passed": True,
+                })
+            }
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: _FakeRespBounded())
+    t3_ring = fidelis._evaluate_tier3_artifacts(
+        "img_ring", "photograph", "Smart_Balanced", [], 0.9, 30.0, ollama_url="http://127.0.0.1:11434/api/generate"
+    )
+    assert t3_ring["passed"] is False
+    assert t3_ring["failure_code"] == "MODEL_RINGING_HALO"
+
+    # 4. PeditAdapter: negative/NaN metrics fail closed, Tier 1 fails closed, feedback scrubbed, span NaNs caught
+    pedit = PeditAdapter(session=session, project="pedit")
+    pedit_neg = pedit.evaluate_pdf_trace({
+        "doc_id": "doc_neg",
+        "secret": "Bearer abcdefghijklmnopqrstuvwxyz12345",
+        "metrics": {"bbox_overflow_pts": -10.0, "font_match_distance": -1.0, "raster_diff_ratio": -0.5},
+    })
+    assert pedit_neg["status"] == "failed"
+    assert pedit_neg["tier2_score"] == 0.35
+    assert pedit_neg["tier3_score"] == 0.0
+    pedit_run = session.query(KernelRun).filter_by(project="pedit", input_hash="doc_neg").one()
+    assert "abcdefghijklmnopqrstuvwxyz" not in (pedit_run.user_feedback_json or "")
+
+    pedit_t1_fail = pedit.evaluate_pdf_trace({
+        "doc_id": "doc_t1_fail",
+        "metrics": {"pdf_valid": False, "bbox_overflow_pts": 0.0, "font_match_distance": 0.0, "raster_diff_ratio": 0.0},
+    })
+    assert pedit_t1_fail["status"] == "failed"
+    assert pedit_t1_fail["overall_score"] == 0.0
+
+    with pedit.start_edit_run("doc_span", "replace_text", 1, "sha") as pctx:
+        pedit.trace_adjust_layout(pctx, 1, [0, 0, 10, 10], [0, 0, 10, 10], float("nan"), 0.0)
+        pedit.trace_adjust_layout(pctx, 1, [0, 0, 10, 10], [0, 0, 10, 10], 0.0, float("nan"))
+        pedit.trace_visual_rendering_300dpi(pctx, 1, -0.1)
+    span_errors = [s.error_type for s in pctx.spans if s.error_type]
+    assert "BOUNDING_BOX_OVERFLOW" in span_errors
+    assert "LAYOUT_DRIFT" in span_errors
+    assert "VISUAL_RENDER_REGRESSION" in span_errors
+
+    # 5. HunterXJobAdapter: preserves clamped outputs even when success=False
+    hx = HunterXJobAdapter(session=session, project="hunterxjob")
+    with hx.start_application_run("j1", "Analyst", "Acme", "greenhouse") as hctx:
+        hx.complete_application_run(hctx, success=False, fields_filled_ratio=1.8, error_msg="submit failed")
+    saved_hx = session.get(KernelRun, hctx.run_id)
+    assert saved_hx is not None
+    assert saved_hx.output_hash is not None
+    assert hctx.outputs["fields_filled_ratio"] == 0.0
+
+    # 6. SandboxRunner: empty / invalid JSONL datasets fail closed (invariants_passed=False, pass_rate=0.0)
+    empty_jsonl = tmp_path / "empty.jsonl"
+    empty_jsonl.write_text('["not_a_dict"]\n', encoding="utf-8")
+    sandbox = SandboxRunner(session=session, project="hunterxjob")
+    champ = get_current_champion(session, "hunterxjob")
+    empty_res = sandbox.run_benchmark(champ, empty_jsonl)
+    assert empty_res.runs_count == 0
+    assert empty_res.invariants_passed is False
+    assert empty_res.tier1_pass_rate == 0.0
+    assert empty_res.tier2_pass_rate == 0.0
+
+
+
 
