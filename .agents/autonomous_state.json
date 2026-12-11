@@ -1,20 +1,20 @@
 {
-  "active_task": "Harden certification dossier integrity, diagnostics PII/secret scrubbing, extension sync/build safety, and portal/adapter URL matching",
+  "active_task": "Harden option derivation, targeting/decisioning boundaries, evidence index, prior employment, and adapter health safety gates",
   "status": "done",
   "issue_id": 9,
-  "branch": "fix/certification-diagnostics-extension-portal-safety",
-  "commit": "59367fca972a66d8befa4fa3dfc9dc1732334050",
-  "description": "Made certification_system.py fail-closed on unconfirmed records, missing platforms, symlinks, negative signals, malformed JSON payloads, and dossier digests; hardened /api/certification/dossier and /api/diagnostics/export in main.py; strengthened diagnostics.py PII/secret scrubbing; enforced symlink, atomic 0o600 write, sensitive-policy, and release-zip safety in cli_extension.py; and fixed portal_mappings.py word-boundary/path-boundary/Workday-host matching and adapter_runtime.py URL validation.",
-  "started_at": "2026-12-10T20:08:00-05:00",
-  "last_updated": "2026-12-10T20:25:00-05:00",
+  "branch": "fix/decisioning-targeting-options-evidence-safety",
+  "commit": "20f9d47c610a0faf05040759aa737b5449e80d01",
+  "description": "Hardened option_derivation.py (negation-safe consent/yes-no matching, word-boundary Canada check, per-zone timezone tie-breaking, French bilingual labels, hourly salary bounds, and sensitive/legal experience guard), prior_employment.py (gap-safe history scan, case-insensitive/French patterns, empty-option fail-closed), targeting.py & decisioning.py (Ontario CA/US vs London ON, non-remote handling, clause-scoped salary parsing, token-boundary blacklists/exclusions), evidence_index.py (role date formats, title-only seniority, credential boundary matching), adapter_health.py (scrubbed failure reasons, single joined review-task query, window clamping), and runtime_settings.py (case-insensitive list deduplication).",
+  "started_at": "2026-12-10T20:38:00-05:00",
+  "last_updated": "2026-12-10T20:46:00-05:00",
   "checkpoints": [
     {
-      "timestamp": "2026-12-10T20:08:00-05:00",
-      "note": "Created branch fix/certification-diagnostics-extension-portal-safety from b79a620 after auditing certification_system.py, main.py dossier/diagnostics handlers, diagnostics.py, cli_extension.py, portal_mappings.py, and adapter_runtime.py."
+      "timestamp": "2026-12-10T20:38:00-05:00",
+      "note": "Created branch fix/decisioning-targeting-options-evidence-safety from 0a4b7b6 after auditing option_derivation.py, targeting.py, decisioning.py, evidence_index.py, prior_employment.py, adapter_health.py, and runtime_settings.py."
     },
     {
-      "timestamp": "2026-12-10T20:25:00-05:00",
-      "note": "Landed 59367fc on fix/certification-diagnostics-extension-portal-safety with regression tests across test_certification_system.py, test_dashboard_api.py, test_extension_safety_and_parity.py, test_operational_intelligence.py, and test_portal_credentials_and_targeting.py. Verified ruff check (All checks passed!), compileall, bandit, and full v2 pytest suite (969 passed, 1 skipped, 8 deselected)."
+      "timestamp": "2026-12-10T20:46:00-05:00",
+      "note": "Landed 20f9d47 on fix/decisioning-targeting-options-evidence-safety with regression tests in test_prior_employment_and_options.py, test_decision_core.py, and test_operational_intelligence.py. Verified python3 -m ruff check (All checks passed!), python3 -m compileall, and full v2 pytest suite (973 passed, 1 skipped, 8 deselected)."
     }
   ]
 }
