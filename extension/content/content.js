@@ -259,7 +259,7 @@
           meta,
           platform: plat,
           inputCount,
-          lastReport: window.HunterXEngine ? window.HunterXEngine.activeReport : null,
+          lastReport: window.HunterXEngine?.activeReport ?? null,
         });
         return true;
       }

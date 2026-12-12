@@ -173,9 +173,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   function renderProfile(profile) {
-    const c = (profile && profile.contact) || {};
+    const c = profile?.contact || {};
     const facts = (profile && Array.isArray(profile.facts)) ? profile.facts : [];
-    const name = (profile && profile.full_name) || `${c.first_name || ""} ${c.last_name || ""}`.trim();
+    const name = profile?.full_name || `${c.first_name || ""} ${c.last_name || ""}`.trim();
     profileName.textContent = name || "Not synced";
     profileEmail.textContent = c.email || "Not set";
     profilePhone.textContent = c.phone || "Not set";
