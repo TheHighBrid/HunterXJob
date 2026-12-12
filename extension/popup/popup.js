@@ -39,7 +39,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const facts = Array.isArray(profile.facts) ? profile.facts : [];
     candidateTags.textContent = "";
-    const appendTag = (text) => {
+    function appendTag(text) {
       const span = document.createElement("span");
       span.className = "tag";
       span.textContent = text;
@@ -138,7 +138,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Autofill button click
   btnAutofill.addEventListener("click", async () => {
-    if (!tab || !tab.id) return;
+    if (!tab?.id) return;
     btnAutofill.disabled = true;
     btnAutofill.querySelector(".btn-label").textContent = "Filling...";
 
@@ -150,13 +150,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         showToast("Could not reach form in active tab. Reload the page or open a job form.");
         return;
       }
-      if (response && response.success && response.report) {
+      if (response?.success && response?.report) {
         const count = response.report.filled ? response.report.filled.length : 0;
         showToast(`✓ Filled ${count} fields! Review highlights in page before submitting.`);
-      } else if (response && response.success) {
+      } else if (response?.success) {
         showToast("✓ Autofill triggered. Please review the foreground form!");
       } else {
-        showToast(`Autofill failed: ${(response && response.error) || "No form active"}`);
+        showToast(`Autofill failed: ${response?.error || "No form active"}`);
       }
     });
   });

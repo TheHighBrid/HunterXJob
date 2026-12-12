@@ -227,7 +227,7 @@
           : runAutofill();
         promise
           .then((report) => sendResponse({ success: true, report }))
-          .catch((err) => sendResponse({ success: false, error: String((err && err.message) || err) }));
+          .catch((err) => sendResponse({ success: false, error: String(err?.message || err) }));
         return true;
       }
 
@@ -241,7 +241,7 @@
       }
 
       if (request.action === "HUNTERX_LOG_APPLICATION") {
-        const count = (window.HunterXEngine && window.HunterXEngine.activeReport && window.HunterXEngine.activeReport.filled)
+        const count = window.HunterXEngine?.activeReport?.filled
           ? window.HunterXEngine.activeReport.filled.length
           : 0;
         logApplicationToDaemon(count, request.notes || "")

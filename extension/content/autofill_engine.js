@@ -248,7 +248,7 @@
     }
 
     parseLocationParts() {
-      const contact = (this.profile && this.profile.contact) || {};
+      const contact = this.profile?.contact || {};
       const loc = String(contact.location || "").trim();
       if (!loc) return {};
       const parts = loc.split(",").map((p) => p.trim()).filter(Boolean);
@@ -380,8 +380,8 @@
      */
     matchFieldAnswer(label, type, el = {}) {
       const norm = this.normalize(label);
-      const contact = (this.profile && this.profile.contact) || {};
-      const fullName = (this.profile && this.profile.full_name)
+      const contact = this.profile?.contact || {};
+      const fullName = this.profile?.full_name
         || [contact.first_name, contact.last_name].filter(Boolean).join(" ").trim();
       const vault = this.vault || {};
       const locParts = this.parseLocationParts();
@@ -390,8 +390,8 @@
       const isThirdParty = NON_CANDIDATE_CONTEXT_RE.test(norm);
       const isSensitiveLegalOrEeo = SENSITIVE_LEGAL_OR_EEO_RE.test(label) || SENSITIVE_LEGAL_OR_EEO_RE.test(norm);
 
-      const getVault = (key) => {
-        if (!Object.prototype.hasOwnProperty.call(vault, key)) return null;
+      function getVault(key) {
+        if (!Object.hasOwn(vault, key)) return null;
         const entry = vault[key];
         if (entry && entry.value !== undefined && entry.value !== null && entry.value !== "") {
           return {
@@ -469,7 +469,7 @@
         }
       } else if (/canadian\s*citizen|permanent\s*resident|citoyen\s*canadien|statut\s*au\s*canada/i.test(norm)) {
         const caAuth = this.getWorkAuthorization("CA");
-        if (caAuth && caAuth.status) {
+        if (caAuth?.status) {
           match = { value: caAuth.status, source: "Verified Profile: Citizenship (CA)", confidence: 1.0 };
         } else {
           match = getVault("citizenship_status") || getVault("canadian_citizen");
@@ -536,27 +536,27 @@
       // 17. Education from verified facts
       else if (/degree|diploma|diplome|highest\s*level\s*of\s*education/i.test(norm)) {
         const edu = this.getFacts("education")[0];
-        match = (edu && edu.degree) ? { value: edu.degree, source: "Verified Profile: Education", confidence: 1.0 } : getVault("education_degree");
+        match = (edu?.degree) ? { value: edu.degree, source: "Verified Profile: Education", confidence: 1.0 } : getVault("education_degree");
       } else if (/college|university|school|institution|ecole/i.test(norm)) {
         const edu = this.getFacts("education")[0];
-        match = (edu && edu.institution) ? { value: edu.institution, source: "Verified Profile: Education", confidence: 1.0 } : getVault("education_institution");
+        match = (edu?.institution) ? { value: edu.institution, source: "Verified Profile: Education", confidence: 1.0 } : getVault("education_institution");
       } else if (/major|field\s*of\s*study|discipline/i.test(norm)) {
         const edu = this.getFacts("education")[0];
-        match = (edu && edu.field_of_study) ? { value: edu.field_of_study, source: "Verified Profile: Education", confidence: 1.0 } : getVault("field_of_study");
+        match = (edu?.field_of_study) ? { value: edu.field_of_study, source: "Verified Profile: Education", confidence: 1.0 } : getVault("field_of_study");
       } else if (/graduation\s*year|year\s*graduated|annee\s*d\s*obtention/i.test(norm)) {
         const edu = this.getFacts("education")[0];
-        const yr = edu && edu.end ? String(edu.end).slice(0, 4) : "";
+        const yr = edu?.end ? String(edu.end).slice(0, 4) : "";
         match = yr ? { value: yr, source: "Verified Profile: Education", confidence: 1.0 } : getVault("graduation_year");
       }
       // 18. Recent Employment from verified facts
       else if (/current\s*company|current\s*employer|most\s*recent\s*employer|employeur/i.test(norm)) {
         const jobs = this.getFacts("employment");
         const current = jobs.find((j) => j.current) || jobs[0];
-        match = (current && current.employer) ? { value: current.employer, source: "Verified Profile: Employment", confidence: 0.95 } : getVault("current_company");
+        match = (current?.employer) ? { value: current.employer, source: "Verified Profile: Employment", confidence: 0.95 } : getVault("current_company");
       } else if (/current\s*title|current\s*job\s*title|current\s*role|titre/i.test(norm)) {
         const jobs = this.getFacts("employment");
         const current = jobs.find((j) => j.current) || jobs[0];
-        match = (current && current.title) ? { value: current.title, source: "Verified Profile: Employment", confidence: 0.95 } : getVault("current_title");
+        match = (current?.title) ? { value: current.title, source: "Verified Profile: Employment", confidence: 0.95 } : getVault("current_title");
       } else if (/years\s*of\s*experience|total\s*experience|annees\s*d\s*experience/i.test(norm)) {
         match = getVault("years_of_experience");
       }
@@ -570,7 +570,7 @@
       // 19. Vault fallback by normalized key match for discrete controls (skip short labels, sensitive policies, and legal/EEO topics)
       if (!match && !isSensitiveLegalOrEeo && norm.length >= 4 && (type === "radio" || type === "select" || type === "checkbox")) {
         for (const [vKey, vData] of Object.entries(vault)) {
-          if (!Object.prototype.hasOwnProperty.call(vault, vKey)) continue;
+          // Object.entries only returns own properties, so no hasOwnProperty check needed
           if (!vData || vData.sensitive || BLOCKED_FUZZY_VAULT_KEYS.has(vKey.toLowerCase())) continue;
           if (vData.value === undefined || vData.value === null || vData.value === "") continue;
           const keyNorm = this.normalize(vKey);
@@ -799,15 +799,15 @@
      */
     fillScannedField(item, match, report) {
       const label = item.descriptor.label || item.descriptor.name || item.descriptor.id;
-      const targetVal = match && match.matched_option !== undefined && match.matched_option !== null
+      const targetVal = match?.matched_option !== undefined && match?.matched_option !== null
         ? match.matched_option
-        : (match ? match.value : null);
+        : (match?.value ?? null);
 
       if (!match || targetVal === undefined || targetVal === null || targetVal === "") {
         report.skipped.push({
           label,
           type: item.descriptor.control_type,
-          reason: match && match.review_required ? "Requires review" : "No verified match",
+          reason: match?.review_required ? "Requires review" : "No verified match",
         });
         return;
       }
@@ -924,7 +924,7 @@
       const answers = (evalResult && Array.isArray(evalResult.answers)) ? evalResult.answers : [];
       const answersById = new Map();
       for (const ans of answers) {
-        if (ans && ans.field_id && !answersById.has(ans.field_id)) {
+        if (ans?.field_id && !answersById.has(ans.field_id)) {
           answersById.set(ans.field_id, ans);
         }
       }

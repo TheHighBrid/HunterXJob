@@ -202,10 +202,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const keys = Object.keys(vault || {}).sort();
     for (const key of keys) {
-      if (!Object.prototype.hasOwnProperty.call(vault, key)) continue;
+      // Object.keys only returns own properties, so no hasOwnProperty check needed
       const item = vault[key];
-      const isSensitive = Boolean(item && item.sensitive);
-      const valStr = isSensitive ? "•••••••• (sensitive)" : String((item && item.value) || "");
+      const isSensitive = Boolean(item?.sensitive);
+      const valStr = isSensitive ? "•••••••• (sensitive)" : String(item?.value || "");
       const searchableVal = isSensitive ? "sensitive" : valStr.toLowerCase();
       if (filter && !key.toLowerCase().includes(filter) && !searchableVal.includes(filter)) {
         continue;
@@ -224,11 +224,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       const tdScope = document.createElement("td");
       const badgeSpan = document.createElement("span");
       badgeSpan.className = "badge-scope";
-      badgeSpan.textContent = (item && item.scope) || "global";
+      badgeSpan.textContent = item?.scope || "global";
       tdScope.appendChild(badgeSpan);
 
       const tdConf = document.createElement("td");
-      tdConf.textContent = `${Math.round(((item && item.confidence) || 1.0) * 100)}%`;
+      tdConf.textContent = `${Math.round(((item?.confidence || 1.0) * 100))}%`;
 
       tr.appendChild(tdKey);
       tr.appendChild(tdVal);
