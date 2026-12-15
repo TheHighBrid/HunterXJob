@@ -577,72 +577,77 @@ def test_detect_captcha_extracts_iframe_sitekey_without_cross_provider_leak():
     asyncio.run(_test())
 
 
-def test_live_submission_interactive_captcha_poll_is_bounded(monkeypatch):
-    class _FakeLoc:
-        async def count(self):
-            return 1
+class _BoundedPollLocator:
+    async def count(self):
+        return 1
 
-        def nth(self, _idx):
-            return self
+    def nth(self, _idx):
+        return self
 
-        async def inner_text(self):
-            return "Submit application"
+    async def inner_text(self):
+        return "Submit application"
 
-        async def evaluate(self, *_args):
-            return "button"
+    async def evaluate(self, *_args):
+        return "button"
 
-        async def get_attribute(self, _name):
-            return None
-
-        @property
-        def first(self):
-            return self
-
-        async def is_visible(self):
-            return True
-
-        async def is_enabled(self):
-            return True
-
-        async def scroll_into_view_if_needed(self):
-            return None
-
-        async def hover(self):
-            return None
-
-        async def click(self):
-            return None
-
-    class _FakePage:
-        url = "https://jobs.example.com/apply"
-
-        def locator(self, _sel):
-            return _FakeLoc()
-
-        async def evaluate(self, _js, *_args):
-            return "Application form still open"
-
-        async def bring_to_front(self):
-            return None
-
-    async def _fast_sleep(_sec):
+    async def get_attribute(self, _name):
         return None
 
-    async def _no_pre_captcha(_page):
-        return CaptchaChallenge(detected=False)
+    @property
+    def first(self):
+        return self
 
-    async def _always_visible_popup(_page):
+    async def is_visible(self):
         return True
 
+    async def is_enabled(self):
+        return True
+
+    async def scroll_into_view_if_needed(self):
+        return None
+
+    async def hover(self):
+        return None
+
+    async def click(self):
+        return None
+
+
+class _BoundedPollPage:
+    url = "https://jobs.example.com/apply"
+
+    def locator(self, _sel):
+        return _BoundedPollLocator()
+
+    async def evaluate(self, _js, *_args):
+        return "Application form still open"
+
+    async def bring_to_front(self):
+        return None
+
+
+async def _bounded_poll_fast_sleep(_sec):
+    return None
+
+
+async def _bounded_poll_no_pre_captcha(_page):
+    return CaptchaChallenge(detected=False)
+
+
+async def _bounded_poll_always_visible(_page):
+    return True
+
+
+async def _run_bounded_interactive_captcha_case():
+    res = await execute_live_submission(_BoundedPollPage(), allow_live_submit=True)
+    assert res.status == "submission_uncertain"
+    assert res.success is False
+    assert res.captcha_detected is True
+
+
+def test_live_submission_interactive_captcha_poll_is_bounded(monkeypatch):
     monkeypatch.setattr(submission_engine, "_HARD_MAX_POLL_TICKS", 5)
-    monkeypatch.setattr(submission_engine, "detect_captcha", _no_pre_captcha)
-    monkeypatch.setattr(submission_engine, "is_captcha_challenge_visible", _always_visible_popup)
-    monkeypatch.setattr(submission_engine.asyncio, "sleep", _fast_sleep)
-
-    async def _test():
-        res = await execute_live_submission(_FakePage(), allow_live_submit=True)
-        assert res.status == "submission_uncertain"
-        assert res.success is False
-        assert res.captcha_detected is True
-
-    asyncio.run(_test())
+    monkeypatch.setattr(submission_engine, "detect_captcha", _bounded_poll_no_pre_captcha)
+    monkeypatch.setattr(submission_engine, "is_captcha_challenge_visible", _bounded_poll_always_visible)
+    monkeypatch.setattr(submission_engine.asyncio, "sleep", _bounded_poll_fast_sleep)
+    asyncio.run(_run_bounded_interactive_captcha_case())
