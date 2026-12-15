@@ -500,9 +500,12 @@ def test_cycle_skips_blacklisted_companies_in_prepare_and_dry_run_without_consum
 
     third = prep_runner.run_once("scheduled")
     dr_results = third["steps"]["dry_run"]["results"]
-    assert len(dr_results) == 1
+    # The blacklisted employer is reported as skipped and does not consume the budget.
+    assert [item["reason"] for item in dr_results if item.get("status") == "skipped"] == ["employer excluded"]
+    ran = [item for item in dr_results if item.get("status") != "skipped"]
+    assert len(ran) == 1
     with env["Session"]() as db:
-        ran_job = db.get(Application, dr_results[0]["application_id"]).job
+        ran_job = db.get(Application, ran[0]["application_id"]).job
         assert ran_job.company == "maplebank"
 
 

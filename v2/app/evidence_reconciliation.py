@@ -38,6 +38,12 @@ _NON_SUBMISSION_KINDS = frozenset({
     "materials_draft",
     "materials_approved",
 })
+_VALIDATION_FAILURE_MARKERS = (
+    "validation",
+    "required field",
+    "invalid input",
+    "missing required",
+)
 
 
 class EvidenceType(str, Enum):
@@ -131,11 +137,12 @@ def classify_single_evidence(evidence: SubmissionEvidence) -> list[ClassifiedEvi
     items: list[ClassifiedEvidence] = []
     created_iso = evidence.created_at.isoformat() if evidence.created_at else datetime.now(UTC).isoformat()
 
-    if evidence.kind in _NON_SUBMISSION_KINDS:
+    kind = (evidence.kind or "").strip().lower()
+    if kind in _NON_SUBMISSION_KINDS:
         payload = {
             "evidence_id": evidence.id,
             "application_id": evidence.application_id,
-            "kind": evidence.kind,
+            "kind": kind,
             "type": EvidenceType.DRY_RUN_LEDGER.value,
             "created_at": created_iso,
         }
@@ -145,12 +152,15 @@ def classify_single_evidence(evidence: SubmissionEvidence) -> list[ClassifiedEvi
             source=EvidenceSource.BROWSER_DOM,
             reliability=RELIABILITY_WEIGHTS[(EvidenceType.DRY_RUN_LEDGER, EvidenceSource.BROWSER_DOM)],
             is_sufficient=False,
-            summary=f"Non-submission ledger record ({evidence.kind})",
-            raw_signal=(evidence.confirmation_text or evidence.kind)[:300],
+            summary=f"Non-submission ledger record ({kind})",
+            raw_signal=(evidence.confirmation_text or kind)[:300],
             receipt_reference=None,
             captured_at=created_iso,
             snapshot_hash=compute_snapshot_hash(payload),
         ))
+        return items
+
+    if kind != "submission":
         return items
 
     # 1. Candidate ID / External Reference
@@ -175,31 +185,55 @@ def classify_single_evidence(evidence: SubmissionEvidence) -> list[ClassifiedEvi
             snapshot_hash=compute_snapshot_hash(payload),
         ))
 
-    # 2. Confirmation page text
+    # 2. Confirmation page text or validation failure
     if evidence.confirmation_text and evidence.confirmation_text.strip():
         text_lower = evidence.confirmation_text.lower()
-        has_marker = (not has_negative_confirmation_signal(text_lower)) and any(
-            m in text_lower for m in CONFIRMATION_MARKERS
+        is_validation_err = (not evidence.sufficient) and any(
+            m in text_lower for m in _VALIDATION_FAILURE_MARKERS
         )
-        payload = {
-            "evidence_id": evidence.id,
-            "application_id": evidence.application_id,
-            "type": EvidenceType.CONFIRMATION_PAGE.value,
-            "text": evidence.confirmation_text[:200],
-            "created_at": created_iso,
-        }
-        items.append(ClassifiedEvidence(
-            id=f"{evidence.id}:page_text",
-            evidence_type=EvidenceType.CONFIRMATION_PAGE,
-            source=EvidenceSource.BROWSER_DOM,
-            reliability=RELIABILITY_WEIGHTS[(EvidenceType.CONFIRMATION_PAGE, EvidenceSource.BROWSER_DOM)] if has_marker else 0.40,
-            is_sufficient=has_marker,
-            summary="Observed post-submit confirmation banner" if has_marker else "Page text observed",
-            raw_signal=evidence.confirmation_text[:300],
-            receipt_reference=None,
-            captured_at=created_iso,
-            snapshot_hash=compute_snapshot_hash(payload),
-        ))
+        if is_validation_err:
+            payload = {
+                "evidence_id": evidence.id,
+                "application_id": evidence.application_id,
+                "type": EvidenceType.VALIDATION_ERROR.value,
+                "text": evidence.confirmation_text[:200],
+                "created_at": created_iso,
+            }
+            items.append(ClassifiedEvidence(
+                id=f"{evidence.id}:validation_error",
+                evidence_type=EvidenceType.VALIDATION_ERROR,
+                source=EvidenceSource.BROWSER_DOM,
+                reliability=RELIABILITY_WEIGHTS[(EvidenceType.VALIDATION_ERROR, EvidenceSource.BROWSER_DOM)],
+                is_sufficient=False,
+                summary="Form validation error prevented submission",
+                raw_signal=evidence.confirmation_text[:300],
+                receipt_reference=None,
+                captured_at=created_iso,
+                snapshot_hash=compute_snapshot_hash(payload),
+            ))
+        else:
+            has_marker = (not has_negative_confirmation_signal(text_lower)) and any(
+                m in text_lower for m in CONFIRMATION_MARKERS
+            )
+            payload = {
+                "evidence_id": evidence.id,
+                "application_id": evidence.application_id,
+                "type": EvidenceType.CONFIRMATION_PAGE.value,
+                "text": evidence.confirmation_text[:200],
+                "created_at": created_iso,
+            }
+            items.append(ClassifiedEvidence(
+                id=f"{evidence.id}:page_text",
+                evidence_type=EvidenceType.CONFIRMATION_PAGE,
+                source=EvidenceSource.BROWSER_DOM,
+                reliability=RELIABILITY_WEIGHTS[(EvidenceType.CONFIRMATION_PAGE, EvidenceSource.BROWSER_DOM)] if has_marker else 0.40,
+                is_sufficient=has_marker,
+                summary="Observed post-submit confirmation banner" if has_marker else "Page text observed",
+                raw_signal=evidence.confirmation_text[:300],
+                receipt_reference=None,
+                captured_at=created_iso,
+                snapshot_hash=compute_snapshot_hash(payload),
+            ))
 
     # 3. HTTP redirect / confirmation URL
     if is_confirmation_url(evidence.final_url):
@@ -255,12 +289,20 @@ _PENDING_CONFIRMATION_PHRASES = (
     "confirmation pending",
     "manual check",
     "manual review",
+    "failed",
+    "missing",
+    "cleared",
+    "dismissed",
+    "error",
+    "withdrawn",
 )
 _NON_CONFIRMATION_EVENT_STAGES = frozenset({
     PipelineStage.submission_uncertain.value,
     PipelineStage.needs_review.value,
     PipelineStage.failed.value,
     PipelineStage.rejected.value,
+    PipelineStage.withdrawn.value,
+    PipelineStage.closed.value,
 })
 
 
@@ -281,7 +323,9 @@ def _is_confirmed_email_event(ev: PipelineEvent) -> bool:
         phrase in msg_lower for phrase in _PENDING_CONFIRMATION_PHRASES
     ):
         return False
-    return "confirmation" in msg_lower or "receipt confirmed" in msg_lower
+    has_email_source = "email" in msg_lower or "inbound" in msg_lower
+    has_confirmation_word = "confirmation" in msg_lower or "confirmed" in msg_lower
+    return has_email_source and has_confirmation_word
 
 
 def find_delayed_inbound_confirmations(db: Session, job: Job) -> list[ClassifiedEvidence]:
@@ -394,7 +438,7 @@ def reconcile_application_evidence(db: Session, application: Application) -> Rec
 
         if confidence >= 0.85 and has_positive_confirmation and not conflicts:
             classification = OutcomeClassification.CONFIRMED_SUBMISSION
-        elif confidence >= 0.60:
+        elif confidence >= 0.60 and has_positive_confirmation:
             classification = OutcomeClassification.PROBABLE_SUBMISSION
         elif (
             (has_validation_failure or all(
@@ -412,7 +456,7 @@ def reconcile_application_evidence(db: Session, application: Application) -> Rec
     if application.confirmation_json:
         try:
             parsed = json.loads(application.confirmation_json)
-            if "owner_resolution" in parsed:
+            if isinstance(parsed, dict) and "owner_resolution" in parsed:
                 owner_resolution = parsed["owner_resolution"]
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             logger.debug("Skipping unreadable confirmation_json on %s: %s", application.id, exc)
@@ -457,7 +501,9 @@ def record_owner_resolution(
     current_conf: dict[str, Any] = {}
     if application.confirmation_json:
         try:
-            current_conf = json.loads(application.confirmation_json)
+            parsed = json.loads(application.confirmation_json)
+            if isinstance(parsed, dict):
+                current_conf = parsed
         except (json.JSONDecodeError, TypeError, ValueError):
             current_conf = {}
 

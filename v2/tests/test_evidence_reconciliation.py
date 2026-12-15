@@ -356,3 +356,114 @@ def test_delayed_inbound_confirmation_handles_inbox_matcher_events_and_rejects_u
 
     neg_report_with_ev = reconcile_application_evidence(db_session, app_neg)
     assert neg_report_with_ev.classification is OutcomeClassification.CONFIRMED_NON_SUBMISSION
+
+
+def test_delayed_inbound_confirmation_filters_non_email_and_failed_events(db_session):
+    from app.inbox_matcher import EmailMessage, process_inbox_email
+
+    job = Job(
+        id="job-email-filter-2",
+        title="Fraud Analyst",
+        company="NovaFin",
+        source="greenhouse",
+        external_id="nf-2",
+        url="https://boards.greenhouse.io/novafin/jobs/2",
+        stage=PipelineStage.submission_uncertain.value,
+    )
+    app = Application(id="app-email-filter-2", job_id=job.id, stage=PipelineStage.submission_uncertain.value)
+    db_session.add_all([job, app])
+    db_session.commit()
+
+    bad_events = [
+        PipelineEvent(
+            id="bad-ev-1",
+            job_id=job.id,
+            from_stage=PipelineStage.applying.value,
+            to_stage=PipelineStage.submission_uncertain.value,
+            message="submission_confirmation_uncertain: no receipt observed",
+        ),
+        PipelineEvent(
+            id="bad-ev-2",
+            job_id=job.id,
+            from_stage=PipelineStage.submission_uncertain.value,
+            to_stage=PipelineStage.ready_to_apply.value,
+            message="owner cleared confirmation hold without email",
+        ),
+        PipelineEvent(
+            id="bad-ev-3",
+            job_id=job.id,
+            from_stage=PipelineStage.submitted.value,
+            to_stage=PipelineStage.submitted.value,
+            message="Inbound confirmation check failed: email missing",
+        ),
+        PipelineEvent(
+            id="bad-ev-4",
+            job_id=job.id,
+            from_stage=PipelineStage.submitted.value,
+            to_stage=PipelineStage.rejected.value,
+            message="Email confirmation of rejection",
+            payload_json=json.dumps({"intent": "rejection"}),
+        ),
+    ]
+    db_session.add_all(bad_events)
+    db_session.commit()
+
+    pre_report = reconcile_application_evidence(db_session, app)
+    assert [i for i in pre_report.evidence_items if i.evidence_type is EvidenceType.CONFIRMATION_EMAIL] == []
+    assert pre_report.classification is OutcomeClassification.UNCERTAIN_OUTCOME
+
+    match = process_inbox_email(
+        db_session,
+        EmailMessage(
+            sender="no-reply@greenhouse.io",
+            recipient="candidate@example.com",
+            subject="NovaFin - Fraud Analyst",
+            body="Thank you for applying to NovaFin for Fraud Analyst. Your application has been received.",
+        ),
+    )
+    assert match.matched is True
+
+    post_report = reconcile_application_evidence(db_session, app)
+    email_items = [i for i in post_report.evidence_items if i.evidence_type is EvidenceType.CONFIRMATION_EMAIL]
+    assert len(email_items) == 1
+    assert post_report.classification is OutcomeClassification.CONFIRMED_SUBMISSION
+
+
+def test_validation_error_failure_and_non_dict_owner_resolution(db_session):
+    job = Job(
+        id="job-err-1",
+        title="Customer Success Manager",
+        company="BetaCo",
+        source="lever",
+        external_id="bc-1",
+        url="https://jobs.lever.co/betaco/customer-success-manager",
+        stage=PipelineStage.submission_uncertain.value,
+    )
+    app = Application(
+        id="app-err-1",
+        job_id=job.id,
+        stage=PipelineStage.submission_uncertain.value,
+        last_error="CAPTCHA blocked submission",
+        confirmation_json='["unexpected_list"]',
+    )
+    db_session.add_all([job, app])
+    db_session.commit()
+
+    ev = SubmissionEvidence(
+        id="ev-err-1",
+        application_id=app.id,
+        kind="submission",
+        sufficient=False,
+        confirmation_text="Validation error: required field missing",
+        final_url="https://jobs.lever.co/betaco/customer-success-manager",
+    )
+    db_session.add(ev)
+    db_session.commit()
+
+    report = record_owner_resolution(db_session, app, decision="non_submission", note="Verified not submitted")
+    assert all(i.evidence_type is not EvidenceType.HTTP_REDIRECT for i in report.evidence_items)
+    assert any(i.evidence_type is EvidenceType.VALIDATION_ERROR for i in report.evidence_items)
+    assert report.classification is OutcomeClassification.CONFIRMED_NON_SUBMISSION
+    assert report.confidence == 0.0
+    assert report.owner_resolution is not None
+    assert report.owner_resolution["decision"] == "non_submission"
