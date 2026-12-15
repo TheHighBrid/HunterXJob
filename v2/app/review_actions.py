@@ -16,27 +16,37 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.flags import is_enabled, kill_switch_engaged
 from app.material_store import MaterialsError, material_view, materials_for, materials_ready
 from app.material_workflow import REVIEW_REASON, approve_pending
-from app.models import Application, Job, PipelineStage, ReviewTask, iso_utc
+from app.models import Application, ApplicationMaterial, Job, PipelineStage, ReviewTask, iso_utc
 from app.pipeline import approve_application, shortlist_job, transition
 from app.scheduler import is_company_blacklisted
 from app.state_machine import can_transition
 
 Resolution = Literal["resolved", "dismissed"]
 
-_SUBMISSION_STAGES = frozenset({
+_IMMUTABLE_SUBMISSION_STAGES = frozenset({
     PipelineStage.submitted.value,
     PipelineStage.confirmed.value,
     PipelineStage.submit_pending.value,
     PipelineStage.submission_unknown.value,
+})
+_SUBMISSION_STAGES = frozenset({
+    *_IMMUTABLE_SUBMISSION_STAGES,
     PipelineStage.submission_uncertain.value,
 })
+_TERMINAL_OR_INACTIVE_STAGES = frozenset({
+    PipelineStage.rejected.value,
+    PipelineStage.withdrawn.value,
+    PipelineStage.closed.value,
+    PipelineStage.duplicate.value,
+})
+_NON_BLOCKING_REVIEW_REASONS = frozenset({"liveness_review"})
 _PREPARATION_STAGES = frozenset({
     PipelineStage.shortlisted.value,
     PipelineStage.approved.value,
@@ -141,15 +151,53 @@ def task_detail(db: Session, task: ReviewTask) -> dict[str, Any]:
     }
 
 
+def _other_open_blocking_tasks(
+    db: Session,
+    job: Job | None,
+    application: Application | None,
+    *,
+    exclude_task_id: str | None = None,
+    exclude_reasons: tuple[str, ...] = (),
+) -> bool:
+    filters = []
+    if job is not None:
+        filters.append(ReviewTask.job_id == job.id)
+    if application is not None:
+        filters.append(ReviewTask.application_id == application.id)
+    if not filters:
+        return False
+    ignored_reasons = _NON_BLOCKING_REVIEW_REASONS | set(exclude_reasons)
+    query = select(ReviewTask.id).where(
+        ReviewTask.status == "open",
+        ReviewTask.reason_code.notin_(ignored_reasons),
+        or_(*filters),
+    )
+    if exclude_task_id is not None:
+        query = query.where(ReviewTask.id != exclude_task_id)
+    return db.execute(query.limit(1)).first() is not None
+
+
 def _approve_plan(db: Session, task: ReviewTask, job: Job) -> str | None:
     """Which approval applies to this task (None = nothing to approve)."""
+    if job.stage in _SUBMISSION_STAGES or job.stage in _TERMINAL_OR_INACTIVE_STAGES:
+        return None
+    application = _task_application(db, task, job)
+    if application is not None and (
+        application.stage in _SUBMISSION_STAGES or application.stage in _TERMINAL_OR_INACTIVE_STAGES
+    ):
+        return None
     if job.stage == PipelineStage.review.value:
         return "shortlist"
-    application = _task_application(db, task, job)
-    if application is None or application.stage in _SUBMISSION_STAGES or job.stage in _SUBMISSION_STAGES:
+    if application is None:
         return None
-    if job.stage == PipelineStage.needs_review.value and materials_ready(db, application):
-        return "requeue"
+    if job.stage == PipelineStage.needs_review.value:
+        if task.reason_code == "submission_confirmation_uncertain":
+            return None
+        if _other_open_blocking_tasks(db, job, application, exclude_task_id=task.id):
+            return None
+        if materials_ready(db, application):
+            return "requeue"
+        return None
     if job.stage in _PREPARATION_STAGES:
         return "approve_application"
     return None
@@ -210,18 +258,29 @@ def approve_task(db: Session, settings: Settings, task_id: str) -> dict[str, Any
         raise ReviewActionError(409, "employer is excluded (BLACKLISTED_COMPANIES)")
     plan = _approve_plan(db, task, job)
     if plan is None:
+        application = _task_application(db, task, job)
+        if job.stage == PipelineStage.needs_review.value and _other_open_blocking_tasks(
+            db, job, application, exclude_task_id=task.id
+        ):
+            raise ReviewActionError(409, "other open review tasks remain for this job")
         raise ReviewActionError(409, f"nothing to approve while the job is {job.stage}")
 
     if plan == "shortlist":
         shortlist_job(db, settings, job, "owner approved after review")
     elif plan == "requeue":
         application = _task_application(db, task, job)
+        if application is None or not can_transition(application.stage, PipelineStage.ready_to_apply.value):
+            stage = application.stage if application is not None else "missing"
+            raise ReviewActionError(409, f"application in {stage} cannot be requeued")
         transition(db, job, PipelineStage.ready_to_apply, "owner approved after review; queued for a dry-run")
         application.stage = PipelineStage.ready_to_apply.value
+        application.last_error = None
         db.add(application)
         db.commit()
     else:
         application = _task_application(db, task, job)
+        if application is None:
+            raise ReviewActionError(409, "this task has no application to approve")
         if task.reason_code == REVIEW_REASON:
             try:
                 approve_pending(db, application)
@@ -244,7 +303,11 @@ def reject_task(db: Session, task_id: str) -> dict[str, Any]:
         if job.stage != target.value:
             transition(db, job, target, "owner rejected after review")
         application = _task_application(db, task, job)
-        if application is not None and application.stage not in _SUBMISSION_STAGES:
+        if (
+            application is not None
+            and application.stage not in _IMMUTABLE_SUBMISSION_STAGES
+            and can_transition(application.stage, target.value)
+        ):
             application.stage = target.value
             db.add(application)
             db.commit()
@@ -257,16 +320,21 @@ def resolve_task(db: Session, task_id: str, resolution: Resolution = "resolved")
     task = _open_task(db, task_id)
     job = _task_job(db, task)
     application = _task_application(db, task, job)
-    if task.reason_code == "submission_confirmation_uncertain" and (
+    in_uncertain = (
         (job is not None and job.stage == PipelineStage.submission_uncertain.value)
         or (application is not None and application.stage == PipelineStage.submission_uncertain.value)
-    ):
-        target = PipelineStage.ready_to_apply if resolution == "resolved" else PipelineStage.withdrawn
-        reason_msg = (
-            "owner verified submission was not received; cleared unconfirmed hold for retry"
-            if resolution == "resolved"
-            else "owner dismissed unconfirmed submission hold (handled manually)"
-        )
+    )
+    if task.reason_code == "submission_confirmation_uncertain" and in_uncertain:
+        if resolution == "resolved":
+            if _other_open_blocking_tasks(db, job, application, exclude_task_id=task.id):
+                target = PipelineStage.needs_review
+                reason_msg = "owner verified submission was not received; remaining open review tasks keep job in needs_review"
+            else:
+                target = PipelineStage.ready_to_apply
+                reason_msg = "owner verified submission was not received; cleared unconfirmed hold for retry"
+        else:
+            target = PipelineStage.withdrawn
+            reason_msg = "owner dismissed unconfirmed submission hold (handled manually)"
         if job is not None and job.stage == PipelineStage.submission_uncertain.value:
             transition(db, job, target, reason_msg)
         if application is not None and application.stage == PipelineStage.submission_uncertain.value:
@@ -296,12 +364,27 @@ def clear_uncertain_hold(
     if not in_uncertain:
         raise ReviewActionError(409, f"job is in {job.stage}; no unconfirmed submission hold to clear")
 
-    target = PipelineStage.ready_to_apply if action == "requeue" else PipelineStage.withdrawn
-    msg = (
-        "owner cleared unconfirmed submission hold; re-queued to ready_to_apply"
-        if action == "requeue"
-        else "owner dismissed unconfirmed submission hold (handled manually / withdrawn)"
-    )
+    if action == "requeue":
+        has_other_tasks = _other_open_blocking_tasks(
+            db, job, application, exclude_reasons=("submission_confirmation_uncertain",)
+        )
+        has_material_rows = (
+            application is not None
+            and db.execute(select(ApplicationMaterial.id).where(ApplicationMaterial.application_id == application.id)).first() is not None
+        )
+        if has_other_tasks:
+            target = PipelineStage.needs_review
+            msg = "owner cleared unconfirmed submission hold; remaining open review tasks keep job in needs_review"
+        elif has_material_rows and not materials_ready(db, application):
+            target = PipelineStage.needs_review
+            msg = "owner cleared unconfirmed submission hold; unapproved or stale materials require review"
+        else:
+            target = PipelineStage.ready_to_apply
+            msg = "owner cleared unconfirmed submission hold; re-queued to ready_to_apply"
+    else:
+        target = PipelineStage.withdrawn
+        msg = "owner dismissed unconfirmed submission hold (handled manually / withdrawn)"
+
     if job.stage == PipelineStage.submission_uncertain.value:
         transition(db, job, target, msg)
     if application is not None and application.stage == PipelineStage.submission_uncertain.value:

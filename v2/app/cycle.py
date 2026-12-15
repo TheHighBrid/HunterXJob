@@ -34,7 +34,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
 from app.adapter_runtime import platform_for_job
@@ -45,9 +45,9 @@ from app.credential_store import redact_secrets
 from app.discovery import JobRecord, configured_sources, discover_all, discover_run, upsert_records
 from app.flags import is_enabled, kill_switch_engaged, set_flag, submit_kill_switch_engaged
 from app.job_liveness import CheckContext, Probe, ensure_live, hint_missing_from_feed, run_due_checks
-from app.material_store import MaterialsError
+from app.material_store import MaterialsError, materials_ready
 from app.material_workflow import generate_for_application
-from app.models import Application, ApplicationMaterial, Job, PipelineStage, SchedulerCycle, iso_utc
+from app.models import Application, ApplicationMaterial, Job, PipelineStage, ReviewTask, SchedulerCycle, iso_utc
 from app.pipeline import execute_apply, score_pending_jobs
 from app.profile import readiness, verified_profile
 from app.resume_facts import read_resume_facts
@@ -78,6 +78,29 @@ logger = logging.getLogger(__name__)
 
 STEPS = ("discover", "liveness", "score", "prepare", "dry_run")
 TICK_SECONDS = 30.0
+_NON_BLOCKING_REVIEW_REASONS = frozenset({"liveness_review"})
+
+
+def _has_open_blocking_task(db: Session, job_id: str | None, application_id: str | None) -> bool:
+    filters = []
+    if job_id:
+        filters.append(ReviewTask.job_id == job_id)
+    if application_id:
+        filters.append(ReviewTask.application_id == application_id)
+    if not filters:
+        return False
+    return (
+        db.execute(
+            select(ReviewTask.id)
+            .where(
+                ReviewTask.status == "open",
+                ReviewTask.reason_code.notin_(_NON_BLOCKING_REVIEW_REASONS),
+                or_(*filters),
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
 
 
 class LiveSubmissionLockViolation(RuntimeError):
@@ -122,12 +145,18 @@ class CycleLock:
             raise
 
     def release(self) -> None:
-        if self._fd is not None:
-            if fcntl is not None:
-                fcntl.flock(self._fd, fcntl.LOCK_UN)
-            os.close(self._fd)
-            self._fd = None
-        CycleLock._process_lock.release()
+        try:
+            if self._fd is not None:
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(self._fd, fcntl.LOCK_UN)
+                finally:
+                    try:
+                        os.close(self._fd)
+                    finally:
+                        self._fd = None
+        finally:
+            CycleLock._process_lock.release()
 
     def busy(self) -> bool:
         if self._fd is not None:
@@ -356,7 +385,8 @@ class CycleRunner:
         missing = readiness(verified_profile(db))
         if missing:
             return _skipped("profile is not ready: " + "; ".join(missing))
-        if self.settings.cycle_max_prepare == 0:
+        budget = max(0, self.settings.cycle_max_prepare)
+        if budget == 0:
             return _skipped("CYCLE_MAX_PREPARE=0")
         excluded_prepare_app_stages = (
             PipelineStage.submitted.value,
@@ -385,12 +415,18 @@ class CycleRunner:
             app
             for app in db.execute(rows_query).scalars()
             if not is_company_blacklisted(self.settings, app.job.company)
-        ][: self.settings.cycle_max_prepare]
+        ]
         results = []
         for application in candidates:
+            if len(results) >= budget:
+                break
             if kill_switch_engaged(db):
                 ctx.aborted = True
                 break
+            if is_company_blacklisted(self.settings, application.job.company):
+                continue
+            if _has_open_blocking_task(db, application.job_id, application.id):
+                continue
             gate = ensure_live(db, self.settings, application.job, action="prepare",
                                ctx=CheckContext(probe=self.deps.liveness_probe))
             if not gate.allowed:
@@ -420,8 +456,8 @@ class CycleRunner:
         remaining = s.max_dry_runs_per_day - dry_runs_today(db, since)
         if remaining <= 0:
             return 0, "daily dry-run cap reached"
-        budget = min(s.cycle_max_dry_runs, remaining)
-        return budget, None if budget else "CYCLE_MAX_DRY_RUNS=0"
+        budget = max(0, min(s.cycle_max_dry_runs, remaining))
+        return budget, None if budget > 0 else "CYCLE_MAX_DRY_RUNS=0"
 
     def _dry_run(self, db: Session, ctx: _Context) -> dict[str, Any]:
         budget, reason = self._dry_run_budget(db)
@@ -447,18 +483,27 @@ class CycleRunner:
             )
             .order_by(Job.final_score.desc().nullslast())
         )
-        candidates = [
-            app
-            for app in db.execute(rows_query).scalars()
-            if not is_company_blacklisted(self.settings, app.job.company)
-        ][:budget]
+        candidates = list(db.execute(rows_query).scalars())
         results = []
+        attempted = 0
         for application in candidates:
+            if attempted >= budget:
+                break
             if kill_switch_engaged(db):
                 ctx.aborted = True
                 break
+            if is_company_blacklisted(self.settings, application.job.company):
+                results.append({"application_id": application.id, "status": "skipped", "reason": "employer excluded"})
+                continue
+            if _has_open_blocking_task(db, application.job_id, application.id):
+                results.append({"application_id": application.id, "status": "deferred", "reason": "open_review_task"})
+                continue
+            if not materials_ready(db, application):
+                results.append({"application_id": application.id, "status": "deferred", "reason": "materials_not_ready"})
+                continue
+            attempted += 1
             results.append(self._dry_run_one(db, application.id))
-        return {"status": "ok", "attempted": len(results), "results": results, "submitted": 0}
+        return {"status": "ok", "attempted": attempted, "results": results, "submitted": 0}
 
     def _dry_run_one(self, db: Session, application_id: str) -> dict[str, Any]:
         application = db.get(Application, application_id)
@@ -475,7 +520,7 @@ class CycleRunner:
             result = execute_apply(db, self.settings, application_id, form_provider=self.deps.form_provider)
         except (RuntimeError, ValueError) as exc:
             return {"application_id": application_id, "status": "refused", "reason": str(exc)}
-        if result.get("submitted") is not False:
+        if not isinstance(result, dict) or result.get("submitted") is not False:
             db.rollback()
             set_flag(db, "global_kill_switch", True, "engaged by scheduler: a dry-run reported a submission")
             raise LiveSubmissionLockViolation(f"dry-run for {application_id} did not report submitted=False")
@@ -569,7 +614,8 @@ class CycleRunner:
         while not self._stop.is_set():
             if self.next_run_at is not None and datetime.now(UTC) >= self.next_run_at:
                 self.run_once("scheduled")
-                self.next_run_at = datetime.now(UTC) + timedelta(minutes=self.settings.cycle_interval_minutes)
+                interval = timedelta(minutes=max(1, self.settings.cycle_interval_minutes))
+                self.next_run_at = datetime.now(UTC) + interval
             self.maybe_backup()
             self._stop.wait(TICK_SECONDS)
 

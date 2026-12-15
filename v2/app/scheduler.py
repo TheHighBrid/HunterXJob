@@ -38,6 +38,19 @@ from app.models import (
 logger = logging.getLogger(__name__)
 
 
+_BLOCKED_UNATTENDED_STAGES = frozenset({
+    PipelineStage.rejected.value,
+    PipelineStage.withdrawn.value,
+    PipelineStage.closed.value,
+    PipelineStage.duplicate.value,
+    PipelineStage.submitted.value,
+    PipelineStage.confirmed.value,
+    PipelineStage.submission_uncertain.value,
+    PipelineStage.needs_review.value,
+})
+_BLOCKED_LIVENESS = frozenset({"suspect", "gone", "closed"})
+
+
 @dataclass(slots=True)
 class SchedulerDecision:
     allowed: bool
@@ -162,6 +175,8 @@ def can_run_unattended(db: Session, settings: Settings, job: Job | None = None, 
         return SchedulerDecision(False, "global kill switch")
     if submit_kill_switch_engaged(db):
         return SchedulerDecision(False, "global submit kill switch")
+    if is_enabled(db, "scheduler_paused"):
+        return SchedulerDecision(False, "scheduler paused")
     if not settings.automation_enabled:
         return SchedulerDecision(False, "automation disabled")
     if not is_enabled(db, "unattended_mode"):
@@ -173,8 +188,10 @@ def can_run_unattended(db: Session, settings: Settings, job: Job | None = None, 
     if job is not None:
         if job.duplicate_of_id is not None:
             return SchedulerDecision(False, "duplicate posting")
-        if job.stage in _UNATTENDED_INELIGIBLE_STAGES:
+        if job.stage in _UNATTENDED_INELIGIBLE_STAGES or job.stage in _BLOCKED_UNATTENDED_STAGES:
             return SchedulerDecision(False, f"job stage {job.stage} is not eligible")
+        if (job.liveness or "").strip().lower() in _BLOCKED_LIVENESS:
+            return SchedulerDecision(False, f"posting liveness is {job.liveness}")
         ineligible_app = db.execute(
             select(Application.stage).where(
                 Application.job_id == job.id,
