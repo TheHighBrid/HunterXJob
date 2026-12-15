@@ -39,13 +39,35 @@ CAPTCHA_DETECT_JS = r"""
     document.querySelector('.g-recaptcha[data-size="invisible"]')
   );
 
+  const extractIframeSitekey = (selector, paramNames) => {
+    const iframe = document.querySelector(selector);
+    if (!iframe) return null;
+    const src = iframe.getAttribute('src') || '';
+    if (!src) return null;
+    try {
+      const parsed = new URL(src, window.location.href);
+      for (const name of paramNames) {
+        const val = parsed.searchParams.get(name);
+        if (val) return val;
+      }
+      if (parsed.hash) {
+        const hp = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+        for (const name of paramNames) {
+          const val = hp.get(name);
+          if (val) return val;
+        }
+      }
+    } catch (e) {}
+    return null;
+  };
+
   // 1. Google reCAPTCHA (skip invisible v3/Enterprise badges, but continue checking other widgets)
   const recaptchaEl = document.querySelector('[name="g-recaptcha-response"], .g-recaptcha, iframe[src*="recaptcha"]');
   if (recaptchaEl && !isInvisibleRecaptcha) {
+    const recaptchaWidget = document.querySelector('.g-recaptcha[data-sitekey]') || recaptchaEl.closest('[data-sitekey]');
     const sitekey = recaptchaEl.getAttribute('data-sitekey') ||
-                    (document.querySelector('.g-recaptcha[data-sitekey], [data-sitekey]')
-                      ? document.querySelector('.g-recaptcha[data-sitekey], [data-sitekey]').getAttribute('data-sitekey')
-                      : null);
+                    (recaptchaWidget ? recaptchaWidget.getAttribute('data-sitekey') : null) ||
+                    extractIframeSitekey('iframe[src*="recaptcha"]', ['k', 'sitekey']);
     const resp = document.querySelector('[name="g-recaptcha-response"]');
     const token = resp ? resp.value : null;
     return {
@@ -61,9 +83,10 @@ CAPTCHA_DETECT_JS = r"""
   // 2. hCaptcha
   const hcaptchaEl = document.querySelector('[name="h-captcha-response"], .h-captcha, iframe[src*="hcaptcha"]');
   if (hcaptchaEl) {
-    const fallbackEl = document.querySelector('.h-captcha[data-sitekey]') || document.querySelector('[data-sitekey]');
+    const fallbackEl = document.querySelector('.h-captcha[data-sitekey]') || hcaptchaEl.closest('[data-sitekey]');
     const sitekey = hcaptchaEl.getAttribute('data-sitekey') ||
-                    (fallbackEl ? fallbackEl.getAttribute('data-sitekey') : null);
+                    (fallbackEl ? fallbackEl.getAttribute('data-sitekey') : null) ||
+                    extractIframeSitekey('iframe[src*="hcaptcha"]', ['sitekey', 'k']);
     const resp = document.querySelector('[name="h-captcha-response"]');
     const token = resp ? resp.value : null;
     return {
@@ -79,9 +102,10 @@ CAPTCHA_DETECT_JS = r"""
   // 3. Cloudflare Turnstile
   const turnstileEl = document.querySelector('[name="cf-turnstile-response"], .cf-turnstile, iframe[src*="challenges.cloudflare.com"]');
   if (turnstileEl) {
-    const fallbackEl = document.querySelector('.cf-turnstile[data-sitekey]') || document.querySelector('[data-sitekey]');
+    const fallbackEl = document.querySelector('.cf-turnstile[data-sitekey]') || turnstileEl.closest('[data-sitekey]');
     const sitekey = turnstileEl.getAttribute('data-sitekey') ||
-                    (fallbackEl ? fallbackEl.getAttribute('data-sitekey') : null);
+                    (fallbackEl ? fallbackEl.getAttribute('data-sitekey') : null) ||
+                    extractIframeSitekey('iframe[src*="challenges.cloudflare.com"]', ['sitekey', 'k']);
     const resp = document.querySelector('[name="cf-turnstile-response"]');
     const token = resp ? resp.value : null;
     return {

@@ -35,6 +35,8 @@ from app.evidence import (
 
 logger = logging.getLogger(__name__)
 
+_HARD_MAX_POLL_TICKS = 660  # 5.5 minutes ceiling at 0.5s per tick
+
 SUBMIT_BUTTON_SELECTORS = [
     "#btn-submit",
     ".template-btn-submit",
@@ -424,10 +426,10 @@ async def execute_live_submission(
             if await is_captcha_challenge_visible(page):
                 captcha_detected = True
                 # Dynamically keep at least 30s remaining as long as the user is actively solving the challenge
-                max_ticks = max(max_ticks, tick + 60)
+                max_ticks = min(_HARD_MAX_POLL_TICKS, max(max_ticks, tick + 60))
                 if not captcha_popup_notified:
                     captcha_popup_notified = True
-                    max_ticks = max(max_ticks, tick + 600)  # Allow up to 5 minutes total
+                    max_ticks = min(_HARD_MAX_POLL_TICKS, max(max_ticks, tick + 600))  # Allow up to 5 minutes total
                     try:
                         await page.bring_to_front()
                         if sys.platform == "darwin":
@@ -455,7 +457,7 @@ async def execute_live_submission(
                 # CAPTCHA modal just closed; verify submission did not already complete before re-clicking
                 captcha_resolved = True
                 captcha_popup_notified = False
-                max_ticks = max(max_ticks, tick + 30)
+                max_ticks = min(_HARD_MAX_POLL_TICKS, max(max_ticks, tick + 30))
                 await asyncio.sleep(1.0)
                 final_url = page.url
                 body_text = await _read_body_text(page)
@@ -483,7 +485,7 @@ async def execute_live_submission(
                 retried = await _reclick_submit_if_visible(page, submit_loc)
                 if retried is not None:
                     submit_loc = retried
-                max_ticks = max(max_ticks, tick + 30)
+                max_ticks = min(_HARD_MAX_POLL_TICKS, max(max_ticks, tick + 30))
 
         # Check sufficiency against post-submit delta before optional screenshot capture
         sufficient, confirmation_text, candidate_id = _evaluate_post_submit(body_text, final_url)

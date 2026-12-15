@@ -2,7 +2,8 @@ import asyncio
 
 from playwright.async_api import async_playwright
 
-from app.captcha_bridge import MockCaptchaSolver, detect_captcha, inject_captcha_token
+from app import submission_engine
+from app.captcha_bridge import CaptchaChallenge, MockCaptchaSolver, detect_captcha, inject_captcha_token
 from app.evidence import record_evidence
 from app.models import Application, Job, PipelineStage
 from app.submission_engine import execute_live_submission
@@ -553,3 +554,95 @@ def test_detect_captcha_checks_hcaptcha_when_invisible_recaptcha_present():
             await browser.close()
 
     asyncio.run(_run())
+
+
+def test_detect_captcha_extracts_iframe_sitekey_without_cross_provider_leak():
+    async def _test():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content("""
+            <html><body>
+              <iframe src="https://www.google.com/recaptcha/api2/anchor?k=iframe-recaptcha-key-42"></iframe>
+              <textarea name="g-recaptcha-response"></textarea>
+              <div class="cf-turnstile" data-sitekey="turnstile-other-key"></div>
+            </body></html>
+            """)
+            challenge = await detect_captcha(page)
+            assert challenge.detected is True
+            assert challenge.captcha_type == "recaptcha"
+            assert challenge.sitekey == "iframe-recaptcha-key-42"
+            await browser.close()
+
+    asyncio.run(_test())
+
+
+def test_live_submission_interactive_captcha_poll_is_bounded(monkeypatch):
+    class _FakeLoc:
+        async def count(self):
+            return 1
+
+        def nth(self, _idx):
+            return self
+
+        async def inner_text(self):
+            return "Submit application"
+
+        async def evaluate(self, *_args):
+            return "button"
+
+        async def get_attribute(self, _name):
+            return None
+
+        @property
+        def first(self):
+            return self
+
+        async def is_visible(self):
+            return True
+
+        async def is_enabled(self):
+            return True
+
+        async def scroll_into_view_if_needed(self):
+            return None
+
+        async def hover(self):
+            return None
+
+        async def click(self):
+            return None
+
+    class _FakePage:
+        url = "https://jobs.example.com/apply"
+
+        def locator(self, _sel):
+            return _FakeLoc()
+
+        async def evaluate(self, _js, *_args):
+            return "Application form still open"
+
+        async def bring_to_front(self):
+            return None
+
+    async def _fast_sleep(_sec):
+        return None
+
+    async def _no_pre_captcha(_page):
+        return CaptchaChallenge(detected=False)
+
+    async def _always_visible_popup(_page):
+        return True
+
+    monkeypatch.setattr(submission_engine, "_HARD_MAX_POLL_TICKS", 5)
+    monkeypatch.setattr(submission_engine, "detect_captcha", _no_pre_captcha)
+    monkeypatch.setattr(submission_engine, "is_captcha_challenge_visible", _always_visible_popup)
+    monkeypatch.setattr(submission_engine.asyncio, "sleep", _fast_sleep)
+
+    async def _test():
+        res = await execute_live_submission(_FakePage(), allow_live_submit=True)
+        assert res.status == "submission_uncertain"
+        assert res.success is False
+        assert res.captcha_detected is True
+
+    asyncio.run(_test())
