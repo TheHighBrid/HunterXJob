@@ -320,7 +320,7 @@ class _ReusableServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 def _start_login_server():
     class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, _format, *args):
+        def log_message(self, format, *args):  # pylint: disable=redefined-builtin
             return
 
         def do_GET(self):
@@ -525,7 +525,7 @@ def test_pipeline_deterministic_gate_uses_settings_min_salary_cad():
 def test_browser_filler_detects_login_wall_without_enrolled_credential():
     # Pure login page (no #app form inputs) should fail closed with login_required
     class PureLoginHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, _format, *args):
+        def log_message(self, format, *args):  # pylint: disable=redefined-builtin
             return
 
         def do_GET(self):
@@ -655,7 +655,7 @@ def test_browser_filler_blocks_cross_origin_redirects_and_incomplete_portal_auth
 
     # 2. Cross-origin 302 redirect during goto or wizard advance fails closed without filling/submitting
     class EvilTargetHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, _format, *args):
+        def log_message(self, format, *args):  # pylint: disable=redefined-builtin
             return
 
         def do_GET(self):
@@ -678,7 +678,7 @@ def test_browser_filler_blocks_cross_origin_redirects_and_incomplete_portal_auth
     evil_thread.start()
 
     class RedirectSourceHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, _format, *args):
+        def log_message(self, format, *args):  # pylint: disable=redefined-builtin
             return
 
         def do_GET(self):

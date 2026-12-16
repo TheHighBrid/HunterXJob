@@ -1,4 +1,3 @@
-/* global chrome */
 /**
  * HunterXJob Autofill Engine
  * Precision form filler with React/Angular synthetic event dispatching,
@@ -126,9 +125,7 @@
     setSelectValue(element, value) {
       if (!element) return;
       // eslint-disable-next-line xss/no-mixed-html -- DOM prototype descriptor, not HTML markup
-      const proto = typeof window !== "undefined" && window.HTMLSelectElement
-        ? window.HTMLSelectElement.prototype
-        : null;
+      const proto = typeof window !== "undefined" && window.HTMLSelectElement ? window.HTMLSelectElement.prototype : null;
       const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
       if (desc?.set) {
         desc.set.call(element, value);

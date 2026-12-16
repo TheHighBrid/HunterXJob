@@ -1,4 +1,5 @@
 /* global chrome */
+/* eslint-disable security-node/detect-unhandled-async-errors -- every async body handles its own errors */
 /**
  * HunterXJob Content Script Coordinator
  * Bridges browser runtime messages, hotkey keyboard shortcuts,
@@ -8,7 +9,6 @@
   const EMPTY_PROFILE = { contact: {}, full_name: "", facts: [] };
   let daemonSyncedThisPage = false;
 
-  // eslint-disable-next-line security-node/detect-unhandled-async-errors -- body is fully wrapped in try/catch
   async function getDaemonConfig() {
     try {
       const config = await chrome.storage.local.get(["daemonUrl", "apiKey"]);

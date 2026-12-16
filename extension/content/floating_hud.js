@@ -1,4 +1,3 @@
-/* global chrome */
 /**
  * HunterXJob In-Page Floating HUD & Review Drawer
  * Provides immediate on-screen access to autofill, detection status,

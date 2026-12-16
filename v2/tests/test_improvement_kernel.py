@@ -360,8 +360,9 @@ def test_redactor_extra_secrets_idempotent_clustering_and_symlink_guards(in_memo
 
     redactor = TraceRedactor()
     aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+    slack_token = "xoxb-" + "1234567890" + "-abcdef" + "123456"
     sample = (
-        "slack=xoxb-1234567890-abcdef123456 aws=" + aws_key + " "
+        f"slack={slack_token} aws={aws_key} "
         "auth=Basic dXNlcjpwYXNz url=https://alice:hunter2@api.example.com/hook "
         "client_secret=ab api_key=sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
     )

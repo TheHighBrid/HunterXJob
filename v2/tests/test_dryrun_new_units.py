@@ -49,7 +49,7 @@ class _FixtureHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(FIXTURES_DIR), **kwargs)
 
-    def log_message(self, _format, *args):
+    def log_message(self, format, *args):  # pylint: disable=redefined-builtin
         pass
 
 

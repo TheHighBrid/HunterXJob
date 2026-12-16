@@ -1,4 +1,3 @@
-/* global chrome */
 /**
  * HunterXJob Content Detectors
  * Identifies active job application platforms, foreground modal forms, and metadata.

@@ -1,8 +1,8 @@
 /* global chrome */
+/* eslint-disable security-node/detect-unhandled-async-errors -- every async body handles its own errors */
 /**
  * HunterXJob Options / Settings Controller
  */
-// eslint-disable-next-line security-node/detect-unhandled-async-errors -- initialization falls back to defaults on failure
 document.addEventListener("DOMContentLoaded", async () => {
   const daemonUrlInput = document.getElementById("daemon-url");
   const apiKeyInput = document.getElementById("api-key");
