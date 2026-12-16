@@ -51,5 +51,10 @@
       "/node_modules/",
       "/dist/"
     ]
+  },
+  "overrides": {
+    "decode-uri-component": "0.5.1",
+    "minimatch": "11.0.10",
+    "image-size": "2.0.3"
   }
 }

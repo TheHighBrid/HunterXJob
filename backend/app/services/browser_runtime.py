@@ -7,6 +7,7 @@ adapters receive pages from this runtime and never launch browser processes.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -14,10 +15,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from app.config import Settings, get_settings
 
@@ -103,7 +105,7 @@ class BrowserRuntime:
             self._session_started_monotonic = time.monotonic()
             self._applications_in_session = 0
             logger.info("browser runtime connected in %s mode", self.mode)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._reset_handles(stop_driver=True)
             raise BrowserRuntimeError(
                 f"could not initialize browser runtime in {self.mode} mode: {exc}"
@@ -119,7 +121,8 @@ class BrowserRuntime:
         self._recycle_if_needed()
         self.connect()
         self._assert_owner_thread()
-        assert self._context is not None
+        if self._context is None:
+            raise BrowserRuntimeError("browser context is not initialized")
 
         page = self._context.new_page()
         page.set_default_timeout(self.settings.BROWSER_DEFAULT_TIMEOUT_MS)
@@ -171,7 +174,7 @@ class BrowserRuntime:
 
             metadata = {
                 "application_key": str(application_key),
-                "captured_at": datetime.now(timezone.utc).isoformat(),
+                "captured_at": datetime.now(UTC).isoformat(),
                 "browser_mode": self.mode,
                 "page_url": getattr(page, "url", ""),
                 "capture_errors": capture_errors,
@@ -187,10 +190,8 @@ class BrowserRuntime:
 
             self._artifact_index[str(application_key)] = artifacts
             self._applications_in_session += 1
-            try:
+            with contextlib.suppress(Exception):
                 page.close()
-            except Exception:  # noqa: BLE001
-                pass
 
     def artifacts_for(self, application_key: str) -> dict[str, str]:
         """Return the latest evidence paths captured for an application."""
@@ -216,17 +217,13 @@ class BrowserRuntime:
         if self._owner_thread_id is not None:
             self._assert_owner_thread()
 
-        try:
+        with contextlib.suppress(Exception):
             if self.mode in {"persistent", "managed"} and self._context is not None:
                 self._context.close()
-        except Exception:  # noqa: BLE001
-            pass
 
-        try:
+        with contextlib.suppress(Exception):
             if self.mode == "managed" and self._browser is not None:
                 self._browser.close()
-        except Exception:  # noqa: BLE001
-            pass
 
         # In CDP mode Browser.close() would terminate the externally managed
         # native Chromium process. Stopping Playwright only disconnects the
@@ -253,7 +250,7 @@ class BrowserRuntime:
 
     def _artifact_dir(self, application_key: str) -> Path:
         safe_key = _SAFE_PATH_RE.sub("_", str(application_key)).strip("._") or "application"
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         path = Path(self.settings.BROWSER_ARTIFACT_DIR) / safe_key / timestamp
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -274,10 +271,8 @@ class BrowserRuntime:
 
     def _reset_handles(self, stop_driver: bool) -> None:
         if stop_driver and self._playwright is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._playwright.stop()
-            except Exception:  # noqa: BLE001
-                pass
         self._playwright = None
         self._browser = None
         self._context = None
@@ -341,7 +336,7 @@ def probe_browser(settings: Settings | None = None) -> dict[str, Any]:
 
     version_url = resolved.BROWSER_CDP_URL.rstrip("/") + "/json/version"
     try:
-        with urllib.request.urlopen(  # noqa: S310 - loopback/configured endpoint
+        with urllib.request.urlopen(  # noqa: S310  # nosec B310 - loopback/configured endpoint
             version_url,
             timeout=max(1.0, resolved.BROWSER_HEALTH_TIMEOUT_SECONDS),
         ) as response:

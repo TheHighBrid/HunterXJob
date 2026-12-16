@@ -1463,7 +1463,7 @@ async def fill_application_form(
                             "portal_auth_blocked: login_required (sign-in form detected with no enrolled portal credential)"
                         )
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("Unauthenticated portal password probe skipped: %s", exc)
+                    logger.debug("Unauthenticated portal sign-in probe skipped: %s", exc)
 
             if not portal_auth_blocked and not nav_origin_blocked:
                 # Fetch latest promoted champion harness in real time for dynamic selector overrides

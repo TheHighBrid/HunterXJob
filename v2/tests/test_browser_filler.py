@@ -14,7 +14,7 @@ class _FixtureHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(FIXTURES_DIR), **kwargs)
 
-    def log_message(self, format, *args):
+    def log_message(self, _format, *args):
         # Silence standard server logging
         pass
 
@@ -354,7 +354,7 @@ def test_browser_filler_route_guard_blocks_cross_loopback_subresources_and_navig
     forbidden_hits: list[str] = []
 
     class ForbiddenHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
+        def log_message(self, _format, *args):
             return
 
         def do_GET(self):
@@ -368,7 +368,7 @@ def test_browser_filler_route_guard_blocks_cross_loopback_subresources_and_navig
     threading.Thread(target=forbidden_srv.serve_forever, daemon=True).start()
 
     class FixtureHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
+        def log_message(self, _format, *args):
             return
 
         def do_GET(self):

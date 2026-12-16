@@ -1,7 +1,6 @@
 """Shared pytest fixtures: temp SQLite DB, TestClient, fake LLM provider."""
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 

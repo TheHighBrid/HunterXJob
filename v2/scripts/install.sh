@@ -16,6 +16,7 @@ if ! command -v python3.12 >/dev/null 2>&1; then
 fi
 
 python3.12 -m venv .venv
+# shellcheck source=/dev/null
 source .venv/bin/activate
 python -m pip install --upgrade pip setuptools wheel
 python -m pip install -e '.[browser,dev]'

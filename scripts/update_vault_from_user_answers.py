@@ -1,7 +1,7 @@
 """Update HunterXJob Answers Vault and profile supplement with user-provided answers."""
 import json
-import sqlite3
 from pathlib import Path
+
 import yaml
 
 VAULT_DIR = Path("docs/Answers Vault")
@@ -812,7 +812,7 @@ with open(SEED_JSON, "w", encoding="utf-8") as f:
 print(f"Updated {SEED_JSON} with {len(new_answers)} verified answer policies.")
 
 # 2. Update Profile YAML
-with open(PROFILE_YAML, "r", encoding="utf-8") as f:
+with open(PROFILE_YAML, encoding="utf-8") as f:
     profile_data = yaml.safe_load(f)
 
 profile_data["verified"] = True
@@ -875,7 +875,7 @@ with open(PROFILE_YAML, "w", encoding="utf-8") as f:
 print(f"Updated {PROFILE_YAML} with verified status and complete facts.")
 
 # 3. Update Master Answer Policy YAML
-with open(MASTER_YAML, "r", encoding="utf-8") as f:
+with open(MASTER_YAML, encoding="utf-8") as f:
     master_data = yaml.safe_load(f)
 
 # Map of question_bank key -> updates
@@ -943,10 +943,11 @@ with open(MASTER_YAML, "w", encoding="utf-8") as f:
 print(f"Updated {MASTER_YAML} question_bank ({updated_qb_count} policies upgraded to verified answers).")
 
 # 4. Seed the database
-import sys
+import sys  # noqa: E402 - imported here so the local v2 package is importable first
+
 sys.path.insert(0, str(Path("v2").resolve()))
-from app.db import SessionLocal, init_db
-from app.vault_store import seed_answer_vault_from_policy
+from app.db import SessionLocal, init_db  # noqa: E402
+from app.vault_store import seed_answer_vault_from_policy  # noqa: E402
 
 init_db()
 with SessionLocal() as session:

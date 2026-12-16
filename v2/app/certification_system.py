@@ -54,7 +54,7 @@ def get_git_commit(cwd: Path | None = None) -> str:
     if not git_bin:
         return "unknown"
     try:
-        res = subprocess.run(  # noqa: S603  # nosec B603
+        res = subprocess.run(  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
             [git_bin, "rev-parse", "HEAD"],
             cwd=cwd or Path(__file__).parent.parent,
             capture_output=True,

@@ -44,7 +44,7 @@ def _playwright_chromium_available() -> bool:
             browser = p.chromium.launch()
             browser.close()
         return True
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 

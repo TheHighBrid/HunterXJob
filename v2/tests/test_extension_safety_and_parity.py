@@ -35,7 +35,7 @@ def test_extension_js_files_pass_node_syntax_check():
     js_files = sorted(EXT_DIR.rglob("*.js"))
     assert len(js_files) >= 7
     for js_file in js_files:
-        proc = subprocess.run([node, "-c", str(js_file)], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+        proc = subprocess.run([node, "-c", str(js_file)], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         assert proc.returncode == 0, f"node -c failed for {js_file}: {proc.stderr}"
 
 
@@ -172,7 +172,7 @@ def test_extension_engine_never_fabricates_pii_and_enforces_truth_guard():
       assert.ok(dispatched.includes("input") && dispatched.includes("change"));
     }})().catch((err) => {{ console.error(err); process.exit(1); }});
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
     assert proc.returncode == 0, f"Node engine test failed:\n{proc.stderr}\n{proc.stdout}"
 
 
@@ -214,7 +214,7 @@ def test_extension_detectors_cover_all_ats_and_mapped_canadian_portals():
       assert.strictEqual(res.id, expectedId, `Expected ${{expectedId}} for ${{rawUrl}}, got ${{res.id}}`);
     }}
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
     assert proc.returncode == 0, f"Node detector test failed:\n{proc.stderr}\n{proc.stdout}"
 
 
@@ -303,7 +303,7 @@ def test_extension_daemon_url_guard_blocks_cleartext_public_http_and_bad_schemes
       assert.strictEqual(res.url, null);
     }}
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
     assert proc.returncode == 0, f"Node daemon_url test failed:\n{proc.stderr}\n{proc.stdout}"
 
 
@@ -329,7 +329,7 @@ def test_extension_detectors_reject_domain_substring_spoofing():
       assert.strictEqual(res.id, "generic", `Expected generic for spoofed ${{rawUrl}}, got ${{res.id}}`);
     }}
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
     assert proc.returncode == 0, f"Node detector spoof test failed:\n{proc.stderr}\n{proc.stdout}"
 
 
@@ -415,7 +415,7 @@ def test_extension_engine_blocks_third_party_fuzzy_consent_and_out_of_order_answ
       assert.strictEqual(second.value, "ValTwo");
     }})().catch((err) => {{ console.error(err); process.exit(1); }});
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
     assert proc.returncode == 0, f"Node engine hardening test failed:\n{proc.stderr}\n{proc.stdout}"
 
 
@@ -535,7 +535,7 @@ def test_extension_worker_and_options_hardening():
     assert "Daemon Auth Required" in popup_src
 
     content_src = (EXT_DIR / "content" / "content.js").read_text(encoding="utf-8")
-    assert "sender && sender.tab" in content_src
+    assert "sender?.tab" in content_src
     assert "syncDaemon" in content_src
 
     hud_src = (EXT_DIR / "content" / "floating_hud.js").read_text(encoding="utf-8")
@@ -708,5 +708,5 @@ def test_extension_truth_guard_controls_and_dom_hardening():
       assert.ok(report.skipped[0].reason.includes("non-boolean"));
     }})().catch((err) => {{ console.error(err); process.exit(1); }});
     """
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
     assert proc.returncode == 0, f"Node hardening test failed:\n{proc.stderr}\n{proc.stdout}"

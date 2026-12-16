@@ -230,7 +230,7 @@ def test_dashboard_inline_script_syntax_and_xss_hardening(client_env, tmp_path):
 
     node = shutil.which("node")
     if node:
-        syntax = subprocess.run([node, "-c", str(js_path)], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+        syntax = subprocess.run([node, "-c", str(js_path)], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         assert syntax.returncode == 0, syntax.stderr
 
         # Extract the three pure helper functions and verify runtime escaping/URL filtering
@@ -250,7 +250,7 @@ assert.strictEqual(safeHttpUrl("//evil.example/path"), "");
 assert.strictEqual(safeHttpUrl("https://boards.greenhouse.io/acme/jobs/1"), "https://boards.greenhouse.io/acme/jobs/1");
 assert.strictEqual(safeHttpUrl("/api/jobs/1/artifacts/post_submit.png", true), "/api/jobs/1/artifacts/post_submit.png");
 """
-        probe_res = subprocess.run([node, "-e", probe_js], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+        probe_res = subprocess.run([node, "-e", probe_js], capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         assert probe_res.returncode == 0, probe_res.stderr
 
     # Evidence ledger badge starts at 0 (not hardcoded 9) and uses nullish coalescing

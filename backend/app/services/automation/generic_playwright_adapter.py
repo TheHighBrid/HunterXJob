@@ -6,6 +6,7 @@ its own browser process.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass
 
@@ -73,7 +74,7 @@ def _label_for(page, element) -> str:
                 if text:
                     return text
         return name or elem_id
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ""
 
 
@@ -164,7 +165,7 @@ class GenericPlaywrightAdapter(ApplicationAdapter):
         for element in inputs:
             try:
                 input_type = (element.get_attribute("type") or "text").lower()
-            except Exception:
+            except Exception:  # noqa: BLE001, S112  # nosec B112
                 continue
             if input_type in ("submit", "button", "checkbox", "radio"):
                 continue
@@ -174,35 +175,29 @@ class GenericPlaywrightAdapter(ApplicationAdapter):
 
             if input_type == "file":
                 if match.field_key == "resume" or match.field_key is None:
-                    try:
+                    with contextlib.suppress(Exception):
                         element.set_input_files(resume_pdf_path)
                         filled_fields.add("resume")
-                    except Exception:
-                        pass
                 continue
 
             if match.field_key and match.confidence >= _MIN_CONFIDENCE:
                 value = value_by_field.get(match.field_key)
                 if value:
-                    try:
+                    with contextlib.suppress(Exception):
                         element.fill(value)
                         filled_fields.add(match.field_key)
-                    except Exception:
-                        pass
                 continue
 
             if self.qa_bank is not None and label_text:
                 qa = self.qa_bank.match_question(label_text)
                 if qa is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         element.fill(qa.answer_text)
-                    except Exception:
-                        pass
                     continue
 
             try:
                 is_required = element.get_attribute("required") is not None
-            except Exception:
+            except Exception:  # noqa: BLE001
                 is_required = False
             if is_required:
                 low_confidence_required.append(label_text or "(unlabeled field)")

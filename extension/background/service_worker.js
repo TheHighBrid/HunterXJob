@@ -1,3 +1,4 @@
+/* global chrome */
 /**
  * HunterXJob Background Service Worker
  * Manages global keyboard shortcuts, context menus, and background communications.
@@ -33,7 +34,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 // Handle Context Menu click
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === "hunterx-autofill-context" && tab && tab.id) {
+  if (info.menuItemId === "hunterx-autofill-context" && tab?.id) {
     sendActionToTab(tab, "HUNTERX_TRIGGER_AUTOFILL", info.pageUrl || "");
   }
 });
@@ -70,6 +71,7 @@ function sendActionToTab(tabOrId, action, fallbackUrl = "") {
   const tabUrl = (typeof tabOrId === "object" && tabOrId !== null ? (tabOrId.url || tabOrId.pendingUrl || "") : "") || fallbackUrl;
   if (!tabId) return;
 
+  // biome-ignore lint/correctness/useQwikValidLexicalScope: vanilla DOM callback, not a Qwik lexical scope
   const injectAndSend = (knownUrl) => {
     if (!isInjectableTabUrl(knownUrl)) return;
 
@@ -105,7 +107,7 @@ function sendActionToTab(tabOrId, action, fallbackUrl = "") {
     );
   };
 
-  chrome.tabs.sendMessage(tabId, { action }, (_response) => {
+  chrome.tabs.sendMessage(tabId, { action }, () => {
     if (!chrome.runtime.lastError) return;
     if (tabUrl) {
       injectAndSend(tabUrl);

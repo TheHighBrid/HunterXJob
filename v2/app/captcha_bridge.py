@@ -233,7 +233,7 @@ async def inject_captcha_token(page: Any, challenge: CaptchaChallenge, token: st
         challenge.response_token = token
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.error("Failed to inject captcha token: %s", exc)
+        logger.error("Failed to inject captcha solution: %s", exc)
         return False
 
 
@@ -426,9 +426,9 @@ class CloudCaptchaSolver:
                         solution = poll_data.get("solution", {})
                         token = solution.get("gRecaptchaResponse") or solution.get("token") or solution.get("text")
                         if token:
-                            logger.info("CloudCaptchaSolver resolved token for task %s", task_id)
+                            logger.info("CloudCaptchaSolver resolved task %s", task_id)
                             return str(token)
-                        logger.error("CloudCaptchaSolver ready response missing token: %s", poll_data)
+                        logger.error("CloudCaptchaSolver ready response missing solution: %s", poll_data)
                         return None
                     if status == "processing":
                         continue

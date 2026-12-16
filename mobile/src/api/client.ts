@@ -34,6 +34,16 @@ import type {
   Summary,
 } from "./types";
 
+/** Loosely-typed response from the vault simulator (the API returns a free-form object). */
+export interface VaultSimulationResult {
+  resolved?: boolean;
+  value?: string | number | null;
+  canonical_key?: string;
+  category?: string;
+  source?: string;
+  confidence?: number;
+}
+
 export type ApiErrorKind = "config" | "timeout" | "network" | "http" | "parse";
 
 /** Thrown by every api.* call. Always carries a user-presentable message. */
@@ -176,7 +186,7 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
         promoted_to_ready?: number;
         revalidated?: number;
         remaining_open?: number;
-        details: any[];
+        details: unknown[];
       }>("/api/review-tasks/revalidate", {
         task_ids: taskIds,
       }),
@@ -198,9 +208,9 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
     deleteAnswer: (answerId: string) =>
       request<{ deleted: boolean; id: string; key: string }>(`/api/answers/${encodeURIComponent(answerId)}`, { method: "DELETE" }),
     vaultCatalog: () =>
-      request<{ catalog_size: number; items: any[]; candidate: any }>("/api/vault/catalog"),
+      request<{ catalog_size: number; items: Record<string, unknown>[]; candidate: Record<string, unknown> | null }>("/api/vault/catalog"),
     simulateVault: (question: string, options?: string[]) =>
-      post<any>("/api/vault/simulate", { question, options }),
+      post<VaultSimulationResult>("/api/vault/simulate", { question, options }),
 
     runJobAutonomous: (jobId: string, dryRun = false) =>
       post<{
@@ -276,6 +286,7 @@ export function createClient(getConfig: () => ClientConfig, fetchImpl: FetchLike
     credentials: () => request<CredentialRecord[]>("/api/credentials"),
     enrollCredential: (payload: CredentialEnroll) => post<CredentialRecord>("/api/credentials", payload),
     deleteCredential: (portal: string, account: string) =>
+      // nosemgrep: rules_lgpl_javascript_ssrf_rule-node-ssrf -- relative API path; base URL is validated by the client.
       request<CredentialDeleteResult>(`/api/credentials/${encodeURIComponent(portal)}/${encodeURIComponent(account)}`, { method: "DELETE" }),
   };
 }

@@ -33,13 +33,12 @@ from app.models import (
     ResumeVersion,
 )
 from app.services import safety
-from app.services.runtime_settings import RuntimeSettings, load_runtime_settings
 from app.services.automation.base import ApplicationAdapter
 from app.services.automation.email_adapter import EmailAdapter
 from app.services.automation.generic_playwright_adapter import GenericPlaywrightAdapter
 from app.services.automation.greenhouse_adapter import GreenhouseAdapter
 from app.services.automation.lever_adapter import LeverAdapter
-from app.services.content_generation import generate_application_email, generate_cover_letter
+from app.services.content_generation import generate_cover_letter
 from app.services.email_monitor import check_inbox_for_status_updates
 from app.services.job_sources.generic_feed import GenericFeedAdapter
 from app.services.job_sources.greenhouse import GreenhouseAdapter as GreenhouseSourceAdapter
@@ -47,7 +46,7 @@ from app.services.job_sources.lever import LeverAdapter as LeverSourceAdapter
 from app.services.llm.factory import get_llm_provider
 from app.services.matching import score_job_fit
 from app.services.qa_bank import QAAnswerBank
-from app.services.resume_render import render_resume_pdf
+from app.services.runtime_settings import RuntimeSettings, load_runtime_settings
 
 logger = logging.getLogger("hunterxjob.scheduler")
 
@@ -148,7 +147,7 @@ def automation_cycle() -> AutomationRun:
     """Process queued applications, respecting safety rails, one run record per cycle."""
     settings = get_settings()
     db = db_module.SessionLocal()
-    run = AutomationRun(started_at=dt.datetime.utcnow())
+    run = AutomationRun(started_at=dt.datetime.now(dt.UTC).replace(tzinfo=None))
     errors: list[str] = []
     try:
         runtime = load_runtime_settings(db, settings)
@@ -158,7 +157,7 @@ def automation_cycle() -> AutomationRun:
         db.refresh(run)
 
         if not runtime.automation_enabled:
-            run.finished_at = dt.datetime.utcnow()
+            run.finished_at = dt.datetime.now(dt.UTC).replace(tzinfo=None)
             run.errors_json = json.dumps(["automation is disabled in settings; cycle skipped"])
             db.add(run)
             db.commit()
@@ -271,7 +270,7 @@ def automation_cycle() -> AutomationRun:
             application.notes = result.detail
             if result.status == "submitted":
                 application.status = ApplicationStatus.APPLIED.value
-                application.submitted_at = dt.datetime.utcnow()
+                application.submitted_at = dt.datetime.now(dt.UTC).replace(tzinfo=None)
                 run.applications_submitted += 1
             elif result.status == "blocked":
                 application.status = ApplicationStatus.BLOCKED.value
@@ -284,7 +283,7 @@ def automation_cycle() -> AutomationRun:
             db.add(application)
             db.commit()
 
-        run.finished_at = dt.datetime.utcnow()
+        run.finished_at = dt.datetime.now(dt.UTC).replace(tzinfo=None)
         run.errors_json = json.dumps(errors)
         db.add(run)
         db.commit()
@@ -326,7 +325,7 @@ def report_generation_cycle(period: str = "daily") -> Report:
     """
     db = db_module.SessionLocal()
     try:
-        now = dt.datetime.utcnow()
+        now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
         since_period = now - (dt.timedelta(days=1) if period == "daily" else dt.timedelta(days=7))
         since_today = now - dt.timedelta(days=1)
         since_week = now - dt.timedelta(days=7)

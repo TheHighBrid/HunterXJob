@@ -7,6 +7,7 @@ returns a summary usable for report logging.
 """
 from __future__ import annotations
 
+import contextlib
 import email
 import imaplib
 from dataclasses import dataclass, field
@@ -159,10 +160,8 @@ def check_inbox_for_status_updates(
                     )
             db.commit()
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 conn.logout()
-            except Exception:
-                pass
     except Exception as exc:  # noqa: BLE001
         return EmailCheckResult(error=f"IMAP polling failed: {exc}")
 
@@ -176,10 +175,10 @@ def _extract_body(msg) -> str:
             if content_type == "text/plain":
                 try:
                     return part.get_payload(decode=True).decode(errors="ignore")
-                except Exception:
+                except Exception:  # noqa: BLE001, S112  # nosec B112
                     continue
         return ""
     try:
         return msg.get_payload(decode=True).decode(errors="ignore")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ""

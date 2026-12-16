@@ -65,6 +65,7 @@ EOF_UBUNTU
   # proot-distro exposes the Termux home tree inside normal Linux guests, so
   # the repository remains reachable at the same absolute path. Pass the path
   # explicitly rather than assuming /root/HunterXJob.
+  # shellcheck disable=SC2016 # $HUNTERX_CERT_ROOT must expand inside the guest shell, not here.
   exec proot-distro login ubuntu -- \
     env HUNTERX_CERT_ROOT="$ROOT" \
     bash -lc 'cd "$HUNTERX_CERT_ROOT" && exec bash scripts/prepare_proot_certification.sh'

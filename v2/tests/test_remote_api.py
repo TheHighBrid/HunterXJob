@@ -120,9 +120,22 @@ def _task(db, job, application=None, reason="decision_review"):
 # ------------------------------------------------------------------------- auth
 
 
+def _iter_api_routes(routes):
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield route
+        else:
+            # FastAPI >= 0.164 keeps included routers lazily instead of
+            # flattening them into app.routes, so recurse into the original
+            # router object to reach the concrete APIRoute objects.
+            nested = getattr(route, "original_router", None)
+            if nested is not None:
+                yield from _iter_api_routes(nested.routes)
+
+
 def _api_routes():
-    for route in main.app.routes:
-        if isinstance(route, APIRoute) and route.path.startswith("/api/") and route.path != "/api/health":
+    for route in _iter_api_routes(main.app.routes):
+        if route.path.startswith("/api/") and route.path != "/api/health":
             for method in sorted(route.methods):
                 yield method, route.path
 

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess  # nosec B404
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -113,12 +114,12 @@ def isolated_profile_dir(base_dir: Path, portal: str, account: str) -> Path:
         raise ValueError("isolated profile base directory cannot be a symlink")
     resolved_base = base_dir.resolve()
     resolved_base.mkdir(parents=True, exist_ok=True)
-    os.chmod(resolved_base, 0o700)  # nosec: owner-only directory for browser profile isolation
+    os.chmod(resolved_base, stat.S_IRWXU)  # nosec: owner-only directory for browser profile isolation
     portal_dir = resolved_base / portal_slug
     if portal_dir.is_symlink():
         raise ValueError("isolated profile directory cannot be a symlink")
     portal_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(portal_dir, 0o700)  # nosec: owner-only directory for browser profile isolation
+    os.chmod(portal_dir, stat.S_IRWXU)  # nosec: owner-only directory for browser profile isolation
     raw_profile_dir = portal_dir / account_slug
     if raw_profile_dir.is_symlink():
         raise ValueError("isolated profile directory cannot be a symlink")
@@ -126,7 +127,7 @@ def isolated_profile_dir(base_dir: Path, portal: str, account: str) -> Path:
     if not profile_dir.is_relative_to(resolved_base):
         raise ValueError("isolated profile path escaped base directory")
     profile_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(profile_dir, 0o700)  # nosec: owner-only directory for browser profile isolation
+    os.chmod(profile_dir, stat.S_IRWXU)  # nosec: owner-only directory for browser profile isolation
     return profile_dir
 
 
@@ -213,7 +214,7 @@ class CredentialStore:
         if self.keychain:
             cmd += ["-k", self.keychain]
         cmd += list(args)
-        return subprocess.run(cmd, capture_output=True, text=True, shell=False)  # noqa: S603  # nosec B603
+        return subprocess.run(cmd, capture_output=True, text=True, shell=False)  # noqa: S603  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
 
     @staticmethod
     def _validate_token(label: str, value: str) -> str:

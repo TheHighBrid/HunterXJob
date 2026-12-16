@@ -32,7 +32,7 @@ def _try_fill(page, selectors: list[str], value: str) -> bool:
             if locator.count() > 0:
                 locator.fill(value)
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001, S112  # nosec B112
             continue
     return False
 
@@ -44,7 +44,7 @@ def _try_set_input_files(page, selectors: list[str], file_path: str) -> bool:
             if locator.count() > 0:
                 locator.set_input_files(file_path)
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001, S112  # nosec B112
             continue
     return False
 
@@ -56,7 +56,7 @@ def _try_click(page, selectors: list[str]) -> bool:
             if locator.count() > 0:
                 locator.click()
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001, S112  # nosec B112
             continue
     return False
 

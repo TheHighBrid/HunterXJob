@@ -562,7 +562,7 @@ def test_material_store_rejects_traversal_application_id(tmp_path):
 
 
 def test_render_strips_xml_control_chars_and_rejects_symlink_write(tmp_path):
-    import xml.etree.ElementTree as ET
+    from defusedxml import ElementTree as ET
 
     from app.render import escape, write_file
 
@@ -584,7 +584,7 @@ def test_render_strips_xml_control_chars_and_rejects_symlink_write(tmp_path):
     }
     docx_bytes = render_docx_bytes(doc)
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as archive:
-        ET.fromstring(archive.read("word/document.xml"))  # noqa: S314 - parsing bytes we just rendered
+        ET.fromstring(archive.read("word/document.xml"))  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml - parsing bytes we just rendered
     pdf_bytes = render_pdf_bytes(doc)
     assert pdf_bytes.startswith(b"%PDF")
 

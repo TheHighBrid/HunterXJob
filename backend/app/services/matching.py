@@ -16,7 +16,7 @@ _STOPWORDS = {
     "on", "for", "with", "as", "is", "are", "was", "were", "be", "been",
     "being", "at", "by", "this", "that", "it", "from", "will", "you",
     "your", "we", "our", "they", "their", "have", "has", "had", "not",
-    "our", "us", "who", "what", "which", "can", "using", "use", "into",
+    "us", "who", "what", "which", "can", "using", "use", "into",
     "about", "including", "etc", "such", "than", "also", "any", "all",
     "job", "role", "work", "working", "team", "years", "year", "experience",
 }

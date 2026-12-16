@@ -152,7 +152,7 @@ def wizard_server(tmp_path_factory):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(root), **kwargs)
 
-        def log_message(self, format, *args):
+        def log_message(self, _format, *args):
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)

@@ -18,7 +18,7 @@ def _uuid() -> str:
 
 
 def _now() -> dt.datetime:
-    return dt.datetime.utcnow()
+    return dt.datetime.now(dt.UTC).replace(tzinfo=None)
 
 
 class ApplicationStatus(str, enum.Enum):
@@ -79,7 +79,7 @@ class ResumeVersion(Base):
     is_base: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
 
-    tailored_for_job: Mapped["JobPosting | None"] = relationship(
+    tailored_for_job: Mapped[JobPosting | None] = relationship(
         foreign_keys=[tailored_for_job_id]
     )
 
@@ -121,8 +121,8 @@ class Application(Base):
     thread_email_id: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
 
-    job_posting: Mapped["JobPosting"] = relationship(foreign_keys=[job_posting_id])
-    resume_version: Mapped["ResumeVersion | None"] = relationship(foreign_keys=[resume_version_id])
+    job_posting: Mapped[JobPosting] = relationship(foreign_keys=[job_posting_id])
+    resume_version: Mapped[ResumeVersion | None] = relationship(foreign_keys=[resume_version_id])
 
 
 class QAAnswer(Base):
