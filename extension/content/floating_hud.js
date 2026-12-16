@@ -1,3 +1,4 @@
+/* global chrome */
 /**
  * HunterXJob In-Page Floating HUD & Review Drawer
  * Provides immediate on-screen access to autofill, detection status,
@@ -199,6 +200,7 @@
 
     async triggerAutofill() {
       const fillBtn = this.hudEl.querySelector("#hunterx-btn-fill");
+      // biome-ignore lint/correctness/useQwikValidLexicalScope: vanilla DOM callback, not a Qwik lexical scope
       const setFillLabel = (text, showShortcut = true) => {
         if (!fillBtn) return;
         fillBtn.textContent = "";
@@ -269,7 +271,7 @@
         this.showToast("✓ Application logged to HunterXJob DB (dedup checked).");
       } catch (err) {
         if (logBtn) logBtn.textContent = "✓ Log Applied";
-        this.showToast(`Could not log to daemon: ${err && err.message ? err.message : "offline"}`);
+        this.showToast(`Could not log to daemon: ${err?.message ? err.message : "offline"}`);
       } finally {
         if (logBtn) logBtn.disabled = false;
       }
@@ -290,6 +292,7 @@
         return;
       }
 
+      // biome-ignore lint/correctness/useQwikValidLexicalScope: vanilla DOM callback, not a Qwik lexical scope
       const appendRow = (labelText, sourceText, valueText, warn, isSkipped) => {
         const row = document.createElement("div");
         row.className = isSkipped ? "hx-review-row hx-review-row-skipped" : "hx-review-row";
@@ -355,6 +358,7 @@
       if (!handle) return;
       let mouseX = 0;
       let mouseY = 0;
+      // biome-ignore lint/correctness/useQwikValidLexicalScope: vanilla DOM callback, not a Qwik lexical scope
       const onMouseMove = (ev) => {
         ev.preventDefault();
         const deltaX = mouseX - ev.clientX;
@@ -370,6 +374,7 @@
         this.hudEl.style.right = "auto";
         this.hudEl.style.bottom = "auto";
       };
+      // biome-ignore lint/correctness/useQwikValidLexicalScope: vanilla DOM callback, not a Qwik lexical scope
       const onMouseUp = () => {
         document.removeEventListener("mouseup", onMouseUp);
         document.removeEventListener("mousemove", onMouseMove);

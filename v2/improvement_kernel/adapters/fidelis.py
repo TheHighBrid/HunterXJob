@@ -19,11 +19,6 @@ from typing import Any
 import httpx
 from sqlalchemy.orm import Session
 
-try:
-    import numpy as np
-except ImportError:
-    np = None
-
 from improvement_kernel.adapters._common import (
     coerce_finite_float,
     coerce_non_negative_int,

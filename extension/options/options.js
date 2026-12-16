@@ -1,6 +1,8 @@
+/* global chrome */
 /**
  * HunterXJob Options / Settings Controller
  */
+// eslint-disable-next-line security-node/detect-unhandled-async-errors -- initialization falls back to defaults on failure
 document.addEventListener("DOMContentLoaded", async () => {
   const daemonUrlInput = document.getElementById("daemon-url");
   const apiKeyInput = document.getElementById("api-key");
@@ -24,6 +26,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function tryFetchBundledJson(relPath, fallbackValue) {
     try {
+      // nosemgrep: rules_lgpl_javascript_ssrf_rule-node-ssrf -- chrome.runtime.getURL returns an extension-internal URL
       const res = await fetch(chrome.runtime.getURL(relPath));
       if (!res.ok) return fallbackValue;
       return await res.json();
@@ -183,14 +186,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     if (profileWorkAuth) {
       const auths = facts
-        .filter((f) => f && f.category === "work_authorization" && f.data && f.data.authorized)
+        .filter((f) => f?.category === "work_authorization" && f.data?.authorized)
         .map((f) => `${f.data.country}${f.data.status ? ` (${f.data.status})` : ""}`);
       profileWorkAuth.textContent = auths.length ? auths.join(", ") : "Not verified";
     }
 
     if (profileLanguages) {
       const langs = facts
-        .filter((f) => f && f.category === "language" && f.data && f.data.name)
+        .filter((f) => f?.category === "language" && f.data?.name)
         .map((f) => `${f.data.name}${f.data.proficiency ? ` (${f.data.proficiency})` : ""}`);
       profileLanguages.textContent = langs.length ? langs.join(", ") : "Not verified";
     }
@@ -203,6 +206,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const keys = Object.keys(vault || {}).sort();
     for (const key of keys) {
       // Object.keys only returns own properties, so no hasOwnProperty check needed
+      // eslint-disable-next-line security/detect-object-injection -- key comes from Object.keys(vault)
       const item = vault[key];
       const isSensitive = Boolean(item?.sensitive);
       const valStr = isSensitive ? "•••••••• (sensitive)" : String(item?.value || "");

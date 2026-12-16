@@ -30,7 +30,7 @@ def render_cover_letter_html(profile: dict[str, Any], cover_letter_text: str) ->
     return template.render(
         profile=profile,
         cover_letter_text=cover_letter_text,
-        today=dt.date.today().strftime("%B %d, %Y"),
+        today=dt.datetime.now(dt.UTC).date().strftime("%B %d, %Y"),
     )
 
 
@@ -53,7 +53,7 @@ def _html_to_pdf(html: str, output_path: str) -> str:
                 page.pdf(path=output_path, format="Letter", print_background=True)
             finally:
                 browser.close()
-    except Exception as exc:  # noqa: BLE001 - re-raise with actionable context
+    except Exception as exc:
         raise RuntimeError(
             "Failed to render PDF via Playwright Chromium. If this is a fresh "
             "install, run `python -m playwright install chromium` first. "

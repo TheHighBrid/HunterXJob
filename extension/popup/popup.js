@@ -1,3 +1,4 @@
+/* global chrome */
 /**
  * HunterXJob Extension Popup Controller
  */
@@ -45,12 +46,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       span.textContent = text;
       candidateTags.appendChild(span);
     };
-    const caAuth = facts.find((f) => f && f.category === "work_authorization" && f.data && f.data.country === "CA" && f.data.authorized);
+    const caAuth = facts.find((f) => f?.category === "work_authorization" && f.data?.country === "CA" && f.data.authorized);
     if (caAuth) {
       appendTag(`🇨🇦 ${caAuth.data.status || "Authorized (CA)"}`);
     }
     appendTag("🛡 Truth Guard Active");
-    const langCount = facts.filter((f) => f && f.category === "language").length;
+    const langCount = facts.filter((f) => f?.category === "language").length;
     if (langCount > 0) {
       appendTag(`🗣 ${langCount} Verified Language(s)`);
     }
@@ -110,7 +111,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Get active tab info
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && tab.id) {
+  if (tab?.id) {
     chrome.tabs.sendMessage(tab.id, { action: "HUNTERX_GET_PAGE_INFO" }, (response) => {
       if (chrome.runtime.lastError || !response) {
         platformBadge.textContent = "Page Ready";
@@ -163,7 +164,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Toggle HUD / Review Drawer
   btnToggleHud.addEventListener("click", () => {
-    if (tab && tab.id) {
+    if (tab?.id) {
       chrome.tabs.sendMessage(tab.id, { action: "HUNTERX_TOGGLE_REVIEW" }, () => {
         if (chrome.runtime.lastError) {
           showToast("Review drawer unavailable on this tab. Reload or open a job page.");

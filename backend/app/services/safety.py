@@ -20,7 +20,7 @@ from app.services.runtime_settings import RuntimeSettings
 
 
 def _submitted_today_count(db: Session) -> int:
-    start_of_day = dt.datetime.combine(dt.date.today(), dt.time.min)
+    start_of_day = dt.datetime.combine(dt.datetime.now(dt.UTC).date(), dt.time.min)
     stmt = select(func.count(Application.id)).where(
         Application.submitted_at.is_not(None),
         Application.submitted_at >= start_of_day,
@@ -54,10 +54,10 @@ def is_blacklisted(company: str, settings: RuntimeSettings) -> bool:
     if not company:
         return False
     company_lower = company.strip().lower()
-    for entry in settings.blacklisted_companies:
-        if entry and (entry == company_lower or entry in company_lower):
-            return True
-    return False
+    return any(
+        entry and (entry == company_lower or entry in company_lower)
+        for entry in settings.blacklisted_companies
+    )
 
 
 def can_submit_now(db: Session, settings: RuntimeSettings, company: str) -> tuple[bool, str]:

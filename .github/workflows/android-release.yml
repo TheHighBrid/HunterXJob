@@ -5,11 +5,6 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Release tag to attach APK to (e.g. v1.2.0)'
-        required: false
-        default: 'v1.2.0'
 
 permissions:
   contents: write
@@ -50,7 +45,7 @@ jobs:
 
       - name: Stage APK outputs
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.release_tag || github.ref_name || 'v1.1.0' }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
         run: |
           mkdir -p ../apk-out
           cp android/app/build/outputs/apk/release/app-release.apk "../apk-out/HunterXJob-${RELEASE_TAG}.apk"
@@ -64,7 +59,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name || 'v1.2.0' }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "HunterXJob ${RELEASE_TAG}" --notes "HunterXJob ${RELEASE_TAG} Android Release"
           gh release upload "$RELEASE_TAG" ../apk-out/* --clobber

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { api, describeError } from "@/api/client";
+import { api, describeError, type VaultSimulationResult } from "@/api/client";
 import { Badge } from "@/components/Badge";
 import { Banner } from "@/components/Banner";
 import { Card, Muted, Row } from "@/components/Card";
@@ -50,7 +50,7 @@ export default function VaultScreen() {
   const [simQuestion, setSimQuestion] = useState(SIMULATOR_PRESETS[0].question);
   const [simOptions, setSimOptions] = useState(SIMULATOR_PRESETS[0].options);
   const [simRunning, setSimRunning] = useState(false);
-  const [simResult, setSimResult] = useState<any | null>(null);
+  const [simResult, setSimResult] = useState<VaultSimulationResult | null>(null);
 
   // Add/update policy state
   const [newKey, setNewKey] = useState("");

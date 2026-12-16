@@ -8,6 +8,7 @@ pages come from :class:`BrowserRuntime`.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -174,7 +175,7 @@ def _try_fill(scope: Any, selectors: list[str], value: str) -> str | None:
             if locator.count() > 0:
                 locator.fill(value)
                 return selector
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112  # nosec B112
             continue
     return None
 
@@ -189,7 +190,7 @@ def _try_set_input_files(scope: Any, file_path: str) -> str | None:
             if locator.count() > 0:
                 locator.set_input_files(file_path)
                 return selector
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112  # nosec B112
             continue
     return None
 
@@ -201,7 +202,7 @@ def _try_click(scope: Any, selectors: list[str]) -> str | None:
             if locator.count() > 0:
                 locator.click()
                 return selector
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112  # nosec B112
             continue
     return None
 
@@ -235,10 +236,8 @@ def _follow_apply_action(page: Any, diagnostics: dict[str, Any]) -> bool:
             diagnostics["resolution_steps"].append(
                 {"action": "click_apply_button", "scope": scope_name, "selector": selector}
             )
-            try:
+            with contextlib.suppress(Exception):
                 page.wait_for_load_state("domcontentloaded", timeout=5_000)
-            except Exception:  # noqa: BLE001
-                pass
             return True
     return False
 
@@ -329,7 +328,7 @@ def _page_text(page: Any) -> str:
     for _, scope in _scope_entries(page):
         try:
             chunks.append(scope.content() or "")
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112  # nosec B112
             continue
     return "\n".join(chunks).lower()
 
@@ -497,10 +496,8 @@ class GreenhouseAdapter(ApplicationAdapter):
             )
         diagnostics["filled_fields"]["submit"] = submit_selector
 
-        try:
+        with contextlib.suppress(Exception):
             page.wait_for_timeout(2_000)
-        except Exception:  # noqa: BLE001
-            pass
         page_text = _page_text(page)
         page_urls = [url.lower() for url in _page_urls(page)]
         confirmed = any(keyword in page_text for keyword in _CONFIRMATION_KEYWORDS) or any(

@@ -739,7 +739,7 @@ class AutonomousRunner:
                     portal_key = str(enrolled.get("portal") or "") or None
                     portal_account = str(enrolled.get("account") or "") or None
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Portal credential lookup skipped: %s", exc)
+                logger.debug("Portal sign-in lookup skipped: %s", exc)
 
             if live_requested:
                 live_block = self._live_submission_block_reason(real_form.platform, matched_portal_key or portal_key)

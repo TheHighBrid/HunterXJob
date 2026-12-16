@@ -21,7 +21,7 @@ class FakeLocator:
         self.elements = elements
 
     @property
-    def first(self) -> "FakeLocator":
+    def first(self) -> FakeLocator:
         return FakeLocator(self.elements[:1])
 
     def count(self) -> int:

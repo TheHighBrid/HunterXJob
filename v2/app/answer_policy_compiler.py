@@ -65,6 +65,61 @@ class MasterAnswerPolicy:
     def get(self, key: str) -> PolicyQuestionItem | None:
         return self.items_by_key.get(key)
 
+    def _exact_rank(self, item: PolicyQuestionItem, idx: int, normalized: str) -> tuple[int, float, int]:
+        best: tuple[int, float, int] = (-1, 0.0, 0)
+        for q in item.questions:
+            q_norm = normalize_text(q)
+            if q_norm and q_norm == normalized:
+                rank = (3, float(len(q_norm)), -idx)
+                if rank > best:
+                    best = rank
+        return best
+
+    def _regex_rank(
+        self, item: PolicyQuestionItem, idx: int, normalized: str, stripped_raw: str
+    ) -> tuple[int, float, int]:
+        best: tuple[int, float, int] = (-1, 0.0, 0)
+        for pat in item.compiled_patterns:
+            match = pat.search(stripped_raw) or pat.search(normalized)
+            if match:
+                rank = (2, float(len(match.group(0))), -idx)
+                if rank > best:
+                    best = rank
+        return best
+
+    def _fuzzy_rank(
+        self, item: PolicyQuestionItem, idx: int, normalized: str, n_tokens: set[str]
+    ) -> tuple[tuple[int, float, int], float]:
+        best: tuple[int, float, int] = (-1, 0.0, 0)
+        best_score = 0.0
+        for q in item.questions:
+            q_norm = normalize_text(q)
+            if not q_norm:
+                continue
+            if len(q_norm) >= 6 and re.search(rf"(?<!\w){re.escape(q_norm)}(?!\w)", normalized):
+                rank = (1, float(len(q_norm)), -idx)
+                if rank > best:
+                    best, best_score = rank, 90.0
+            elif (
+                len(normalized) >= 12
+                and len(n_tokens) >= 2
+                and re.search(rf"(?<!\w){re.escape(normalized)}(?!\w)", q_norm)
+            ):
+                rank = (1, float(len(normalized)), -idx)
+                if rank > best:
+                    best, best_score = rank, 90.0
+
+            q_tokens = set(q_norm.split())
+            if q_tokens and n_tokens and (len(n_tokens) >= 2 or len(q_tokens) == 1):
+                union = q_tokens | n_tokens
+                jaccard = len(q_tokens & n_tokens) / len(union) if union else 0.0
+                if jaccard >= 0.70:
+                    score = jaccard * 100.0
+                    rank = (0, score, -idx)
+                    if rank > best:
+                        best, best_score = rank, score
+        return best, best_score
+
     def find_match(self, question_text: str) -> tuple[PolicyQuestionItem | None, float]:
         """Find the best matching PolicyQuestionItem for the given question text.
 
@@ -83,60 +138,16 @@ class MasterAnswerPolicy:
         best_score = 0.0
 
         for idx, item in enumerate(self.items_list):
-            # 1. Exact normalized phrase equality (highest priority)
-            for q in item.questions:
-                q_norm = normalize_text(q)
-                if q_norm and q_norm == normalized:
-                    rank = (3, float(len(q_norm)), -idx)
-                    if rank > best_rank:
-                        best_rank = rank
-                        best_score = 100.0
-                        best_item = item
-
-            # 2. Compiled regex pattern match (longest matched span wins)
-            for pat in item.compiled_patterns:
-                m = pat.search(stripped_raw) or pat.search(normalized)
-                if m:
-                    rank = (2, float(len(m.group(0))), -idx)
-                    if rank > best_rank:
-                        best_rank = rank
-                        best_score = 100.0
-                        best_item = item
-
-            # 3. Safe containment & token Jaccard similarity
-            for q in item.questions:
-                q_norm = normalize_text(q)
-                if not q_norm:
-                    continue
-                if len(q_norm) >= 6 and re.search(rf"(?<!\w){re.escape(q_norm)}(?!\w)", normalized):
-                    rank = (1, float(len(q_norm)), -idx)
-                    if rank > best_rank:
-                        best_rank = rank
-                        best_score = 90.0
-                        best_item = item
-                elif (
-                    len(normalized) >= 12
-                    and len(n_tokens) >= 2
-                    and re.search(rf"(?<!\w){re.escape(normalized)}(?!\w)", q_norm)
-                ):
-                    rank = (1, float(len(normalized)), -idx)
-                    if rank > best_rank:
-                        best_rank = rank
-                        best_score = 90.0
-                        best_item = item
-
-                q_tokens = set(q_norm.split())
-                if q_tokens and n_tokens and (len(n_tokens) >= 2 or len(q_tokens) == 1):
-                    inter = q_tokens & n_tokens
-                    union = q_tokens | n_tokens
-                    jaccard = len(inter) / len(union) if union else 0.0
-                    if jaccard >= 0.70:
-                        score = jaccard * 100.0
-                        rank = (0, score, -idx)
-                        if rank > best_rank:
-                            best_rank = rank
-                            best_score = score
-                            best_item = item
+            candidates = (
+                (self._exact_rank(item, idx, normalized), 100.0),
+                (self._regex_rank(item, idx, normalized, stripped_raw), 100.0),
+                self._fuzzy_rank(item, idx, normalized, n_tokens),
+            )
+            for rank, score in candidates:
+                if rank > best_rank:
+                    best_rank = rank
+                    best_score = score
+                    best_item = item
 
         if best_item is not None and best_score >= 70.0:
             return best_item, best_score
@@ -155,6 +166,41 @@ def _compile_pattern_from_phrase(phrase: str) -> re.Pattern[str]:
     body = r"\s+".join(re.escape(tok) for tok in tokens)
     pattern_str = r"(?<!\w)" + body + r"(?!\w)"
     return re.compile(pattern_str, re.IGNORECASE)
+
+
+def _build_policy_item(entry: dict[str, Any]) -> PolicyQuestionItem | None:
+    key = str(entry.get("key") or "").strip()
+    if not key:
+        return None
+
+    raw_questions = [str(q).strip() for q in (entry.get("questions") or []) if str(q).strip()]
+    compiled: list[re.Pattern[str]] = []
+    for q in raw_questions:
+        try:
+            compiled.append(_compile_pattern_from_phrase(q))
+        except (re.error, ValueError) as exc:
+            logger.debug("Failed compiling pattern for %r: %s", q, exc)
+
+    try:
+        stage = int(entry.get("stage") or 1)
+    except (TypeError, ValueError):
+        stage = 1
+
+    raw_cond = entry.get("condition")
+    return PolicyQuestionItem(
+        key=key,
+        stage=stage,
+        category=str(entry.get("category") or "general").strip() or "general",
+        questions=raw_questions,
+        mode=str(entry.get("mode") or "auto").strip().lower() or "auto",
+        answer=str(entry.get("answer") or "").strip(),
+        answer_variants=[str(v).strip() for v in (entry.get("answer_variants") or []) if str(v).strip()],
+        option_equivalents=[str(o).strip() for o in (entry.get("option_equivalents") or []) if str(o).strip()],
+        condition=str(raw_cond).strip() if raw_cond not in (None, "") else None,
+        sensitive=bool(entry.get("sensitive")),
+        notes=str(entry.get("notes") or "").strip(),
+        compiled_patterns=compiled,
+    )
 
 
 def load_master_policy(path: Path | str | None = None, *, force_reload: bool = False) -> MasterAnswerPolicy:
@@ -187,41 +233,10 @@ def load_master_policy(path: Path | str | None = None, *, force_reload: bool = F
     for entry in question_bank:
         if not isinstance(entry, dict):
             continue
-        key = str(entry.get("key") or "").strip()
-        if not key:
+        item = _build_policy_item(entry)
+        if item is None:
             continue
-
-        raw_questions = [str(q).strip() for q in (entry.get("questions") or []) if str(q).strip()]
-        compiled: list[re.Pattern[str]] = []
-        for q in raw_questions:
-            try:
-                compiled.append(_compile_pattern_from_phrase(q))
-            except (re.error, ValueError) as e:
-                logger.debug("Failed compiling pattern for %r: %s", q, e)
-
-        try:
-            stage = int(entry.get("stage") or 1)
-        except (TypeError, ValueError):
-            stage = 1
-
-        raw_cond = entry.get("condition")
-        condition = str(raw_cond).strip() if raw_cond not in (None, "") else None
-
-        item = PolicyQuestionItem(
-            key=key,
-            stage=stage,
-            category=str(entry.get("category") or "general").strip() or "general",
-            questions=raw_questions,
-            mode=str(entry.get("mode") or "auto").strip().lower() or "auto",
-            answer=str(entry.get("answer") or "").strip(),
-            answer_variants=[str(v).strip() for v in (entry.get("answer_variants") or []) if str(v).strip()],
-            option_equivalents=[str(o).strip() for o in (entry.get("option_equivalents") or []) if str(o).strip()],
-            condition=condition,
-            sensitive=bool(entry.get("sensitive")),
-            notes=str(entry.get("notes") or "").strip(),
-            compiled_patterns=compiled,
-        )
-        items_by_key[key] = item
+        items_by_key[item.key] = item
         items_list.append(item)
 
     decision_contract = raw.get("decision_contract")

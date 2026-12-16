@@ -1,3 +1,4 @@
+/* global chrome */
 /**
  * HunterXJob Content Script Coordinator
  * Bridges browser runtime messages, hotkey keyboard shortcuts,
@@ -7,6 +8,7 @@
   const EMPTY_PROFILE = { contact: {}, full_name: "", facts: [] };
   let daemonSyncedThisPage = false;
 
+  // eslint-disable-next-line security-node/detect-unhandled-async-errors -- body is fully wrapped in try/catch
   async function getDaemonConfig() {
     try {
       const config = await chrome.storage.local.get(["daemonUrl", "apiKey"]);
@@ -31,6 +33,7 @@
   async function tryFetchBundledJson(relPath, fallbackValue) {
     try {
       const url = chrome.runtime.getURL(relPath);
+      // nosemgrep: rules_lgpl_javascript_ssrf_rule-node-ssrf -- chrome.runtime.getURL returns an extension-internal URL
       const res = await fetch(url);
       if (!res.ok) return fallbackValue;
       return await res.json();
@@ -208,10 +211,10 @@
 
     // Listen for runtime messages from extension popup or background worker
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-      if (chrome.runtime && chrome.runtime.id && sender && sender.id && sender.id !== chrome.runtime.id) {
+      if (chrome.runtime?.id && sender?.id && sender.id !== chrome.runtime.id) {
         return false;
       }
-      if (sender && sender.tab) {
+      if (sender?.tab) {
         return false;
       }
       if (!request || typeof request !== "object") {

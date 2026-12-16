@@ -1,4 +1,3 @@
-import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useSubscription, MAX_DAILY_FREE_APPLICATIONS } from "@/store/subscription";

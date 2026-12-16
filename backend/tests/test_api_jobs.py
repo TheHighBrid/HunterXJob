@@ -1,5 +1,4 @@
 """GET /api/jobs via FastAPI TestClient, with API key auth."""
-from tests.conftest import TEST_API_KEY
 
 
 def _seed_job(client, title="Backend Engineer", company="Acme", score=80.0):

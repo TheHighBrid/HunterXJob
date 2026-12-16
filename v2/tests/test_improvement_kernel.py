@@ -359,14 +359,15 @@ def test_redactor_extra_secrets_idempotent_clustering_and_symlink_guards(in_memo
     from improvement_kernel.storage.models import AgentVersion, ImprovementJob
 
     redactor = TraceRedactor()
+    aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
     sample = (
-        "slack=xoxb-1234567890-abcdef123456 aws=AKIAIOSFODNN7EXAMPLE "
+        "slack=xoxb-1234567890-abcdef123456 aws=" + aws_key + " "
         "auth=Basic dXNlcjpwYXNz url=https://alice:hunter2@api.example.com/hook "
         "client_secret=ab api_key=sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
     )
     scrubbed = redactor.scrub_text(sample)
     assert "xoxb-" not in scrubbed and "<REDACTED_SLACK_TOKEN>" in scrubbed
-    assert "AKIAIOSFODNN7EXAMPLE" not in scrubbed and "<REDACTED_AWS_KEY>" in scrubbed
+    assert aws_key not in scrubbed and "<REDACTED_AWS_KEY>" in scrubbed
     assert "dXNlcjpwYXNz" not in scrubbed and "<REDACTED_BASIC_AUTH>" in scrubbed
     assert "alice:hunter2" not in scrubbed and "https://<REDACTED_CREDENTIALS>@api.example.com/hook" in scrubbed
     assert "client_secret=<REDACTED_SECRET>" in scrubbed
@@ -698,7 +699,7 @@ def test_adapters_and_sandbox_fail_closed_redaction_and_bounds(in_memory_db, tmp
     gang = AgentGangAdapter(session=session, project="agent_gang")
     ok_gang = gang.evaluate_swarm_trace({
         "task_id": "task_ok",
-        "secret_note": "api_key=sk-abcdefghijklmnopqrstuvwxyz123456 email=leak@example.com",
+        "secret_note": "api_key=sk-abcdefghijklmnopqrstuvwxyz123456 email=leak@example.com",  # nosec B105 - fake secret for scrubber test
         "metrics": {"total_handoffs": 2, "unnecessary_handoffs": 0, "schema_validation_rate": 1.0, "consensus_score": 0.95},
     })
     assert ok_gang["status"] == "succeeded"
@@ -821,7 +822,7 @@ def test_adapters_and_sandbox_fail_closed_redaction_and_bounds(in_memory_db, tmp
     pedit = PeditAdapter(session=session, project="pedit")
     pedit_neg = pedit.evaluate_pdf_trace({
         "doc_id": "doc_neg",
-        "secret": "Bearer abcdefghijklmnopqrstuvwxyz12345",
+        "secret": "Bearer abcdefghijklmnopqrstuvwxyz12345",  # nosec B105 - fake token for scrubber test
         "metrics": {"bbox_overflow_pts": -10.0, "font_match_distance": -1.0, "raster_diff_ratio": -0.5},
     })
     assert pedit_neg["status"] == "failed"

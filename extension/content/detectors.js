@@ -1,3 +1,4 @@
+/* global chrome */
 /**
  * HunterXJob Content Detectors
  * Identifies active job application platforms, foreground modal forms, and metadata.
@@ -37,9 +38,10 @@
 
   const detectors = {
     detectPlatform(loc = window.location, doc = document) {
-      const host = String((loc && loc.hostname) || "").toLowerCase();
-      const path = String((loc && loc.pathname) || "").toLowerCase();
-      const href = String((loc && loc.href) || "").toLowerCase();
+      const host = String(loc?.hostname || "").toLowerCase();
+      const path = String(loc?.pathname || "").toLowerCase();
+      const href = String(loc?.href || "").toLowerCase();
+      // biome-ignore lint/correctness/useQwikValidLexicalScope: vanilla DOM callback, not a Qwik lexical scope
       const hasSel = (sel) => Boolean(doc && typeof doc.querySelector === "function" && doc.querySelector(sel) !== null);
 
       // 1. LinkedIn
@@ -235,7 +237,7 @@
       }
 
       // Fallback: Generic job application form
-      const title = (doc && doc.title) || "";
+      const title = doc?.title || "";
       const hasJobIndicators = /job|career|apply|application|candidate|recruit/i.test(`${title} ${href}`);
       return {
         id: "generic",

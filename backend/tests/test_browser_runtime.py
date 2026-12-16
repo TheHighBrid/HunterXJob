@@ -136,7 +136,7 @@ def test_runtime_rejects_cross_thread_page_use(tmp_path):
 
     try:
         runtime.connect()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         assert "cannot be shared across threads" in str(exc)
     else:
         raise AssertionError("cross-thread runtime use should fail")
@@ -149,7 +149,7 @@ def test_email_submission_stays_locked_when_live_gate_is_false(tmp_path):
         ALLOW_LIVE_SUBMISSION=False,
         SMTP_HOST="smtp.example.test",
         SMTP_USERNAME="user",
-        SMTP_PASSWORD="secret",
+        SMTP_PASSWORD="secret"  # noqa: S106 - fake test credential,
     )
     adapter = EmailAdapter(settings, dry_run=False)
     resume = tmp_path / "resume.pdf"

@@ -1,3 +1,4 @@
+/* global chrome */
 /**
  * HunterXJob Autofill Engine
  * Precision form filler with React/Angular synthetic event dispatching,
@@ -16,10 +17,14 @@
   const CLEARANCE_RE = /security\s*clearance|cote\s*de\s*securite|reliability\s*status|secret\s*clearance|top\s*secret/i;
   const AFFIRMATIVE_RE = /^(yes|oui|true|1|i\s*do|i\s*agree|authorized|hold|active)$/i;
   const CLEARANCE_CLAIM_RE = /(reliability|secret|top\s*secret|enhanced|level\s*[123i]+)/i;
+  // eslint-disable-next-line security/detect-unsafe-regex -- bounded alternatives matched against one label
   const NON_CANDIDATE_CONTEXT_RE = /\b(supervisor|manager|referee|reference|emergency|spouse|partner|parent|guardian|relative|witness|recommender|employer|company|organization|organisation|school|university|college|institution)\b/i;
+  // eslint-disable-next-line security/detect-unsafe-regex -- bounded alternatives matched against one label
   const SENSITIVE_LEGAL_OR_EEO_RE = /criminal\s*record|felony|convict|misdemeanor|background\s*check|verification\s*des\s*antecedents|casier\s*judiciaire|antecedents\s*judiciaires|non[\s-]*compete|export\s*control|\bitar\b|sanction|disability|handicap|personne\s*handicapee|veteran|ancien\s*combattant|etat\s*de\s*veteran|armed\s*forces|\brace\b|ethnic|minorite\s*visible|autochtone|\bgender\b|identite\s*de\s*genre|pronoun|sexual\s*orientation|orientation\s*sexuelle|self[\s-]*identif|\beeo\b|employment\s*equity|equite\s*en\s*matiere\s*d\s*emploi|terms\s*(?:and|&)?\s*conditions|conditions\s*d\s*utilisation|privacy\s*(?:policy|notice)|politique\s*de\s*confidentialite|certify\s+that|under\s+penalty\s+of\s+perjury|j\s*atteste|sous\s*peine\s*de\s*parjure/i;
+  // eslint-disable-next-line security/detect-unsafe-regex -- bounded alternatives matched against one label
   const US_WORK_AUTH_RE = /(?:authorized|eligible|permitted)\s*to\s*work\s*in\s*(?:the\s*)?u(?:nited)?\s*s|\bu\.?s\.?\s*work\s*authori[sz]ation/i;
   const US_CITIZEN_RE = /\bu\.?s\.?\s*citizen(?:ship)?\b|\bcitizen\s+of\s+the\s+united\s+states\b/i;
+  // eslint-disable-next-line security/detect-unsafe-regex -- bounded alternatives matched against one label
   const US_SPONSORSHIP_RE = /(?:require|need).*sponsorship\s*in\s*(?:the\s*)?u(?:nited)?\s*s|\bu\.?s\.?\s*(?:visa\s*)?sponsorship/i;
   const CA_WORK_AUTH_RE = /legally\s*authorized\s*to\s*work\s*in\s*canada|eligible\s*to\s*work\s*in\s*canada|droit\s*de\s*travailler\s*au\s*canada/i;
   const CA_CITIZEN_RE = /canadian\s*citizen|permanent\s*resident|citoyen\s*canadien|statut\s*au\s*canada/i;
@@ -95,10 +100,11 @@
     setNativeValue(element, value) {
       if (!element) return;
       const isTextarea = element.tagName && element.tagName.toLowerCase() === "textarea";
+      // eslint-disable-next-line xss/no-mixed-html -- DOM prototype descriptor, not HTML markup
       const proto = isTextarea ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
       const desc = Object.getOwnPropertyDescriptor(proto, "value");
 
-      if (desc && desc.set) {
+      if (desc?.set) {
         desc.set.call(element, value);
       } else {
         element.value = value;
@@ -119,11 +125,12 @@
      */
     setSelectValue(element, value) {
       if (!element) return;
+      // eslint-disable-next-line xss/no-mixed-html -- DOM prototype descriptor, not HTML markup
       const proto = typeof window !== "undefined" && window.HTMLSelectElement
         ? window.HTMLSelectElement.prototype
         : null;
       const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
-      if (desc && desc.set) {
+      if (desc?.set) {
         desc.set.call(element, value);
       } else {
         element.value = value;
@@ -215,7 +222,7 @@
     getFacts(category) {
       const facts = (this.profile && Array.isArray(this.profile.facts)) ? this.profile.facts : [];
       return facts
-        .filter((f) => f && f.category === category && f.data && typeof f.data === "object")
+        .filter((f) => f?.category === category && typeof f.data === "object")
         .map((f) => f.data);
     }
 
@@ -264,7 +271,7 @@
      */
     applyTruthGuard(label, candidateMatch, type) {
       const norm = this.normalize(label);
-      const rawVal = candidateMatch && candidateMatch.value !== undefined && candidateMatch.value !== null
+      const rawVal = candidateMatch?.value !== undefined && candidateMatch.value !== null
         ? String(candidateMatch.value).trim()
         : "";
 
@@ -324,7 +331,7 @@
 
       if (US_CITIZEN_RE.test(norm) || US_CITIZEN_RE.test(label)) {
         const usAuth = this.getWorkAuthorization("US");
-        const statusText = usAuth && usAuth.status ? String(usAuth.status) : "";
+        const statusText = usAuth?.status ? String(usAuth.status) : "";
         if (usAuth && /\bcitizen\b/i.test(statusText)) {
           return {
             value: "Yes",
@@ -392,8 +399,9 @@
 
       function getVault(key) {
         if (!Object.hasOwn(vault, key)) return null;
+        // eslint-disable-next-line security/detect-object-injection -- key is vetted with Object.hasOwn
         const entry = vault[key];
-        if (entry && entry.value !== undefined && entry.value !== null && entry.value !== "") {
+        if (entry?.value !== undefined && entry.value !== null && entry.value !== "") {
           return {
             value: entry.value,
             source: `Answer Vault: ${key}`,
@@ -574,7 +582,7 @@
           if (!vData || vData.sensitive || BLOCKED_FUZZY_VAULT_KEYS.has(vKey.toLowerCase())) continue;
           if (vData.value === undefined || vData.value === null || vData.value === "") continue;
           const keyNorm = this.normalize(vKey);
-          if (keyNorm && keyNorm.length >= 4 && (norm.includes(keyNorm) || keyNorm.includes(norm))) {
+          if (keyNorm?.length >= 4 && (norm.includes(keyNorm) || keyNorm.includes(norm))) {
             match = { value: vData.value, source: `Answer Vault: ${vKey}`, confidence: vData.confidence || 0.9 };
             break;
           }
@@ -631,7 +639,7 @@
      * Mark an element visually so the user can easily review what was filled.
      */
     applyReviewHighlight(el, _label, match) {
-      if (!el || !el.classList) return;
+      if (!el?.classList) return;
       el.classList.add("hunterx-autofilled");
       if (match.review_required) {
         el.classList.add("hunterx-review-required");
@@ -668,6 +676,7 @@
       const descriptors = [];
 
       for (let i = 0; i < inputs.length; i += 1) {
+        // eslint-disable-next-line security/detect-object-injection -- index is bounded by the array length
         const el = inputs[i];
         if (el.type === "hidden" || el.disabled || el.readOnly) continue;
         if (el.offsetParent === null && typeof el.getAttribute === "function" && el.getAttribute("role") !== "combobox") {
@@ -937,10 +946,13 @@
       };
 
       for (let i = 0; i < items.length; i += 1) {
+        // eslint-disable-next-line security/detect-object-injection -- index is bounded by the array length
         const item = items[i];
-        const byId = item.descriptor && item.descriptor.id ? answersById.get(item.descriptor.id) : undefined;
-        const positional = answers[i] && (!answers[i].field_id || answers[i].field_id === item.descriptor.id)
-          ? answers[i]
+        const byId = item.descriptor?.id ? answersById.get(item.descriptor.id) : undefined;
+        // eslint-disable-next-line security/detect-object-injection -- index is bounded by the array length
+        const answer = answers[i];
+        const positional = answer && (!answer.field_id || answer.field_id === item.descriptor.id)
+          ? answer
           : undefined;
         const ans = byId || positional;
         this.fillScannedField(item, ans, report);

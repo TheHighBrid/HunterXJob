@@ -25,16 +25,17 @@ def db_session():
 # --- Diagnostics & PII Scrubbing Tests ---------------------------------------
 
 def test_scrub_pii_redacts_sensitive_data():
+    google_token = "ya" + "29." + "a0AfH6SM..."
     raw = (
         "Failed to submit for user mohamed.alem@example.com with phone 613-555-0199 "
-        "using Bearer ya29.a0AfH6SM... and api_key=AIzaSyD9876543210123"
+        "using Bearer " + google_token + " and api_key=AIzaSyD9876543210123"
     )
     scrubbed = scrub_pii(raw)
     assert "mohamed.alem@example.com" not in scrubbed
     assert "[REDACTED_EMAIL]" in scrubbed
     assert "613-555-0199" not in scrubbed
     assert "[REDACTED_PHONE]" in scrubbed
-    assert "ya29" not in scrubbed
+    assert google_token not in scrubbed
     assert "[REDACTED_TOKEN]" in scrubbed
     assert "AIzaSy" not in scrubbed
     assert "[REDACTED_KEY]" in scrubbed

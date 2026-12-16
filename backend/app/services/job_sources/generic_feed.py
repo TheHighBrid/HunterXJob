@@ -11,9 +11,9 @@ RSS/XML feeds use standard <item> elements with <title>, <link>,
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
 
 import httpx
+from defusedxml import ElementTree as ET
 
 from app.services.job_sources.base import JobPostingDTO, JobSourceAdapter
 
@@ -59,7 +59,7 @@ class GenericFeedAdapter(JobSourceAdapter):
                         results.extend(self._parse_json(feed_url, resp.json()))
                     else:
                         results.extend(self._parse_rss(feed_url, resp.text))
-                except Exception:
+                except Exception:  # noqa: BLE001, S112  # nosec B112
                     continue
 
         if query:

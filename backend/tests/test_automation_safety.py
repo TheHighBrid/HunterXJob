@@ -7,15 +7,15 @@ from app.services.runtime_settings import RuntimeSettings
 
 
 def _runtime(**overrides) -> RuntimeSettings:
-    defaults = dict(
-        max_applications_per_day=15,
-        min_delay_between_applications_seconds=90,
-        blacklisted_companies=[],
-        automation_dry_run=True,
-        automation_enabled=True,
-        llm_provider="ollama",
-        llm_model="llama3.2",
-    )
+    defaults = {
+        "max_applications_per_day": 15,
+        "min_delay_between_applications_seconds": 90,
+        "blacklisted_companies": [],
+        "automation_dry_run": True,
+        "automation_enabled": True,
+        "llm_provider": "ollama",
+        "llm_model": "llama3.2",
+    }
     defaults.update(overrides)
     return RuntimeSettings(**defaults)
 
@@ -51,7 +51,7 @@ def test_daily_cap_blocks_after_limit(db_session):
     settings = _runtime(max_applications_per_day=2)
 
     job = _make_job(db_session)
-    now = dt.datetime.utcnow()
+    now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
     _make_submitted_application(db_session, job, now - dt.timedelta(minutes=10))
     _make_submitted_application(db_session, job, now - dt.timedelta(minutes=5))
 
@@ -62,7 +62,7 @@ def test_daily_cap_allows_under_limit(db_session):
     settings = _runtime(max_applications_per_day=5)
 
     job = _make_job(db_session)
-    now = dt.datetime.utcnow()
+    now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
     _make_submitted_application(db_session, job, now - dt.timedelta(minutes=10))
 
     assert safety.enforce_daily_cap(db_session, settings) is True
@@ -72,7 +72,7 @@ def test_delay_blocks_when_too_soon(db_session):
     settings = _runtime(min_delay_between_applications_seconds=90)
 
     job = _make_job(db_session)
-    now = dt.datetime.utcnow()
+    now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
     _make_submitted_application(db_session, job, now - dt.timedelta(seconds=10))
 
     assert safety.enforce_delay(db_session, settings) is False
@@ -82,7 +82,7 @@ def test_delay_allows_after_elapsed(db_session):
     settings = _runtime(min_delay_between_applications_seconds=90)
 
     job = _make_job(db_session)
-    now = dt.datetime.utcnow()
+    now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
     _make_submitted_application(db_session, job, now - dt.timedelta(seconds=200))
 
     assert safety.enforce_delay(db_session, settings) is True
