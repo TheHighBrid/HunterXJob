@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
-from typing import Any
+from typing import Any, ClassVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -692,43 +692,43 @@ class SchedulerCadence:
     """Manages scheduled cadence hooks for the scheduler."""
 
     # Built-in cadence hooks
-    BUILTIN_HOOKS = {
-        "daily_report": CadenceHook(
-            name="daily_report",
-            schedule="0 6 * * *",  # 6 AM daily
-            handler="run_daily_report",
-            enabled=True,
-        ),
-        "weekly_report": CadenceHook(
-            name="weekly_report",
-            schedule="0 6 * * 1",  # 6 AM Monday
-            handler="run_weekly_report",
-            enabled=True,
-        ),
-        "monthly_report": CadenceHook(
-            name="monthly_report",
-            schedule="0 6 1 * *",  # 6 AM 1st of month
-            handler="run_monthly_report",
-            enabled=True,
-        ),
-        "improvement_cycle": CadenceHook(
-            name="improvement_cycle",
-            schedule="0 */6 * * *",  # Every 6 hours
-            handler="run_improvement_cycle",
-            enabled=True,
-        ),
-        "follow_up_check": CadenceHook(
-            name="follow_up_check",
-            schedule="0 9 * * *",  # 9 AM daily
-            handler="run_follow_up_check",
-            enabled=True,
-        ),
-    }
+    BUILTIN_HOOKS: ClassVar[dict[str, CadenceHook]] = {}
 
     def __init__(self, db: Session, settings: Settings) -> None:
         self.db = db
         self.settings = settings
-        self.hooks: dict[str, CadenceHook] = dict(self.BUILTIN_HOOKS)
+        self.hooks: dict[str, CadenceHook] = {
+            "daily_report": CadenceHook(
+                name="daily_report",
+                schedule="0 6 * * *",  # 6 AM daily
+                handler="run_daily_report",
+                enabled=True,
+            ),
+            "weekly_report": CadenceHook(
+                name="weekly_report",
+                schedule="0 6 * * 1",  # 6 AM Monday
+                handler="run_weekly_report",
+                enabled=True,
+            ),
+            "monthly_report": CadenceHook(
+                name="monthly_report",
+                schedule="0 6 1 * *",  # 6 AM 1st of month
+                handler="run_monthly_report",
+                enabled=True,
+            ),
+            "improvement_cycle": CadenceHook(
+                name="improvement_cycle",
+                schedule="0 */6 * * *",  # Every 6 hours
+                handler="run_improvement_cycle",
+                enabled=True,
+            ),
+            "follow_up_check": CadenceHook(
+                name="follow_up_check",
+                schedule="0 9 * * *",  # 9 AM daily
+                handler="run_follow_up_check",
+                enabled=True,
+            ),
+        }
         self._handlers: dict[str, Callable] = {}
 
     def register_handler(self, name: str, handler: Callable) -> None:

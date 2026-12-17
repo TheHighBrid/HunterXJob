@@ -12,6 +12,7 @@ Safety invariants (covered by tests/test_remote_api.py):
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -114,6 +115,18 @@ def patch_remote_settings(patch: SettingsPatch, db: DbSession, current: CurrentS
 @router.get("/api/reports/summary", response_model=SummaryOut, tags=["remote"])
 def reports_summary(db: DbSession, current: CurrentSettings) -> dict[str, object]:
     return summary(db, current)
+
+
+@router.get("/api/reports/{period}", tags=["remote"])
+def get_report(period: str, db: DbSession, current: CurrentSettings) -> dict[str, object]:
+    """Read-only endpoint to fetch a generated period report (daily|weekly|monthly)."""
+    if period not in ("daily", "weekly", "monthly"):
+        raise HTTPException(400, "period must be one of: daily, weekly, monthly")
+    from app.reporting_engine import ReportGenerator
+
+    generator = ReportGenerator(db, current)
+    report = generator.generate(period=period)
+    return json.loads(generator.to_json(report))
 
 
 # -------------------------------------------------------------------------- jobs

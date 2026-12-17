@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.adapter_runtime import ADAPTER_CATALOG, platform_for_job
+from app.ats_keyword_tailor import JobContext, tailor_cover_letter_for_job, tailor_resume_for_job
 from app.browser_filler import (
     fill_application_form,
     launch_playwright_browser,
@@ -40,14 +41,17 @@ from app.flags import DEFAULT_FLAGS, is_enabled, kill_switch_engaged, submit_kil
 from app.follow_up import schedule_follow_up
 from app.job_liveness import ensure_live
 from app.knowledge_book import KnowledgeBook
-from app.materials import JobContext, build_cover_letter, build_resume
 from app.models import (
     Application,
+    ApplicationQuestionAudit,
+    GeneratedReport,
     Job,
     PipelineEvent,
     PipelineStage,
+    PortalAccountEvent,
 )
 from app.pipeline import _claim_attempt_key, _finalize_attempt, score_pending_jobs
+from app.portal_auth import PortalAuthManager
 from app.real_forms import LiveFormProvider
 from app.render import render_pdf_bytes
 from app.scheduler import (
@@ -77,6 +81,10 @@ class AutonomousConfig:
     headed_pause_ms: int = 4000
     output_dir: Path | None = None
     profile_data: dict[str, Any] | None = None
+    # Integration options
+    run_autocorrect: bool = False
+    generate_report: bool = False
+    report_period: str = "daily"
 
 
 @dataclass(slots=True)
@@ -560,14 +568,20 @@ class AutonomousRunner:
                         error=early_block,
                     )
 
-            # 1. Tailor materials
+            # 1. Tailor materials with ATS keyword matching
             job_ctx = JobContext(
                 title=job.title,
                 company=job.company,
                 location=getattr(job, "location", "") or "",
                 description=job.description or "",
             )
-            resume_doc = build_resume(book.profile, job_ctx)
+            # Use ATS keyword tailoring for resume and cover letter
+            resume_bundle = tailor_resume_for_job(book.profile, job_ctx)
+            cover_letter_doc = tailor_cover_letter_for_job(
+                book.profile, job_ctx, resume_bundle.keyword_coverage_after
+            )
+
+            resume_doc = resume_bundle.resume_doc
             resume_pdf = job_dir / "tailored_resume.pdf"
             if resume_pdf.is_symlink():
                 err = "Refusing symlinked resume artifact path"
@@ -607,7 +621,47 @@ class AutonomousRunner:
                 logger.debug("PDF render fallback used: %s", exc)
                 resume_pdf.write_bytes(b"%PDF-1.4 Minimal Resume")
 
-            letter_doc = build_cover_letter(book.profile, job_ctx, resume_doc)
+            # Render cover letter PDF
+            cover_letter_pdf = job_dir / "tailored_cover_letter.pdf"
+            if cover_letter_pdf.is_symlink():
+                err = "Refusing symlinked cover letter artifact path"
+                run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
+                return AutonomousApplicationRecord(
+                    job_id=job.id,
+                    company=job.company,
+                    title=job.title,
+                    url=job.url,
+                    platform=platform,
+                    score=float(job.final_score or 0.0),
+                    stage=job.stage,
+                    status="render_failed",
+                    submitted=False,
+                    error=err,
+                )
+            try:
+                cover_letter_bytes = render_pdf_bytes(cover_letter_doc)
+                cover_letter_pdf.write_bytes(cover_letter_bytes)
+            except Exception as exc:  # noqa: BLE001
+                if can_submit_live:
+                    err = f"Failed to render PDF cover letter for live submission: {exc}"
+                    run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
+                    return AutonomousApplicationRecord(
+                        job_id=job.id,
+                        company=job.company,
+                        title=job.title,
+                        url=job.url,
+                        platform=platform,
+                        score=float(job.final_score or 0.0),
+                        stage=job.stage,
+                        status="render_failed",
+                        submitted=False,
+                        error=err,
+                    )
+                # Fallback only for minimal text dry-run test environments
+                logger.debug("Cover letter PDF render fallback used: %s", exc)
+                cover_letter_pdf.write_bytes(b"%PDF-1.4 Minimal Cover Letter")
+
+            letter_doc = cover_letter_doc
 
             # Validate truth guard
             resume_violations = check_resume(resume_doc, book.profile)
@@ -663,7 +717,7 @@ class AutonomousRunner:
 
             # 3. Resolve Answers from Knowledge Book
             answers = book.resolve_answers(real_form.controls)
-            files = {"resume": resume_pdf}
+            files = {"resume": resume_pdf, "cover_letter": cover_letter_pdf}
             labels = {ctrl.key: ctrl.label for ctrl in real_form.controls}
             required_keys = [
                 ctrl.key
@@ -807,6 +861,11 @@ class AutonomousRunner:
                         error=str(exc),
                     )
 
+            # Initialize PortalAuthManager for authentication handling
+            portal_auth_manager = PortalAuthManager()
+            profile = book.profile
+            resume_path = resume_pdf
+
             shared_browser = await self._acquire_shared_browser()
 
             fill_kwargs: dict[str, Any] = {
@@ -822,13 +881,20 @@ class AutonomousRunner:
                 "post_submit_screenshot_path": post_sc_path if can_submit_live else None,
                 "live_submit_fn": execute_live_submission if can_submit_live else None,
                 "captcha_solver": self.captcha_solver if can_submit_live else None,
+                "portal_key": portal_key,
+                "portal_account": portal_account,
+                "portal_sessions_dir": portal_auth_manager.sessions_dir,
+                "job_id": job.id,
+                "platform": real_form.platform,
+                "answer_sources": dict.fromkeys(answers.keys(), "knowledge_book"),
+                "truth_guard_statuses": {},
+                "portal_auth_manager": portal_auth_manager,
+                "profile": profile,
+                "resume_path": resume_path,
             }
             filler_params = inspect.signature(fill_application_form).parameters
             if shared_browser is not None and "browser" in filler_params:
                 fill_kwargs["browser"] = shared_browser
-            if portal_key and portal_account and "portal_key" in filler_params:
-                fill_kwargs["portal_key"] = portal_key
-                fill_kwargs["portal_account"] = portal_account
             try:
                 fill_res = await fill_application_form(**fill_kwargs)
             except Exception as exc:  # noqa: BLE001
@@ -856,6 +922,54 @@ class AutonomousRunner:
                     submitted=False,
                     error=err,
                 )
+
+            # Persist question_audits to application_question_audits
+            if fill_res.question_audits:
+                for audit in fill_res.question_audits:
+                    audit_entry = ApplicationQuestionAudit(
+                        job_id=job.id,
+                        application_id=application.id,
+                        platform=real_form.platform,
+                        field_key=audit.get("field_key", ""),
+                        question_label=audit.get("question_label", ""),
+                        control_type=audit.get("control_type", ""),
+                        required=audit.get("required", False),
+                        answer_value=audit.get("answer_value", ""),
+                        answer_source=audit.get("answer_source", "unknown"),
+                        truth_guard_status=audit.get("truth_guard_status", "not_evaluated"),
+                        dom_verified=audit.get("dom_verified", False),
+                        wizard_step=audit.get("wizard_step", 1),
+                        error_code=audit.get("error_code"),
+                    )
+                    self.db.add(audit_entry)
+                    # Trace via adapter
+                    adapter.trace_question_audit(ctx=run_ctx, audit_entry=audit)
+                self.db.commit()
+
+            # Persist portal auth result if available
+            if hasattr(fill_res, "portal_auth_result") and fill_res.portal_auth_result:
+                auth_result = fill_res.portal_auth_result
+                portal_event = PortalAccountEvent(
+                    portal_key=auth_result.portal_key,
+                    action=auth_result.action,
+                    credential_ref_id=auth_result.credential_ref_id,
+                    handoff_reason=auth_result.handoff_reason,
+                    profile_completed=auth_result.profile_completed,
+                    resume_uploaded=auth_result.resume_uploaded,
+                )
+                self.db.add(portal_event)
+                # Trace via adapter
+                adapter.trace_portal_auth(ctx=run_ctx, auth_result={
+                    "portal": auth_result.portal_key,
+                    "account_ref": auth_result.credential_ref_id or "",
+                    "auth_method": "password" if auth_result.action in ("logged_in", "account_created") else "none",
+                    "mfa_required": auth_result.handoff_reason in ("mfa_required", "otp_required") if auth_result.handoff_reason else False,
+                    "success": auth_result.action in ("logged_in", "account_created", "reused_session"),
+                    "session_reused": auth_result.action == "reused_session",
+                    "error_code": auth_result.handoff_reason or "",
+                    "challenge_type": auth_result.handoff_reason or "",
+                })
+                self.db.commit()
 
             # Record telemetry for field fills
             for k, val in answers.items():
@@ -1048,6 +1162,38 @@ class AutonomousRunner:
                         receipt_hash=proof_sha,
                         confirmation_screenshot_uri=str(post_sc_path) if post_sc_path.exists() else None,
                     )
+
+                    # Post-run hooks
+                    if self.config.run_autocorrect:
+                        try:
+                            from app.autocorrect_loop import AutocorrectOrchestrator
+                            orchestrator = AutocorrectOrchestrator(self.db, project="hunterxjob")
+                            orchestrator.run_cycle()
+                            logger.info("Autocorrect post-run hook completed")
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("Autocorrect post-run hook failed: %s", exc)
+
+                    if self.config.generate_report:
+                        try:
+                            from app.reporting_engine import ReportGenerator
+                            generator = ReportGenerator(self.db, self.settings)
+                            report = generator.generate(period=self.config.report_period)
+                            saved = generator.save_report(report, self.config.output_dir or Path("v2/reports"))
+                            # Persist generated report metadata
+                            gen_report = GeneratedReport(
+                                period_type=self.config.report_period,
+                                period_start=datetime.fromisoformat(report.start_date),
+                                period_end=datetime.fromisoformat(report.end_date),
+                                markdown_path=str(saved.get("md")) if saved.get("md") else None,
+                                json_path=str(saved.get("json")) if saved.get("json") else None,
+                                html_path=str(saved.get("html")) if saved.get("html") else None,
+                                metrics_json=generator.to_json(report),
+                            )
+                            self.db.add(gen_report)
+                            self.db.commit()
+                            logger.info("Report generation post-run hook completed for period=%s", self.config.report_period)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("Report generation post-run hook failed: %s", exc)
 
                     return AutonomousApplicationRecord(
                         job_id=job.id,
@@ -1342,6 +1488,38 @@ class AutonomousRunner:
                 job.stage = PipelineStage.ready_to_apply.value
             self.db.commit()
             record_success(self.db, real_form.platform)
+
+            # Post-run hooks
+            if self.config.run_autocorrect:
+                try:
+                    from app.autocorrect_loop import AutocorrectOrchestrator
+                    orchestrator = AutocorrectOrchestrator(self.db, project="hunterxjob")
+                    orchestrator.run_cycle()
+                    logger.info("Autocorrect post-run hook completed")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Autocorrect post-run hook failed: %s", exc)
+
+            if self.config.generate_report:
+                try:
+                    from app.reporting_engine import ReportGenerator
+                    generator = ReportGenerator(self.db, self.settings)
+                    report = generator.generate(period=self.config.report_period)
+                    saved = generator.save_report(report, self.config.output_dir or Path("v2/reports"))
+                    # Persist generated report metadata
+                    gen_report = GeneratedReport(
+                        period_type=self.config.report_period,
+                        period_start=datetime.fromisoformat(report.start_date),
+                        period_end=datetime.fromisoformat(report.end_date),
+                        markdown_path=str(saved.get("md")) if saved.get("md") else None,
+                        json_path=str(saved.get("json")) if saved.get("json") else None,
+                        html_path=str(saved.get("html")) if saved.get("html") else None,
+                        metrics_json=generator.to_json(report),
+                    )
+                    self.db.add(gen_report)
+                    self.db.commit()
+                    logger.info("Report generation post-run hook completed for period=%s", self.config.report_period)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Report generation post-run hook failed: %s", exc)
 
             return AutonomousApplicationRecord(
                 job_id=job.id,

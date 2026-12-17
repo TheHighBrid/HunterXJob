@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -769,6 +770,406 @@ def adzuna_jobs(
     return records
 
 
+_BOARD_HTML_TIMEOUT_CEILING = 20.0
+_BOARD_HTML_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept-Language": "en-CA,en;q=0.9,fr-CA;q=0.8",
+}
+_BLOCKED_HTML_MARKERS = (
+    "verify you are human",
+    "captcha",
+    "authwall",
+    "unusual traffic",
+    "security check",
+    "are you a robot",
+)
+
+
+def _bounded_timeout(timeout: float, *, default: float = 20.0, ceiling: float = _BOARD_HTML_TIMEOUT_CEILING) -> float:
+    try:
+        value = float(timeout)
+    except (TypeError, ValueError):
+        value = default
+    if value <= 0:
+        value = default
+    return min(max(value, 1.0), ceiling)
+
+
+def _looks_blocked_html(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _BLOCKED_HTML_MARKERS)
+
+
+def _safe_board_html_get(url: str, *, timeout: float, params: dict[str, Any] | None = None) -> str | None:
+    bounded = _bounded_timeout(timeout)
+    resp = _safe_httpx_get(
+        url,
+        params=params,
+        timeout=bounded,
+        headers=_BOARD_HTML_HEADERS,
+        max_redirects=0,
+    )
+    if resp.status_code in {403, 429} or resp.status_code >= 400:
+        logger.warning("board fetch blocked or failed (%s): HTTP %s", urlsplit(url).hostname, resp.status_code)
+        return None
+    text = getattr(resp, "text", "") or ""
+    if len(text.encode("utf-8")) > MAX_DISCOVERY_BYTES:
+        logger.warning("board fetch exceeded size limit: %s", urlsplit(url).hostname)
+        return None
+    if _looks_blocked_html(text):
+        logger.warning("board fetch returned anti-bot challenge: %s", urlsplit(url).hostname)
+        return None
+    return text
+
+
+def indeed_jobs(
+    query: str = "fraud",
+    location: str = "Ottawa, ON",
+    *,
+    country: str = "ca",
+    timeout: float = 20.0,
+) -> list[JobRecord]:
+    """Read-only Indeed search page fetch and posting extraction."""
+    from app.indeed_form import extract_indeed_postings
+
+    cc = (country or "").strip().lower()
+    if not re.fullmatch(r"[a-z]{2,5}", cc):
+        raise ValueError(f"invalid indeed country code {country!r}")
+    q = (query or "").strip()
+    if not q:
+        return []
+    base_url = f"https://{cc}.indeed.com"
+    text = _safe_board_html_get(
+        f"{base_url}/jobs",
+        params={"q": q, "l": (location or "").strip()},
+        timeout=timeout,
+    )
+    if text is None:
+        return []
+    records: list[JobRecord] = []
+    for posting in extract_indeed_postings(text, base_url=base_url):
+        fallback_url = f"{base_url}/viewjob?jk={posting.external_id}"
+        records.append(
+            JobRecord(
+                source="indeed",
+                external_id=posting.external_id,
+                title=posting.title,
+                company=posting.company or "Indeed",
+                location=posting.location,
+                remote=posting.remote,
+                url=_safe_public_url(posting.url, fallback_url),
+                description=clean_html(posting.description),
+                board=cc,
+            )
+        )
+    return records
+
+
+def linkedin_jobs(
+    keywords: str = "fraud",
+    location: str = "Ottawa, Ontario, Canada",
+    *,
+    timeout: float = 20.0,
+) -> list[JobRecord]:
+    """Read-only LinkedIn public jobs search page fetch and posting extraction."""
+    from app.linkedin_form import extract_linkedin_postings
+
+    kw = (keywords or "").strip()
+    if not kw:
+        return []
+    text = _safe_board_html_get(
+        "https://www.linkedin.com/jobs/search",
+        params={"keywords": kw, "location": (location or "").strip()},
+        timeout=timeout,
+    )
+    if text is None:
+        return []
+    records: list[JobRecord] = []
+    for posting in extract_linkedin_postings(text):
+        fallback_url = f"https://www.linkedin.com/jobs/view/{posting.external_id}/"
+        records.append(
+            JobRecord(
+                source="linkedin",
+                external_id=posting.external_id,
+                title=posting.title,
+                company=posting.company or "LinkedIn",
+                location=posting.location,
+                remote=posting.remote,
+                url=_safe_public_url(posting.url, fallback_url),
+                description=clean_html(posting.description),
+                board="linkedin",
+            )
+        )
+    return records
+
+
+def glassdoor_jobs(
+    keywords: str = "fraud",
+    location: str = "Ottawa, ON",
+    *,
+    base_url: str = "https://www.glassdoor.ca",
+    timeout: float = 20.0,
+) -> list[JobRecord]:
+    """Read-only Glassdoor public jobs search page fetch and posting extraction."""
+    from app.glassdoor_form import extract_glassdoor_postings
+
+    cleaned_base = (base_url or "").strip().rstrip("/")
+    validate_public_https_url(cleaned_base)
+    host = (urlsplit(cleaned_base).hostname or "").lower().rstrip(".")
+    if not (host == "glassdoor.ca" or host.endswith(".glassdoor.ca") or host == "glassdoor.com" or host.endswith(".glassdoor.com")):
+        raise ValueError(f"invalid Glassdoor base URL: {base_url!r}")
+    kw = (keywords or "").strip()
+    if not kw:
+        return []
+    text = _safe_board_html_get(
+        f"{cleaned_base}/Job/index.htm",
+        params={"keyword": kw, "location": (location or "").strip()},
+        timeout=timeout,
+    )
+    if text is None:
+        return []
+    records: list[JobRecord] = []
+    for posting in extract_glassdoor_postings(text, base_url=cleaned_base):
+        fallback_url = f"{cleaned_base}/partner/jobListing.htm?jobListingId={posting.external_id}"
+        description = clean_html(posting.description)
+        if posting.salary:
+            description = f"{description}\n{posting.salary}".strip()
+        records.append(
+            JobRecord(
+                source="glassdoor",
+                external_id=posting.external_id,
+                title=posting.title,
+                company=posting.company or "Glassdoor",
+                location=posting.location,
+                remote=posting.remote,
+                url=_safe_public_url(posting.url, fallback_url),
+                description=description,
+                board="glassdoor",
+            )
+        )
+    return records
+
+
+def agora_company_jobs(
+    careers_url: str = "https://jobs.agora.com/jobs",
+    *,
+    timeout: float = 20.0,
+) -> list[JobRecord]:
+    """Read-only fetch of an Agora company careers page via the universal extractor."""
+    from app.redirect_validator import host_matches_domain
+    from app.universal_portal_extractor import AGORA_DOMAINS, extract_portal_postings
+
+    cleaned = (careers_url or "").strip()
+    validate_public_https_url(cleaned)
+    host = (urlsplit(cleaned).hostname or "").lower().rstrip(".")
+    if not any(host_matches_domain(host, domain) for domain in AGORA_DOMAINS):
+        raise ValueError(f"agora_company_jobs requires an Agora portal URL: {careers_url!r}")
+    text = _safe_board_html_get(cleaned, timeout=timeout)
+    if text is None:
+        return []
+    records: list[JobRecord] = []
+    for posting in extract_portal_postings(
+        text,
+        base_url=cleaned,
+        source="agora",
+        default_company="Agora",
+    ):
+        ext_id = posting.external_id.strip()
+        if not ext_id:
+            continue
+        records.append(
+            JobRecord(
+                source="agora",
+                external_id=ext_id,
+                title=posting.title,
+                company=posting.company or "Agora",
+                location=posting.location,
+                remote=posting.remote,
+                url=_safe_public_url(posting.url, cleaned),
+                description=clean_html(posting.description),
+                board=host or "agora",
+            )
+        )
+    return records
+
+
+def bank_portal_jobs(
+    timeout: float = 20.0,
+    queries: Iterable[str] | None = None,
+    *,
+    mappings: dict[str, Any] | None = None,
+) -> list[JobRecord]:
+    """Discover jobs from configured Canadian bank/fintech portals."""
+    from app.portal_mappings import CANADIAN_BANK_MAPPINGS, get_portal_mapping
+
+    portal_mappings: dict[str, Any] = dict(mappings) if mappings is not None else dict(CANADIAN_BANK_MAPPINGS)
+    if "bank_of_canada" not in portal_mappings:
+        boc = get_portal_mapping("bank_of_canada")
+        if boc is not None:
+            portal_mappings["bank_of_canada"] = boc
+
+    bounded = _bounded_timeout(timeout)
+    records: list[JobRecord] = []
+    for portal_key, mapping in portal_mappings.items():
+        platform = str(getattr(mapping, "ats_platform", "") or "").strip().lower()
+        cfg = getattr(mapping, "ats_config", {}) or {}
+        try:
+            if platform == "workday":
+                tenant = str(cfg.get("tenant") or getattr(mapping, "portal_key", portal_key)).strip()
+                site = str(cfg.get("site") or tenant).strip()
+                cluster = str(cfg.get("cluster") or "").strip()
+                if not cluster:
+                    portal_host = (urlsplit(str(getattr(mapping, "portal_url", ""))).hostname or "").lower()
+                    host_match = re.fullmatch(
+                        rf"{re.escape(tenant.lower())}\.(wd\d+)\.myworkdayjobs\.com",
+                        portal_host or "",
+                    )
+                    cluster = host_match.group(1) if host_match else "wd1"
+                if not (tenant and site and cluster) or not re.fullmatch(r"[A-Za-z0-9_-]+", tenant):
+                    continue
+                spec = f"{tenant}:{cluster}:{site}"
+                records.extend(workday_jobs(spec, queries=queries, timeout=bounded))
+            elif platform == "greenhouse":
+                token = str(cfg.get("board_token") or getattr(mapping, "portal_key", portal_key)).strip()
+                if not token:
+                    continue
+                records.extend(greenhouse_jobs(token, timeout=bounded))
+        except SOURCE_FAILURES as exc:
+            logger.warning(
+                "bank portal discovery failed for %s: %s",
+                portal_key,
+                _sanitize_error_text(exc),
+            )
+            continue
+    return records
+
+
+class _GovListingParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._active: list[dict[str, Any]] = []
+        self.items: list[dict[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "a":
+            ad = {k.lower(): (v or "") for k, v in attrs}
+            self._active.append({"href": ad.get("href", "").strip(), "text": [], "depth": 0})
+        elif self._active:
+            self._active[-1]["depth"] += 1
+
+    def handle_data(self, data: str) -> None:
+        if self._active:
+            self._active[-1]["text"].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._active:
+            return
+        t = tag.lower()
+        if t == "a":
+            item = self._active.pop()
+            self.items.append(
+                {
+                    "href": item["href"],
+                    "text": " ".join(" ".join(item["text"]).split()),
+                }
+            )
+        elif self._active and self._active[-1]["depth"] > 0:
+            self._active[-1]["depth"] -= 1
+
+
+_GOV_PORTAL_PARSERS: dict[str, tuple[Any, str]] = {
+    "gc_jobs": ("parse_gc_jobs_ref", "poster_id"),
+    "ottawa_careers": ("parse_ottawa_ref", "job_id"),
+    "ops_careers": ("parse_ops_ref", "job_id"),
+    "gatineau_careers": ("parse_gatineau_ref", "position_id"),
+    "quebec_emploi": ("parse_quebec_emploi_ref", "offer_id"),
+}
+
+
+def canadian_gov_jobs(
+    timeout: float = 20.0,
+    *,
+    portal_keys: Iterable[str] | None = None,
+) -> list[JobRecord]:
+    """Discover public-sector postings from Canadian government career portals."""
+    from app import canadian_gov_portals as cgp
+    from app.portal_mappings import get_portal_mapping
+
+    keys = list(portal_keys) if portal_keys is not None else list(_GOV_PORTAL_PARSERS)
+    bounded = _bounded_timeout(timeout)
+    records: list[JobRecord] = []
+    for portal_key in keys:
+        parser_spec = _GOV_PORTAL_PARSERS.get(portal_key)
+        mapping = get_portal_mapping(portal_key)
+        if parser_spec is None or mapping is None:
+            continue
+        parser_name, id_attr = parser_spec
+        parser = getattr(cgp, parser_name, None)
+        if parser is None:
+            continue
+        cfg = getattr(mapping, "ats_config", {}) or {}
+        base_url = str(cfg.get("base_url") or getattr(mapping, "portal_url", "")).strip().rstrip("/")
+        if not base_url:
+            continue
+        listing_url = f"{base_url}/jobs?lang=en" if portal_key == "gc_jobs" else base_url
+        try:
+            validate_public_https_url(listing_url)
+            html_text = _safe_board_html_get(listing_url, timeout=bounded)
+        except SOURCE_FAILURES as exc:
+            logger.warning(
+                "government portal discovery failed for %s: %s",
+                portal_key,
+                _sanitize_error_text(exc),
+            )
+            continue
+        if not html_text:
+            continue
+        listing_parser = _GovListingParser()
+        try:
+            listing_parser.feed(html_text)
+            listing_parser.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("government portal listing parse failed for %s: %s", portal_key, exc)
+            continue
+        seen_ids: set[str] = set()
+        for item in listing_parser.items:
+            href = item.get("href", "")
+            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
+                continue
+            resolved = urljoin(base_url + "/", href)
+            try:
+                validate_public_https_url(resolved)
+            except RedirectOriginError:
+                continue
+            ref = parser(resolved)
+            if ref is None:
+                continue
+            ext_id = str(getattr(ref, id_attr, "") or "").strip()
+            if not ext_id or ext_id in seen_ids:
+                continue
+            seen_ids.add(ext_id)
+            apply_url = str(getattr(ref, "apply_url", "") or resolved)
+            title = item.get("text") or f"{mapping.portal_name} job {ext_id}"
+            location = "Canada" if portal_key == "gc_jobs" else (
+                "Québec, QC" if portal_key == "quebec_emploi" else "Ottawa, ON"
+            )
+            records.append(
+                JobRecord(
+                    source=portal_key,
+                    external_id=ext_id,
+                    title=title,
+                    company=mapping.portal_name,
+                    location=location,
+                    remote=_is_remote_text(f"{title} {location}"),
+                    url=_safe_public_url(resolved, apply_url),
+                    description="",
+                    board=portal_key,
+                )
+            )
+    return records
+
+
 #: A failing board must not stop discovery of the others.
 SOURCE_FAILURES: tuple[type[Exception], ...] = (
     httpx.HTTPError,
@@ -814,12 +1215,17 @@ _FETCHERS = {
     "recruitee": recruitee_jobs,
     "smartrecruiters": smartrecruiters_jobs,
     "generic": generic_feed_jobs,
+    "indeed": indeed_jobs,
+    "linkedin": linkedin_jobs,
+    "glassdoor": glassdoor_jobs,
+    "agora": agora_company_jobs,
 }
 
 
 def discover_run(
     settings: Settings,
     *,
+    extra_sources: Iterable[tuple[str, str]] | None = None,
     db: Session | None = None,
     now: datetime | None = None,
     max_retries: int = 2,
@@ -829,7 +1235,10 @@ def discover_run(
 ) -> DiscoveryRun:
     """Fetch postings from every configured board with retries, pacing, and circuit breakers."""
     run = DiscoveryRun()
-    for source, board in configured_sources(settings):
+    sources = list(configured_sources(settings))
+    if extra_sources:
+        sources.extend(extra_sources)
+    for source, board in sources:
         cursor_key = f"{source}:{board.lower()}"
         if db is not None:
             if is_circuit_open(db, source, now=now):
@@ -846,7 +1255,31 @@ def discover_run(
                     else (
                         adzuna_jobs(b, settings.adzuna_app_id, settings.adzuna_app_key)
                         if s == "adzuna"
-                        else _FETCHERS[s](b)
+                        else (
+                            bank_portal_jobs()
+                            if s == "bank_portals"
+                            else (
+                                canadian_gov_jobs()
+                                if s == "canadian_gov"
+                                else (
+                                    indeed_jobs(b)
+                                    if s == "indeed"
+                                    else (
+                                        linkedin_jobs(b)
+                                        if s == "linkedin"
+                                        else (
+                                            glassdoor_jobs(b)
+                                            if s == "glassdoor"
+                                            else (
+                                                agora_company_jobs(b)
+                                                if s == "agora"
+                                                else _FETCHERS[s](b)
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
                     )
                 ),
                 max_retries=max_retries,

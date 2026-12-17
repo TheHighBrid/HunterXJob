@@ -7137,6 +7137,51 @@
         ]
       }
     },
+    "/api/reports/{period}": {
+      "get": {
+        "description": "Read-only endpoint to fetch a generated period report (daily|weekly|monthly).",
+        "operationId": "get_report_api_reports__period__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Report Api Reports  Period  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Report",
+        "tags": [
+          "remote"
+        ]
+      }
+    },
     "/api/resume-facts": {
       "put": {
         "operationId": "save_resume_facts_api_resume_facts_put",

@@ -503,3 +503,59 @@ class ActionQueue(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ApplicationQuestionAudit(Base):
+    """Per-question audit trail for a form fill (linked to application)."""
+
+    __tablename__ = "application_question_audits"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), index=True)
+    application_id: Mapped[str | None] = mapped_column(ForeignKey("applications.id"), nullable=True, index=True)
+    platform: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    field_key: Mapped[str] = mapped_column(String(120), index=True)
+    question_label: Mapped[str] = mapped_column(String(255))
+    control_type: Mapped[str] = mapped_column(String(40))
+    required: Mapped[bool] = mapped_column(Boolean, default=False)
+    answer_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    answer_source: Mapped[str] = mapped_column(String(40), default="unknown")
+    truth_guard_status: Mapped[str] = mapped_column(String(40), default="not_evaluated")
+    dom_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    wizard_step: Mapped[int] = mapped_column(Integer, default=1)
+    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class PortalAccountEvent(Base):
+    """Audit trail for portal authentication and account lifecycle events.
+
+    Never stores passwords, tokens, or secrets.
+    """
+
+    __tablename__ = "portal_account_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    portal_key: Mapped[str] = mapped_column(String(50), index=True)
+    action: Mapped[str] = mapped_column(String(40), index=True)
+    credential_ref_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    handoff_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    profile_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    resume_uploaded: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class GeneratedReport(Base):
+    """Persisted period reports for audit and mobile consumption."""
+
+    __tablename__ = "generated_reports"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    period_type: Mapped[str] = mapped_column(String(20), index=True)  # daily|weekly|monthly
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    markdown_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    json_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    html_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

@@ -129,6 +129,18 @@ def _phase2_tables(connection: Connection) -> None:
     _create_tables(*_PHASE2_TABLES)(connection)
 
 
+_PHASE3_TABLES = (
+    "application_question_audits",
+    "portal_account_events",
+    "generated_reports",
+)
+
+
+def _phase3_tables(connection: Connection) -> None:
+    """v9: question audits, portal account events, generated reports."""
+    _create_tables(*_PHASE3_TABLES)(connection)
+
+
 def _answer_policy_v7_and_tables(connection: Connection) -> None:
     """Apply v7 schema changes in one transaction."""
     _answer_policy_v7(connection)
@@ -146,6 +158,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(7, "answer policy versioning, expiry, sensitivity, EN/FR aliases; attempt keys and cross-post aliases",
               _answer_policy_v7_and_tables),
     Migration(8, "failure clusters, circuit breakers, job cursors, action queue", _phase2_tables),
+    Migration(9, "question audits, portal account events, generated reports", _phase3_tables),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
