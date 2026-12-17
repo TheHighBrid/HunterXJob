@@ -33,6 +33,14 @@ def detect_platform(url: str) -> str:
     path = parsed.path.lower()
     query = parsed.query.lower()
     hay = f"{host}{path}?{query}"
+    if host_matches_domain(host, "indeed.com"):
+        return "indeed"
+    if host_matches_domain(host, "linkedin.com"):
+        return "linkedin"
+    if any(host_matches_domain(host, d) for d in ("glassdoor.ca", "glassdoor.com")):
+        return "glassdoor"
+    if any(host_matches_domain(host, d) for d in ("agora.com", "agora.ca", "agora.io", "agoracareers.com")):
+        return "agora"
     if host_matches_domain(host, "greenhouse.io") or "gh_jid" in parse_qs(parsed.query):
         return "greenhouse"
     if host_matches_domain(host, "lever.co"):
@@ -116,6 +124,10 @@ def platform_for_job(job: Any) -> str:
         "ops_careers",
         "gatineau_careers",
         "quebec_emploi",
+        "indeed",
+        "linkedin",
+        "glassdoor",
+        "agora",
     }:
         return source
     return detect_platform(getattr(job, "url", "") or "")
@@ -287,6 +299,26 @@ class QuebecEmploiAdapter(SnapshotAdapter):
     maturity = AdapterMaturity.dry_run
 
 
+class IndeedAdapter(SnapshotAdapter):
+    name = "indeed"
+    maturity = AdapterMaturity.dry_run
+
+
+class LinkedInAdapter(SnapshotAdapter):
+    name = "linkedin"
+    maturity = AdapterMaturity.dry_run
+
+
+class GlassdoorAdapter(SnapshotAdapter):
+    name = "glassdoor"
+    maturity = AdapterMaturity.dry_run
+
+
+class AgoraAdapter(SnapshotAdapter):
+    name = "agora"
+    maturity = AdapterMaturity.dry_run
+
+
 class IcimsAdapter(DetectOnlyAdapter):
     name = "icims"
 
@@ -315,6 +347,10 @@ for adapter in (
     OPSCareersAdapter,
     GatineauCareersAdapter,
     QuebecEmploiAdapter,
+    IndeedAdapter,
+    LinkedInAdapter,
+    GlassdoorAdapter,
+    AgoraAdapter,
     IcimsAdapter,
     OracleAdapter,
     TaleoAdapter,
@@ -343,6 +379,10 @@ ADAPTER_CATALOG: dict[str, AdapterInfo] = {
     "ops_careers": AdapterInfo("ops_careers", AdapterMaturity.dry_run, feature_flag="adapter.ops_careers", notes="Ontario Public Service (gojobs.gov.on.ca) portal."),
     "gatineau_careers": AdapterInfo("gatineau_careers", AdapterMaturity.dry_run, feature_flag="adapter.gatineau_careers", notes="Ville de Gatineau municipal career portal (cvmanager)."),
     "quebec_emploi": AdapterInfo("quebec_emploi", AdapterMaturity.dry_run, feature_flag="adapter.quebec_emploi", notes="Québec Emploi provincial career portal."),
+    "indeed": AdapterInfo("indeed", AdapterMaturity.dry_run, feature_flag="adapter.indeed", notes="Indeed postings, SmartApply inline questions, and external ATS redirect handoff."),
+    "linkedin": AdapterInfo("linkedin", AdapterMaturity.dry_run, feature_flag="adapter.linkedin", notes="LinkedIn postings, multi-step Easy Apply, and auth/anti-bot fail-closed handoff."),
+    "glassdoor": AdapterInfo("glassdoor", AdapterMaturity.dry_run, feature_flag="adapter.glassdoor", notes="Glassdoor postings, inline apply forms, and external ATS redirect handoff."),
+    "agora": AdapterInfo("agora", AdapterMaturity.dry_run, feature_flag="adapter.agora", notes="Agora company portal extraction and application form modeling."),
     "icims": AdapterInfo("icims", AdapterMaturity.detect_only, feature_flag="adapter.icims", notes="Enterprise iCIMS candidate portal flow."),
     "oracle": AdapterInfo("oracle", AdapterMaturity.detect_only, feature_flag="adapter.oracle", notes="Enterprise Oracle Recruiting Cloud candidate flow."),
     "taleo": AdapterInfo("taleo", AdapterMaturity.detect_only, feature_flag="adapter.taleo", notes="Enterprise Taleo candidate portal flow."),

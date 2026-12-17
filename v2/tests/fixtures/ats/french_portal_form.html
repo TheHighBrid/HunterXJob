@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="fr-CA">
+<head>
+  <meta charset="utf-8">
+  <title>Analyste principal en fraude | Banque du Nord</title>
+  <meta property="og:title" content="Analyste principal en fraude">
+  <meta property="og:description" content="Protéger les clients contre la fraude.">
+  <meta property="og:site_name" content="Banque du Nord">
+  <meta property="og:locale" content="fr_CA">
+</head>
+<body>
+  <h1>Analyste principal en fraude</h1>
+  <form>
+    <label for="fr-prenom">Prénom</label>
+    <input id="fr-prenom" name="prenom" type="text" required maxlength="80">
+
+    <label for="fr-nom">Nom de famille</label>
+    <input id="fr-nom" name="nom" type="text" required>
+
+    <label for="fr-courriel">Courriel</label>
+    <input id="fr-courriel" name="courriel" type="email" required>
+
+    <label for="fr-tel">Téléphone</label>
+    <input id="fr-tel" name="telephone" type="tel" pattern="[0-9 +()-]{7,20}">
+
+    <label for="fr-cv">Curriculum vitae</label>
+    <input id="fr-cv" name="cv" type="file" required accept=".pdf">
+
+    <label for="fr-prov">Province</label>
+    <select id="fr-prov" name="province" required>
+      <option value="">Choisir</option>
+      <option value="ON">Ontario</option>
+      <option value="QC">Québec</option>
+    </select>
+
+    <label for="fr-msg">Lettre de présentation</label>
+    <textarea id="fr-msg" name="lettre_presentation" maxlength="1500"></textarea>
+
+    <button type="submit">Soumettre ma candidature</button>
+  </form>
+</body>
+</html>
