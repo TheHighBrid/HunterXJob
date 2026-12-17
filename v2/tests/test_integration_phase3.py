@@ -147,7 +147,7 @@ class TestMigrationV9:
         finally:
             db.close()
 
-    def test_generated_report_table_accepts_rows(self):
+    def test_generated_report_table_accepts_rows(self, tmp_path):
         """generated_reports table should accept report rows."""
         db, _ = _db_session()
         try:
@@ -156,9 +156,9 @@ class TestMigrationV9:
                 period_type="daily",
                 period_start=now,
                 period_end=now,
-                markdown_path="/tmp/daily.md",
-                json_path="/tmp/daily.json",
-                html_path="/tmp/daily.html",
+                markdown_path=str(tmp_path / "daily.md"),
+                json_path=str(tmp_path / "daily.json"),
+                html_path=str(tmp_path / "daily.html"),
                 metrics_json='{"jobs_discovered": 5}',
             )
             db.add(report)
@@ -508,7 +508,7 @@ class TestReportAPIEndpoints:
 class TestCLIReportCommand:
     """Test ./hunterx report CLI command."""
 
-    def test_cli_report_stdout_json(self, tmp_path):
+    def test_cli_report_stdout_json(self, monkeypatch, tmp_path):
         """./hunterx report --period daily --format json --stdout should output JSON to stdout."""
         db, Session = _db_session()
         try:
@@ -516,8 +516,6 @@ class TestCLIReportCommand:
             from app import db as app_db
             from app.cli import main as cli_main
             from app.config import Settings
-
-            monkeypatch = pytest.MonkeyPatch()
             monkeypatch.setattr(cli_module, "get_settings", lambda: Settings(
                 _env_file=None,
                 database_file=str(tmp_path / "test.db"),
