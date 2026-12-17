@@ -39,7 +39,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Print report to stdout instead of saving to file",
     )
-    parser.set_defaults(func=run_report)
+    parser.set_defaults(handler=run_report)
 
 
 def run_report(args: argparse.Namespace, settings: Settings | None = None) -> int:
@@ -74,7 +74,7 @@ def run_report(args: argparse.Namespace, settings: Settings | None = None) -> in
             print(f"  {fmt}: {path}")
 
         return 0
-    except Exception as e:
+    except (RuntimeError, ValueError, OSError) as e:
         print(f"Error generating report: {e}", file=sys.stderr)
         return 1
     finally:

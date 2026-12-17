@@ -615,7 +615,7 @@ class PortalAuthManager:
             ref = None
         return PortalAuthResult(
             portal_key=portal,
-            action="authenticated",
+            action="logged_in",
             credential_ref_id=_safe_ref_id(self.store, portal, account, ref),
             storage_state_path=state_path,
             profile_completed=profile_completed,

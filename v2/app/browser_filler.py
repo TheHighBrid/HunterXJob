@@ -1558,7 +1558,7 @@ async def fill_application_form(
                             portal_auth_blocked = True
                             submit_error = f"portal_auth_blocked: {reason}"
                         elif action not in {
-                            "authenticated",
+                            "logged_in",
                             "already_authenticated",
                             "session_reused",
                             "completed",

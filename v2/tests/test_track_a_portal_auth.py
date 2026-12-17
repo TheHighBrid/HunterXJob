@@ -421,7 +421,7 @@ def test_jit_login_workday_fills_secret_saves_0600_state_and_profile(tmp_path):
             resume,
         )
     )
-    assert result.action == "authenticated"
+    assert result.action == "logged_in"
     assert result.handoff_reason is None
     assert result.credential_ref_id
     assert result.profile_completed is True

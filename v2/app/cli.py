@@ -172,6 +172,9 @@ def _cmd_autonomous_run(args: argparse.Namespace) -> int:
         headed_pause_ms=pause_sec * 1000,
         max_errors=max_errors,
         profile_data=profile_data,
+        run_autocorrect=bool(getattr(args, "autocorrect", False)),
+        generate_report=bool(getattr(args, "report", None)),
+        report_period=getattr(args, "report", "daily"),
     )
 
     with SessionLocal() as db:
@@ -383,15 +386,19 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--headed", action="store_true", help="run browser in visible (headed) mode for inspection")
             command.add_argument("--pause", type=int, default=5, help="seconds to pause and inspect the filled form in headed mode (default: 5)")
             command.add_argument("--max-errors", type=int, default=3, help="maximum errors before stopping the cycle (default: 3)")
+            command.add_argument("--autocorrect", action="store_true", help="run autocorrect post-run hook")
+            command.add_argument("--report", choices=["daily", "weekly", "monthly"], help="generate a report after run")
     from app.cli_extension import register as register_extension
     from app.cli_improve import register as register_improve
     from app.cli_profile import register
+    from app.cli_reports import register as register_reports
     from app.cli_vault import register as register_vault
 
     register(sub)
     register_vault(sub)
     register_improve(sub)
     register_extension(sub)
+    register_reports(sub)
     args = parser.parse_args(argv)
     handler = getattr(args, "handler", None) or COMMANDS[args.command][0]
     return handler(args)

@@ -96,7 +96,7 @@ def test_v4_jobs_table_gains_identity_columns_and_backfilled_canonical_ids(tmp_p
                 text("INSERT INTO schema_version (version, description, applied_at) VALUES (:version, :description, '2026-01-01')"),
                 {"version": version, "description": f"v{version}"},
             )
-    assert run_migrations(engine) == [5, 6, 7, 8]
+    assert run_migrations(engine) == [5, 6, 7, 8, 9]
     columns = {column["name"] for column in inspect(engine).get_columns("jobs")}
     assert {"canonical_id", "board", "duplicate_of_id", "liveness_next_check_at", "closed_at"} <= columns
     with engine.connect() as connection:
@@ -200,12 +200,13 @@ def test_installed_metadata_matches_the_package_version():
 
 
 def test_v8_tables_and_action_queue_column_mapping(tmp_path):
-    from app.models import ActionQueue
+    from app.models import ActionQueue, ApplicationQuestionAudit, GeneratedReport, PortalAccountEvent
 
     engine = _engine(tmp_path)
     run_migrations(engine)
     tables = set(inspect(engine).get_table_names())
     assert {"application_attempts", "cross_post_aliases", "failure_clusters", "circuit_breakers", "job_cursors", "action_queue"} <= tables
+    assert {"application_question_audits", "portal_account_events", "generated_reports"} <= tables
     action_cols = {c["name"] for c in inspect(engine).get_columns("action_queue")}
     assert "metadata" in action_cols
     with sessionmaker(bind=engine)() as db:
@@ -214,6 +215,23 @@ def test_v8_tables_and_action_queue_column_mapping(tmp_path):
         db.commit()
         loaded = db.get(ActionQueue, row.id)
         assert loaded is not None and loaded.metadata_json == '{"step":"otp"}'
+        # Verify new v9 tables can be used
+        audit = ApplicationQuestionAudit(job_id="job-1", application_id="app-1", platform="greenhouse",
+                                         field_key="test", question_label="Test", control_type="text",
+                                         required=False, answer_value="value", answer_source="vault",
+                                         truth_guard_status="pass", dom_verified=True, wizard_step=1)
+        db.add(audit)
+        portal_event = PortalAccountEvent(portal_key="greenhouse", action="logged_in",
+                                          credential_ref_id="ref123", handoff_reason=None,
+                                          profile_completed=True, resume_uploaded=True)
+        db.add(portal_event)
+        gen_report = GeneratedReport(period_type="daily", period_start=datetime.now(UTC),
+                                     period_end=datetime.now(UTC), metrics_json="{}")
+        db.add(gen_report)
+        db.commit()
+        assert db.get(ApplicationQuestionAudit, audit.id) is not None
+        assert db.get(PortalAccountEvent, portal_event.id) is not None
+        assert db.get(GeneratedReport, gen_report.id) is not None
 
 
 def test_backup_replaces_preexisting_partial_symlink_safely(tmp_path):

@@ -541,7 +541,7 @@ def test_browser_filler_hooks_portal_auth_manager_on_login_wall(a3_server):
             portal_auth_manager=FakePortalAuthManager(
                 PortalAuthResult(
                     portal_key="rbc",
-                    action="authenticated",
+                    action="logged_in",
                     credential_ref_id="ref-1",
                     storage_state_path=None,
                 )

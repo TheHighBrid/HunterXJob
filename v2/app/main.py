@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -180,7 +181,6 @@ def get_agent_champion(
     project: str = "allo",
 ) -> dict[str, object]:
     """Retrieve the current active champion agent configuration."""
-    import json
 
     from improvement_kernel.storage.db import get_current_champion
 
@@ -606,7 +606,6 @@ def autonomous_status(db: DbSession) -> dict[str, object]:
 
 @api.get("/api/certification/dossier")
 def get_certification_dossier() -> dict[str, object]:
-    import json
 
     from app.certification_system import DEFAULT_DOSSIER_PATH, build_certification_dossier
 
@@ -958,7 +957,6 @@ def export_system_diagnostics(db: DbSession, current: CurrentSettings) -> dict[s
         "ai": LocalAI(current).health(),
         "certification_dossier_summary": dossier_summary,
     }
-
 
 
 app.include_router(api)
