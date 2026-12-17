@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply to Fraud Analyst | Glassdoor</title></head>
+<body>
+  <h1>Apply to Fraud Analyst</h1>
+  <form id="glassdoor-apply-form">
+    <label for="gd-name">Full name</label>
+    <input id="gd-name" name="full_name" type="text" required maxlength="120">
+
+    <label for="gd-email">Email</label>
+    <input id="gd-email" name="email" type="email" required>
+
+    <label for="gd-phone">Phone</label>
+    <input id="gd-phone" name="phone" type="tel" pattern="[0-9 +()-]{7,20}">
+
+    <label for="gd-resume">Resume</label>
+    <input id="gd-resume" name="resume" type="file" required accept=".pdf,.docx">
+
+    <label for="gd-cover">Cover letter</label>
+    <textarea id="gd-cover" name="cover_letter" maxlength="2000"></textarea>
+
+    <label for="gd-q">Are you authorized to work in Canada?</label>
+    <select id="gd-q" name="work_authorized" required>
+      <option value="">Select</option>
+      <option value="yes">Yes</option>
+      <option value="no">No</option>
+    </select>
+  </form>
+  <button type="submit">Submit application</button>
+</body>
+</html>

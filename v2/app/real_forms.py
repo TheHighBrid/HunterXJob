@@ -25,6 +25,11 @@ from app.canadian_gov_portals import (
     fetch_canadian_gov_form,
 )
 from app.config import Settings
+from app.glassdoor_form import (
+    GlassdoorJobRef,
+    fetch_glassdoor_form,
+    glassdoor_ref_for_job,
+)
 from app.greenhouse_browser import (
     DomSnapshot,
     form_from_dom,
@@ -39,7 +44,9 @@ from app.greenhouse_form import (
     fetch_greenhouse_form,
     ref_for_job,
 )
+from app.indeed_form import IndeedJobRef, fetch_indeed_form, indeed_ref_for_job
 from app.lever_form import LeverJobRef, fetch_lever_form, lever_ref_for_job
+from app.linkedin_form import LinkedInJobRef, fetch_linkedin_form, linkedin_ref_for_job
 from app.medium_ats_forms import (
     MEDIUM_ATS_PLATFORMS,
     MediumATSJobRef,
@@ -51,6 +58,14 @@ from app.smartrecruiters_form import (
     SmartRecruitersJobRef,
     fetch_smartrecruiters_form,
     smartrecruiters_ref_for_job,
+)
+from app.universal_portal_extractor import (
+    AgoraJobRef,
+    UniversalJobRef,
+    agora_ref_for_job,
+    fetch_agora_form,
+    fetch_generic_form,
+    generic_ref_for_job,
 )
 from app.workable_form import WorkableJobRef, fetch_workable_form, workable_ref_for_job
 from app.workday_form import (
@@ -74,6 +89,11 @@ JobRef = (
     | OPSCareersJobRef
     | GatineauCareersJobRef
     | QuebecEmploiJobRef
+    | IndeedJobRef
+    | LinkedInJobRef
+    | GlassdoorJobRef
+    | AgoraJobRef
+    | UniversalJobRef
 )
 SUPPORTED_PLATFORMS = (
     "greenhouse",
@@ -94,6 +114,11 @@ SUPPORTED_PLATFORMS = (
     "ops_careers",
     "gatineau_careers",
     "quebec_emploi",
+    "indeed",
+    "linkedin",
+    "glassdoor",
+    "agora",
+    "generic",
 )
 
 
@@ -111,7 +136,25 @@ def default_inspector(ref: JobRef, timeout_ms: int, trace_dir: str | None = None
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
     if isinstance(ref, WorkdayJobRef):
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
-    if isinstance(ref, (WorkableJobRef, BreezyJobRef, RecruiteeJobRef, MediumATSJobRef, GCJobsJobRef, OttawaCareersJobRef, OPSCareersJobRef, GatineauCareersJobRef, QuebecEmploiJobRef)):
+    if isinstance(
+        ref,
+        (
+            WorkableJobRef,
+            BreezyJobRef,
+            RecruiteeJobRef,
+            MediumATSJobRef,
+            GCJobsJobRef,
+            OttawaCareersJobRef,
+            OPSCareersJobRef,
+            GatineauCareersJobRef,
+            QuebecEmploiJobRef,
+            IndeedJobRef,
+            LinkedInJobRef,
+            GlassdoorJobRef,
+            AgoraJobRef,
+            UniversalJobRef,
+        ),
+    ):
         return inspect_page(ref.apply_url, timeout_ms=timeout_ms, trace_dir=trace_dir)
     if isinstance(ref, AshbyJobRef):
         return inspect_page(ref.page_url, timeout_ms=timeout_ms, graphql_ops=ASHBY_READ_OPS, trace_dir=trace_dir)
@@ -160,6 +203,16 @@ class LiveFormProvider:
             return self._medium_ats(job, platform)
         if platform in ("gc_jobs", "ottawa_careers", "ops_careers", "gatineau_careers", "quebec_emploi"):
             return self._canadian_gov(job, platform)
+        if platform == "indeed":
+            return self._indeed(job)
+        if platform == "linkedin":
+            return self._linkedin(job)
+        if platform == "glassdoor":
+            return self._glassdoor(job)
+        if platform == "agora":
+            return self._agora(job)
+        if platform == "generic":
+            return self._generic(job)
         raise FormFetchError(
             "form_unavailable",
             f"no real-form fetcher for platform '{platform}' yet; dry-run refused rather than planning against a sample form",
@@ -274,3 +327,54 @@ class LiveFormProvider:
             timeout=self.settings.greenhouse_form_timeout,
         )
         return self._verify(form, ref)
+
+    def _apply_job_title(self, form: RealForm, job: Any) -> RealForm:
+        job_title = (getattr(job, "title", "") or "").strip()
+        if job_title and (not form.title or form.title == "Application"):
+            form.title = job_title
+        return form
+
+    def _indeed(self, job: Any) -> RealForm:
+        ref = indeed_ref_for_job(job)
+        if ref is None:
+            raise FormFetchError("form_unavailable", "could not identify the Indeed job key for this posting")
+        form = fetch_indeed_form(
+            ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
+        )
+        return self._verify(self._apply_job_title(form, job), ref)
+
+    def _linkedin(self, job: Any) -> RealForm:
+        ref = linkedin_ref_for_job(job)
+        if ref is None:
+            raise FormFetchError("form_unavailable", "could not identify the LinkedIn job id for this posting")
+        form = fetch_linkedin_form(
+            ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
+        )
+        return self._verify(self._apply_job_title(form, job), ref)
+
+    def _glassdoor(self, job: Any) -> RealForm:
+        ref = glassdoor_ref_for_job(job)
+        if ref is None:
+            raise FormFetchError("form_unavailable", "could not identify the Glassdoor job id for this posting")
+        form = fetch_glassdoor_form(
+            ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
+        )
+        return self._verify(self._apply_job_title(form, job), ref)
+
+    def _agora(self, job: Any) -> RealForm:
+        ref = agora_ref_for_job(job)
+        if ref is None:
+            raise FormFetchError("form_unavailable", "could not identify the Agora posting id for this job")
+        form = fetch_agora_form(
+            ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
+        )
+        return self._verify(self._apply_job_title(form, job), ref)
+
+    def _generic(self, job: Any) -> RealForm:
+        ref = generic_ref_for_job(job)
+        if ref is None:
+            raise FormFetchError("form_unavailable", "could not validate a public HTTPS company portal URL for this job")
+        form = fetch_generic_form(
+            ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
+        )
+        return self._verify(self._apply_job_title(form, job), ref)

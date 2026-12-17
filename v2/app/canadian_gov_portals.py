@@ -541,7 +541,12 @@ def fetch_canadian_gov_form(
         controls=controls,
         vault_scopes=scopes,
         handoff=handoff,
-        metadata={"platform_type": "canadian_public_sector", "ncr_relevant": True},
+        metadata={
+            "platform_type": "canadian_public_sector",
+            "ncr_relevant": True,
+            "max_wizard_steps": 10,
+            "validation_errors": [],
+        },
     )
 
 

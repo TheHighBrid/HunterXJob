@@ -215,20 +215,46 @@ def workday_ref_for_job(job: Any) -> WorkdayJobRef | None:
     return None
 
 
+_VOID_TAGS = frozenset({"input", "br", "hr", "img", "meta", "link", "area", "base", "col", "embed", "source", "track", "wbr"})
+_WIZARD_MARKER_RE = re.compile(
+    r"bottom-navigation-next-button|page-navigation-next-button|save\s*&\s*continue|save\s+and\s+continue",
+    re.IGNORECASE,
+)
+_ERROR_CLASS_MARKERS = ("error-message", "field-error", "validation-error", "error-text")
+
+
 class _WorkdayHTMLParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.controls: list[FormControl] = []
+        self.validation_errors: list[str] = []
         self._current_tag: str | None = None
         self._current_label = ""
         self._collect_label = False
         self._options: list[str] = []
         self._in_select = False
         self._select_attrs: dict[str, str] = {}
+        self._error_depth = 0
+        self._error_buf: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         ad = {k.lower(): (v or "") for k, v in attrs}
         self._current_tag = tag
+
+        if self._error_depth > 0:
+            if tag not in _VOID_TAGS:
+                self._error_depth += 1
+            return
+        classes = ad.get("class", "").lower()
+        is_error = (
+            any(marker in classes for marker in _ERROR_CLASS_MARKERS)
+            or ad.get("role", "").lower() == "alert"
+            or "error" in ad.get("data-automation-id", "").lower()
+        )
+        if is_error:
+            self._error_depth = 1
+            self._error_buf = []
+            return
 
         if tag == "label":
             self._collect_label = True
@@ -284,6 +310,15 @@ class _WorkdayHTMLParser(HTMLParser):
                 )
 
     def handle_endtag(self, tag: str) -> None:
+        if self._error_depth > 0:
+            if tag not in _VOID_TAGS:
+                self._error_depth -= 1
+            if self._error_depth == 0:
+                text = " ".join(" ".join(self._error_buf).split())
+                if text and text not in self.validation_errors:
+                    self.validation_errors.append(text)
+                self._error_buf = []
+            return
         if tag == "label":
             self._collect_label = False
         elif tag == "select":
@@ -322,6 +357,9 @@ class _WorkdayHTMLParser(HTMLParser):
         text = data.strip()
         if not text:
             return
+        if self._error_depth > 0:
+            self._error_buf.append(data)
+            return
         if self._collect_label:
             self._current_label = f"{self._current_label} {text}".strip()
         if self._in_select and self._current_tag == "option":
@@ -330,10 +368,10 @@ class _WorkdayHTMLParser(HTMLParser):
 
 def _map_workday_key(data_auto: str, name: str, label: str, ctype: ControlType) -> str:
     hay = f"{data_auto} {name} {label}".lower()
+    if "cover-letter" in hay or "coverletter" in hay or "cover letter" in hay or "lettre de présentation" in hay:
+        return "cover_letter"
     if ctype == ControlType.FILE or "file-upload" in hay or "resume" in hay:
         return "resume"
-    if "cover-letter" in hay or "coverletter" in hay:
-        return "cover_letter"
     if "firstname" in hay or "legalnamesection_firstname" in hay:
         return "first_name"
     if "lastname" in hay or "legalnamesection_lastname" in hay:
@@ -468,6 +506,7 @@ def parse_workday_form(html: str, ref: WorkdayJobRef, title: str = "") -> RealFo
         warnings.append("parsed 0 HTML controls from workday; using standard ATS controls")
     handoff = detect_handoff(html or "", ref.apply_url)
     tag_prior_employer(controls, ref.company)
+    wizard_detected = bool(_WIZARD_MARKER_RE.search(html or ""))
     return RealForm(
         platform="workday",
         source="workday",
@@ -477,6 +516,14 @@ def parse_workday_form(html: str, ref: WorkdayJobRef, title: str = "") -> RealFo
         vault_scopes=ref.vault_scopes,
         warnings=warnings,
         handoff=handoff,
+        metadata={
+            "tenant": ref.tenant,
+            "company": ref.company,
+            "posting_id": ref.posting_id,
+            "max_wizard_steps": 10,
+            "wizard_detected": wizard_detected,
+            "validation_errors": list(parser.validation_errors),
+        },
     )
 
 

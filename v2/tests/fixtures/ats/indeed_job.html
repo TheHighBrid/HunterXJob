@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Senior Fraud Analyst - Northern Bank - Indeed</title></head>
+<body>
+  <h1 class="jobsearch-JobInfoHeader-title">Senior Fraud Analyst</h1>
+  <div data-testid="inlineHeader-companyName">Northern Bank</div>
+  <div class="jobsearch-JobComponent-description">
+    <p>Investigate fraud alerts, document evidence, and support AML controls for clients across Canada.</p>
+  </div>
+  <form id="indeed-apply-form" class="ia-IndeedApply">
+    <label for="ia-full-name">Full name</label>
+    <input id="ia-full-name" name="full_name" type="text" required aria-required="true" maxlength="120">
+
+    <label for="ia-email">Email address</label>
+    <input id="ia-email" name="email" type="email" required>
+
+    <label for="ia-phone">Phone number</label>
+    <input id="ia-phone" name="phone" type="tel" pattern="[0-9 +()-]{7,20}">
+
+    <label for="ia-resume">Resume / CV</label>
+    <input id="ia-resume" name="resume" type="file" required accept=".pdf,.doc,.docx">
+
+    <fieldset>
+      <legend>Are you legally authorized to work in Canada?</legend>
+      <label><input type="radio" name="work_authorized" value="yes" required> <span>Yes</span></label>
+      <label><input type="radio" name="work_authorized" value="no"> <span>No</span></label>
+    </fieldset>
+
+    <label for="ia-q1">Desired salary (CAD)</label>
+    <input id="ia-q1" name="desired_salary" type="number" min="0" max="400000" step="1000">
+
+    <label for="ia-q2">Why are you interested in this role?</label>
+    <textarea id="ia-q2" name="why_interested" maxlength="1500" required></textarea>
+
+    <label for="ia-q3">Preferred work location</label>
+    <select id="ia-q3" name="preferred_location" required>
+      <option value="">Select...</option>
+      <option value="ottawa">Ottawa, ON</option>
+      <option value="toronto">Toronto, ON</option>
+      <option value="remote">Remote</option>
+    </select>
+    <button type="submit" data-testid="indeed-apply-submit">Submit application</button>
+  </form>
+  <p>This employer uses Indeed SmartApply to collect your application.</p>
+</body>
+</html>

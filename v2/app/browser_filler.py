@@ -71,6 +71,13 @@ class FieldFillReport:
     read_back_value: Any
     matched: bool
     error: str | None = None
+    question_label: str = ""
+    required: bool = False
+    answer_source: str = ""
+    truth_guard_status: str = ""
+    dom_verified: bool = False
+    wizard_step: int = 1
+    error_code: str | None = None
 
 
 @dataclass
@@ -94,6 +101,60 @@ class FormFillResult:
     post_submit_screenshot_sha256: str | None = None
     wizard_steps_completed: int = 1
     error: str | None = None
+    question_audits: list[dict[str, Any]] = field(default_factory=list)
+    wizard_validation_errors: list[str] = field(default_factory=list)
+
+
+#: Public alias used by Track A audit consumers.
+BrowserFillResult = FormFillResult
+
+
+def _build_question_audits(
+    field_reports: dict[str, FieldFillReport],
+    *,
+    labels: dict[str, str],
+    job_id: str | None,
+    platform: str | None,
+    required_fields: Collection[str] | None,
+    answer_sources: dict[str, str],
+    truth_guard_statuses: dict[str, str],
+) -> list[dict[str, Any]]:
+    audits: list[dict[str, Any]] = []
+    for key, report in field_reports.items():
+        label = labels.get(key) or report.question_label or key.replace("_", " ").title()
+        required = bool(
+            report.required
+            or (required_fields is not None and key in required_fields)
+        )
+        if report.matched and report.read_back_value is not None:
+            answer_value = report.read_back_value
+        else:
+            answer_value = report.read_back_value if report.read_back_value is not None else report.attempted_value
+        if report.matched:
+            error_code = None
+        else:
+            error_code = report.error_code or (
+                "field_not_matched" if report.selector_used else "field_not_found"
+            )
+        dom_verified = bool(report.dom_verified) if report.control_type == "file" else bool(report.matched)
+        audits.append(
+            {
+                "job_id": job_id or "",
+                "platform": platform or "",
+                "field_key": key,
+                "question_label": label,
+                "control_type": report.control_type,
+                "required": required,
+                "answer_value": answer_value,
+                "answer_source": report.answer_source or answer_sources.get(key, "unknown"),
+                "truth_guard_status": report.truth_guard_status
+                or truth_guard_statuses.get(key, "not_evaluated"),
+                "dom_verified": dom_verified,
+                "wizard_step": report.wizard_step,
+                "error_code": error_code,
+            }
+        )
+    return audits
 
 
 _WORKDAY_AUTOMATION_ALIASES: dict[str, tuple[str, ...]] = {
@@ -440,6 +501,36 @@ async def _find_file_input(page: Any, key: str, harness: dict[str, Any] | None =
     return None, ""
 
 
+async def _first_file_input_not_in_hidden_section(locator: Any) -> Any | None:
+    """Return the first file input not nested inside a hidden wizard panel/container."""
+    try:
+        count = min(await locator.count(), 8)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("File input count probe skipped: %s", exc)
+        return None
+    for idx in range(count):
+        candidate = locator.nth(idx) if hasattr(locator, "nth") else locator
+        try:
+            hidden_ancestor = await candidate.evaluate(
+                """el => {
+                  let node = el ? el.parentElement : null;
+                  while (node && node.nodeType === 1) {
+                    if (node.hidden) return true;
+                    const style = window.getComputedStyle(node);
+                    if (style.display === 'none' || style.visibility === 'hidden') return true;
+                    node = node.parentElement;
+                  }
+                  return false;
+                }"""
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("File input visibility ancestor probe skipped: %s", exc)
+            hidden_ancestor = False
+        if not hidden_ancestor:
+            return candidate
+    return None
+
+
 async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any] | None = None) -> tuple[Any, str]:
     """Find the file input for resume or cover letter in a specific target using champion selectors first."""
     if harness is None:
@@ -467,8 +558,9 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
         for sel in file_sels:
             try:
                 loc = page.locator(sel)
-                if await loc.count() > 0:
-                    return loc.first, f"champion:{sel}"
+                candidate = await _first_file_input_not_in_hidden_section(loc)
+                if candidate is not None:
+                    return candidate, f"champion:{sel}"
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Champion file selector probe skipped (%s): %s", sel, exc)
 
@@ -477,8 +569,9 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
         f'input[type="file"][id="{key}"], input[type="file"][name="{key}"], input[type="file"][data-qa*="{key}"], input[type="file"][data-ui*="{key}"]'
     )
     try:
-        if await loc.count() > 0:
-            return loc.first, f'input[type="file"][name/id="{key}"]'
+        candidate = await _first_file_input_not_in_hidden_section(loc)
+        if candidate is not None:
+            return candidate, f'input[type="file"][name/id="{key}"]'
     except Exception as exc:  # noqa: BLE001
         logger.debug("Direct file input probe skipped (%s): %s", key, exc)
 
@@ -494,20 +587,42 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
             f'input[type="file"][data-ui*="{kw}" i], '
             f'[data-field-path*="{kw}" i] input[type="file"]'
         )
-        if await loc.count() > 0:
-            return loc.first, f'input[type="file"][keyword="{kw}"]'
+        candidate = await _first_file_input_not_in_hidden_section(loc)
+        if candidate is not None:
+            return candidate, f'input[type="file"][keyword="{kw}"]'
 
     if is_resume_key:
         wd_file = page.locator('input[type="file"][data-automation-id*="file-upload" i]')
-        if await wd_file.count() > 0:
-            return wd_file.first, 'input[type="file"][data-automation-id*="file-upload"]'
+        candidate = await _first_file_input_not_in_hidden_section(wd_file)
+        if candidate is not None:
+            return candidate, 'input[type="file"][data-automation-id*="file-upload"]'
 
     # Fallback to first available file input if only one exists
     all_file_inputs = page.locator('input[type="file"]')
     if await all_file_inputs.count() == 1:
-        return all_file_inputs.first, "input[type=\"file\"]:only-one"
+        candidate = await _first_file_input_not_in_hidden_section(all_file_inputs)
+        if candidate is not None:
+            return candidate, "input[type=\"file\"]:only-one"
 
     return None, ""
+
+
+async def _read_back_file_input(locator: Any, expected_name: str) -> tuple[str, bool]:
+    """Read attached filenames from a file input and verify the expected file is present."""
+    try:
+        names = await locator.evaluate(
+            "el => el && el.files ? Array.from(el.files).map(f => f.name) : []"
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("File input DOM read-back failed: %s", exc)
+        return "", False
+    if isinstance(names, str):
+        names = [names]
+    if not isinstance(names, list):
+        names = []
+    clean_names = [str(name) for name in names if isinstance(name, str) and name]
+    actual = clean_names[0] if clean_names else ""
+    return actual, expected_name in clean_names
 
 
 async def _read_back_value(locator: Any, tag: str, control_type: str) -> Any:
@@ -1017,6 +1132,34 @@ async def launch_playwright_browser(playwright: Any, headless: bool = True) -> A
         raise
 
 
+async def _visible_wizard_validation_errors(page: Any) -> list[str]:
+    """Collect visible per-step validation error messages from the current wizard DOM."""
+    from playwright.async_api import Error as PlaywrightError
+
+    try:
+        raw = await page.evaluate(
+            """() => {
+              const isVis = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+              const sel = '.error-message,[role="alert"],.field-error,.validation-error,[data-automation-id*="error" i],[aria-invalid="true"]';
+              const out = [];
+              for (const el of Array.from(document.querySelectorAll(sel))) {
+                if (!isVis(el)) continue;
+                const text = (el.innerText || el.textContent || '').trim();
+                if (text && !out.includes(text)) out.push(text);
+                const aria = (el.getAttribute && el.getAttribute('aria-label')) || '';
+                if (aria && !text && !out.includes(aria)) out.push(aria);
+              }
+              return out.slice(0, 10);
+            }"""
+        )
+    except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+        logger.debug("Wizard validation error probe failed: %s", exc)
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [" ".join(str(item).split()) for item in raw if str(item).strip()]
+
+
 async def _wizard_dom_signature(page: Any) -> str:
     """Compute a lightweight signature of visible form state to detect multi-step wizard transitions."""
     from playwright.async_api import Error as PlaywrightError
@@ -1121,7 +1264,14 @@ async def fill_application_form(
     portal_account: str | None = None,
     portal_sessions_dir: Path | None = None,
     allow_multistep_advance: bool | None = None,
-    max_wizard_steps: int = 8,
+    max_wizard_steps: int = 10,
+    job_id: str | None = None,
+    platform: str | None = None,
+    answer_sources: dict[str, str] | None = None,
+    truth_guard_statuses: dict[str, str] | None = None,
+    portal_auth_manager: Any | None = None,
+    profile: Any | None = None,
+    resume_path: Path | str | None = None,
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
     from contextlib import AsyncExitStack
@@ -1137,6 +1287,8 @@ async def fill_application_form(
 
     labels = labels or {}
     files = files or {}
+    answer_sources = answer_sources or {}
+    truth_guard_statuses = truth_guard_statuses or {}
     field_reports: dict[str, FieldFillReport] = {}
     files_attached: list[FileAttachmentRecord] = []
     unmatched: list[str] = []
@@ -1148,8 +1300,11 @@ async def fill_application_form(
     post_sc_sha256: str | None = None
     submit_error: str | None = None
     portal_auth_blocked = False
+    portal_auth_handled = False
     nav_origin_blocked = False
     wizard_steps_completed = 1
+    wizard_validation_errors: list[str] = []
+    wizard_blocked = False
     can_advance_wizard = bool(allow_live_submit if allow_multistep_advance is None else allow_multistep_advance)
 
     raw_url = (url or "").strip()
@@ -1380,8 +1535,49 @@ async def fill_application_form(
                     submit_error = f"navigation_origin_blocked: {exc}"
                     logger.warning("Navigation origin blocked for %s: %s", url, exc)
 
+            # Optional Track A PortalAuthManager hook on login/signup walls
+            if not nav_origin_blocked and portal_auth_manager is not None and portal_key:
+                from app.credential_store import redact_secrets
+
+                try:
+                    pw_input = page.locator('input[type="password"]:visible')
+                    if await pw_input.count() > 0:
+                        portal_auth_handled = True
+                        auth_result = await portal_auth_manager.ensure_authenticated_session(
+                            page,
+                            portal_key,
+                            page.url or raw_url,
+                            profile,
+                            resume_path,
+                        )
+                        action = str(getattr(auth_result, "action", "") or "").strip().lower()
+                        if action == "handoff_required":
+                            reason = str(
+                                getattr(auth_result, "handoff_reason", "") or "manual_review_required"
+                            )
+                            portal_auth_blocked = True
+                            submit_error = f"portal_auth_blocked: {reason}"
+                        elif action not in {
+                            "authenticated",
+                            "already_authenticated",
+                            "session_reused",
+                            "completed",
+                        }:
+                            portal_auth_blocked = True
+                            submit_error = f"portal_auth_blocked: {action or 'authentication_required'}"
+                except (RedirectOriginError, RuntimeError, ValueError) as exc:
+                    portal_auth_handled = True
+                    portal_auth_blocked = True
+                    submit_error = f"portal_auth_blocked: {redact_secrets(str(exc))}"
+                    logger.warning("PortalAuthManager sign-in blocked for %s: %s", portal_key, submit_error)
+                except Exception as exc:  # noqa: BLE001
+                    portal_auth_handled = True
+                    portal_auth_blocked = True
+                    submit_error = f"portal_auth_blocked: {redact_secrets(str(exc))}"
+                    logger.warning("PortalAuthManager sign-in failed for %s: %s", portal_key, submit_error)
+
             # Authenticate into enrolled career portal if a sign-in form is presented
-            if not nav_origin_blocked and portal_key and portal_account:
+            if not nav_origin_blocked and portal_key and portal_account and not portal_auth_handled:
                 from urllib.parse import urlsplit
 
                 from app.credential_store import (
@@ -1451,7 +1647,7 @@ async def fill_application_form(
                     logger.warning("Portal sign-in blocked for %s: %s", portal_key, submit_error)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Portal sign-in skipped for %s: %s", portal_key, exc)
-            elif not nav_origin_blocked:
+            elif not nav_origin_blocked and not portal_auth_handled:
                 try:
                     pw_input = page.locator('input[type="password"]:visible')
                     app_inputs = page.locator(
@@ -1521,7 +1717,11 @@ async def fill_application_form(
                         continue
                     existing_target_files[file_key] = file_path
 
-                total_steps = max(1, max_wizard_steps) if can_advance_wizard else 1
+                try:
+                    requested_steps = int(max_wizard_steps)
+                except (TypeError, ValueError):
+                    requested_steps = 10
+                total_steps = max(1, min(requested_steps, 10)) if can_advance_wizard else 1
                 for step_idx in range(1, total_steps + 1):
                     step_hard_failures: list[str] = []
 
@@ -1532,11 +1732,24 @@ async def fill_application_form(
                             continue
                         label_hint = labels.get(key, "")
                         report = await _fill_single_field(page, key, val, label=label_hint, harness=champion_harness)
+                        report.wizard_step = step_idx
+                        report.question_label = label_hint or report.question_label or key.replace("_", " ").title()
+                        if required_fields is not None:
+                            report.required = key in required_fields
+                        report.answer_source = answer_sources.get(key, report.answer_source or "unknown")
+                        report.truth_guard_status = truth_guard_statuses.get(
+                            key, report.truth_guard_status or "not_evaluated"
+                        )
+                        if report.control_type == "file":
+                            report.error_code = report.error_code or "file_not_attached"
                         if report.matched:
+                            report.dom_verified = True
+                            report.error_code = None
                             field_reports[key] = report
                             if key in unmatched:
                                 unmatched.remove(key)
                         elif report.selector_used:
+                            report.error_code = report.error_code or "field_not_matched"
                             field_reports[key] = report
                             step_hard_failures.append(key)
 
@@ -1553,17 +1766,56 @@ async def fill_application_form(
                                 await file_loc.dispatch_event("change", timeout=1000)
                             except Exception as exc:  # noqa: BLE001
                                 logger.debug("File input change event skipped (%s): %s", file_key, exc)
+                            read_back_name, dom_verified = await _read_back_file_input(file_loc, file_path.name)
                             record = _file_record(file_path, file_key)
-                            files_attached.append(record)
-                            attached_file_keys.add(file_key)
-                            file_report = FieldFillReport(
-                                key=file_key,
-                                control_type="file",
-                                selector_used=sel_used,
-                                attempted_value=file_path.name,
-                                read_back_value=file_path.name,
-                                matched=True,
+                            field_required = bool(
+                                required_fields is not None and file_key in required_fields
                             )
+                            file_label = labels.get(file_key) or (
+                                "Resume" if file_key == "resume" else file_key.replace("_", " ").title()
+                            )
+                            if dom_verified:
+                                files_attached.append(record)
+                                attached_file_keys.add(file_key)
+                                file_report = FieldFillReport(
+                                    key=file_key,
+                                    control_type="file",
+                                    selector_used=sel_used,
+                                    attempted_value=file_path.name,
+                                    read_back_value=read_back_name or file_path.name,
+                                    matched=True,
+                                    question_label=file_label,
+                                    required=field_required,
+                                    answer_source=answer_sources.get(file_key, "provided_file"),
+                                    truth_guard_status=truth_guard_statuses.get(
+                                        file_key, "not_evaluated"
+                                    ),
+                                    dom_verified=True,
+                                    wizard_step=step_idx,
+                                    error_code=None,
+                                )
+                            else:
+                                attachment_error = (
+                                    f"File input DOM read-back did not confirm '{file_path.name}'"
+                                )
+                                file_report = FieldFillReport(
+                                    key=file_key,
+                                    control_type="file",
+                                    selector_used=sel_used,
+                                    attempted_value=file_path.name,
+                                    read_back_value=read_back_name or None,
+                                    matched=False,
+                                    error=attachment_error,
+                                    question_label=file_label,
+                                    required=field_required,
+                                    answer_source=answer_sources.get(file_key, "provided_file"),
+                                    truth_guard_status=truth_guard_statuses.get(
+                                        file_key, "not_evaluated"
+                                    ),
+                                    dom_verified=False,
+                                    wizard_step=step_idx,
+                                    error_code="file_readback_mismatch",
+                                )
                             field_reports[file_key] = file_report
                             aliases = (
                                 (file_key, "_systemfield_resume", "resume_file", "cv")
@@ -1579,17 +1831,31 @@ async def fill_application_form(
                                         control_type="file",
                                         selector_used=sel_used,
                                         attempted_value=file_path.name,
-                                        read_back_value=file_path.name,
-                                        matched=True,
+                                        read_back_value=file_report.read_back_value,
+                                        matched=file_report.matched,
+                                        error=file_report.error,
+                                        question_label=file_label,
+                                        required=field_required,
+                                        answer_source=file_report.answer_source,
+                                        truth_guard_status=file_report.truth_guard_status,
+                                        dom_verified=file_report.dom_verified,
+                                        wizard_step=step_idx,
+                                        error_code=file_report.error_code,
                                     )
 
                     wizard_steps_completed = step_idx
 
-                    if not can_advance_wizard or step_idx >= total_steps or step_hard_failures:
+                    if not can_advance_wizard or step_hard_failures:
                         break
 
                     next_info = await locate_wizard_next_button(page)
                     if next_info is None:
+                        break
+                    if step_idx >= total_steps:
+                        submit_error = submit_error or (
+                            f"Wizard step limit ({total_steps}) reached; manual review required"
+                        )
+                        wizard_blocked = True
                         break
 
                     from playwright.async_api import Error as PlaywrightError
@@ -1618,6 +1884,16 @@ async def fill_application_form(
                             submit_error = f"navigation_origin_blocked: {blocked_navigation_reason}"
                             break
                         post_sig = await _wizard_dom_signature(page)
+                    step_errors = await _visible_wizard_validation_errors(page)
+                    if step_errors:
+                        for err_text in step_errors:
+                            if err_text not in wizard_validation_errors:
+                                wizard_validation_errors.append(err_text)
+                        submit_error = submit_error or (
+                            f"wizard_validation_failed: {step_errors[0]}"
+                        )
+                        wizard_blocked = True
+                        break
                     if post_sig == pre_sig:
                         submit_error = submit_error or (
                             f"Wizard step {step_idx} did not advance after clicking '{next_label}'"
@@ -1651,6 +1927,13 @@ async def fill_application_form(
                         read_back_value=None,
                         matched=False,
                         error=f"Could not locate input element for key '{key}'",
+                        question_label=labels.get(key, key.replace("_", " ").title()),
+                        required=bool(required_fields is not None and key in required_fields),
+                        answer_source=answer_sources.get(key, "unknown"),
+                        truth_guard_status=truth_guard_statuses.get(key, "not_evaluated"),
+                        dom_verified=False,
+                        wizard_step=wizard_steps_completed,
+                        error_code="field_not_found",
                     )
                     unmatched.append(key)
 
@@ -1666,6 +1949,13 @@ async def fill_application_form(
                         read_back_value=None,
                         matched=False,
                         error="File input not found",
+                        question_label=labels.get(file_key, file_key.replace("_", " ").title()),
+                        required=bool(required_fields is not None and file_key in required_fields),
+                        answer_source=answer_sources.get(file_key, "provided_file"),
+                        truth_guard_status=truth_guard_statuses.get(file_key, "not_evaluated"),
+                        dom_verified=False,
+                        wizard_step=wizard_steps_completed,
+                        error_code="file_input_not_found",
                     )
 
             # 2b. Verify all required_fields were filled and matched
@@ -1746,6 +2036,16 @@ async def fill_application_form(
                 files_attached=files_attached,
                 wizard_steps_completed=wizard_steps_completed,
                 error=redact_secrets(str(exc)),
+                question_audits=_build_question_audits(
+                    field_reports,
+                    labels=labels,
+                    job_id=job_id,
+                    platform=platform or portal_key,
+                    required_fields=required_fields,
+                    answer_sources=answer_sources,
+                    truth_guard_statuses=truth_guard_statuses,
+                ),
+                wizard_validation_errors=list(wizard_validation_errors),
             )
         finally:
             if not headless and headed_pause_ms > 0:
@@ -1782,7 +2082,7 @@ async def fill_application_form(
 
     if allow_live_submit:
         success = success and submitted
-    if portal_auth_blocked or nav_origin_blocked:
+    if portal_auth_blocked or nav_origin_blocked or wizard_blocked:
         success = False
 
     return FormFillResult(
@@ -1805,4 +2105,14 @@ async def fill_application_form(
         post_submit_screenshot_sha256=post_sc_sha256,
         wizard_steps_completed=wizard_steps_completed,
         error=submit_error,
+        question_audits=_build_question_audits(
+            field_reports,
+            labels=labels,
+            job_id=job_id,
+            platform=platform or portal_key,
+            required_fields=required_fields,
+            answer_sources=answer_sources,
+            truth_guard_statuses=truth_guard_statuses,
+        ),
+        wizard_validation_errors=list(wizard_validation_errors),
     )
