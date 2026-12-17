@@ -5,10 +5,13 @@ and generates polite, personalized check-in messages grounded in verified profil
 1. Cadence schedule: Follow-up 1 (~7-10 days), Follow-up 2 (~14-21 days).
 2. Generates tailored email drafts referencing the submission date, role title, and top skills.
 3. Automatically enqueues review tasks for owner verification before sending.
+4. Duplicate-safe: blocks repeat follow-ups within cadence window.
+5. Tracks contact history: contact method, date sent, application ID, recipient.
 """
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import re
 import ssl
@@ -64,6 +67,20 @@ class FollowUpDraft:
     follow_up_number: int
     subject: str
     body: str
+
+
+@dataclass
+class FollowUpContactRecord:
+    """Record of a follow-up contact attempt."""
+    application_id: str
+    job_id: str
+    follow_up_number: int
+    contact_method: str  # email, linkedin, phone, portal_message
+    recipient: str  # redacted recipient identifier
+    sent_at: datetime
+    status: str  # sent, failed, bounced, pending_review
+    review_task_id: str | None = None
+    message_id: str | None = None  # email message ID if applicable
 
 
 def generate_follow_up_draft(
@@ -236,6 +253,84 @@ def schedule_follow_up(db: Session, job_id: str) -> None:
     db.commit()
 
 
+def record_follow_up_contact(
+    db: Session,
+    application_id: str,
+    job_id: str,
+    follow_up_number: int,
+    contact_method: str,
+    recipient: str,
+    status: str = "sent",
+    review_task_id: str | None = None,
+    message_id: str | None = None,
+) -> FollowUpContactRecord:
+    """Record a follow-up contact attempt for duplicate prevention and audit trail."""
+    record = FollowUpContactRecord(
+        application_id=application_id,
+        job_id=job_id,
+        follow_up_number=follow_up_number,
+        contact_method=contact_method,
+        recipient=recipient,
+        sent_at=datetime.now(UTC),
+        status=status,
+        review_task_id=review_task_id,
+        message_id=message_id,
+    )
+
+    # Store as PipelineEvent with JSON payload
+    payload = {
+        "type": "follow_up_contact",
+        "application_id": application_id,
+        "job_id": job_id,
+        "follow_up_number": follow_up_number,
+        "contact_method": contact_method,
+        "recipient": recipient,
+        "status": status,
+        "review_task_id": review_task_id,
+        "message_id": message_id,
+    }
+
+    db.add(PipelineEvent(
+        job_id=job_id,
+        from_stage=PipelineStage.submitted.value,
+        to_stage=PipelineStage.submitted.value,
+        message=f"Follow-up #{follow_up_number} contact recorded: {contact_method} to {recipient} ({status})",
+        payload_json=json.dumps(payload),
+    ))
+    db.commit()
+
+    return record
+
+
+def has_recent_follow_up_contact(
+    db: Session,
+    application_id: str,
+    follow_up_number: int,
+    contact_method: str,
+    within_days: int = 7,
+) -> bool:
+    """Check if a follow-up contact was recently made (prevents duplicate sends)."""
+    from datetime import timedelta
+    cutoff = datetime.now(UTC) - timedelta(days=within_days)
+
+    events = db.execute(select(PipelineEvent).where(
+        PipelineEvent.payload_json.like(f'%"application_id": "{application_id}"%'),
+        PipelineEvent.payload_json.like(f'%"follow_up_number": {follow_up_number}%'),
+        PipelineEvent.payload_json.like(f'%"contact_method": "{contact_method}"%'),
+        PipelineEvent.created_at >= cutoff,
+    )).scalars().all()
+
+    for event in events:
+        try:
+            payload = json.loads(event.payload_json or "{}")
+            if payload.get("type") == "follow_up_contact":
+                return True
+        except (json.JSONDecodeError, KeyError):
+            continue
+
+    return False
+
+
 def dispatch_follow_up_email(
     db: Session,
     task_id: str,
@@ -313,5 +408,19 @@ def dispatch_follow_up_email(
             to_stage=stage,
             message=f"Follow-up email dispatched ({status}): {subject} to {recipient}",
         ))
+
+        # Record contact for duplicate prevention
+        follow_up_num = 1 if "follow_up_1_due" in task.reason_code else 2
+        record_follow_up_contact(
+            db=db,
+            application_id=task.application_id or "",
+            job_id=task.job_id,
+            follow_up_number=follow_up_num,
+            contact_method="email",
+            recipient=recipient,
+            status=status,
+            review_task_id=task_id,
+            message_id=msg["Message-ID"] if not dry_run else None,
+        )
     db.commit()
     return {"status": status, "task_id": task_id, "subject": subject, "recipient": recipient}

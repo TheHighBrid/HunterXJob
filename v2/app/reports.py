@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.cycle import recent_cycles
 from app.models import Application, Job, PipelineStage, ReviewTask, SchedulerCycle, SubmissionEvidence
+from app.reporting_engine import ReportGenerator
 from app.scheduler import day_start_utc, dry_runs_today, local_now, submissions_today
 
 SHORTLIST_OR_LATER = frozenset({
@@ -67,6 +68,7 @@ def _daily_history(db: Session, settings: Settings, now: datetime) -> list[dict[
 
 
 def summary(db: Session, settings: Settings, now: datetime | None = None) -> dict[str, Any]:
+    """Original summary for mobile Dashboard/Reports - 100% backward compatible."""
     now = now or datetime.now(UTC)
     since = day_start_utc(settings, now)
     jobs_by_stage = _grouped(db, Job.stage)
@@ -112,3 +114,15 @@ def summary(db: Session, settings: Settings, now: datetime | None = None) -> dic
         },
         "history": _daily_history(db, settings, now),
     }
+
+
+def period_report(db: Session, settings: Settings, period: str = "daily", now: datetime | None = None) -> dict[str, Any]:
+    """Extended period report (daily/weekly/monthly) with full Q&A audit.
+
+    This wraps the ReportGenerator for backward compatibility with mobile app.
+    Returns the same structure as ReportGenerator.generate() but as a dict.
+    """
+    generator = ReportGenerator(db, settings)
+    report = generator.generate(period=period, now=now)
+    import json
+    return json.loads(generator.to_json(report))

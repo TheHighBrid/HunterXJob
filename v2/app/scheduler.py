@@ -672,3 +672,179 @@ def build_daily_digest(
         },
         secrets_to_scrub,
     )
+
+
+# ------------------------------------------------------------ cadence hooks
+
+
+@dataclass(slots=True)
+class CadenceHook:
+    """A scheduled hook with cron-like specification."""
+    name: str
+    schedule: str  # cron expression or "daily", "weekly", "monthly"
+    handler: str  # function name to call
+    enabled: bool = True
+    last_run: datetime | None = None
+    next_run: datetime | None = None
+
+
+class SchedulerCadence:
+    """Manages scheduled cadence hooks for the scheduler."""
+
+    # Built-in cadence hooks
+    BUILTIN_HOOKS = {
+        "daily_report": CadenceHook(
+            name="daily_report",
+            schedule="0 6 * * *",  # 6 AM daily
+            handler="run_daily_report",
+            enabled=True,
+        ),
+        "weekly_report": CadenceHook(
+            name="weekly_report",
+            schedule="0 6 * * 1",  # 6 AM Monday
+            handler="run_weekly_report",
+            enabled=True,
+        ),
+        "monthly_report": CadenceHook(
+            name="monthly_report",
+            schedule="0 6 1 * *",  # 6 AM 1st of month
+            handler="run_monthly_report",
+            enabled=True,
+        ),
+        "improvement_cycle": CadenceHook(
+            name="improvement_cycle",
+            schedule="0 */6 * * *",  # Every 6 hours
+            handler="run_improvement_cycle",
+            enabled=True,
+        ),
+        "follow_up_check": CadenceHook(
+            name="follow_up_check",
+            schedule="0 9 * * *",  # 9 AM daily
+            handler="run_follow_up_check",
+            enabled=True,
+        ),
+    }
+
+    def __init__(self, db: Session, settings: Settings) -> None:
+        self.db = db
+        self.settings = settings
+        self.hooks: dict[str, CadenceHook] = dict(self.BUILTIN_HOOKS)
+        self._handlers: dict[str, Callable] = {}
+
+    def register_handler(self, name: str, handler: Callable) -> None:
+        """Register a handler function for a cadence hook."""
+        self._handlers[name] = handler
+
+    def get_hook(self, name: str) -> CadenceHook | None:
+        """Get a cadence hook by name."""
+        return self.hooks.get(name)
+
+    def list_hooks(self) -> list[CadenceHook]:
+        """List all registered cadence hooks."""
+        return list(self.hooks.values())
+
+    def enable_hook(self, name: str) -> bool:
+        """Enable a cadence hook."""
+        if name in self.hooks:
+            self.hooks[name].enabled = True
+            return True
+        return False
+
+    def disable_hook(self, name: str) -> bool:
+        """Disable a cadence hook."""
+        if name in self.hooks:
+            self.hooks[name].enabled = False
+            return True
+        return False
+
+    def should_run(self, hook_name: str, now: datetime | None = None) -> bool:
+        """Check if a hook should run now (simplified - checks daily/weekly/monthly)."""
+        hook = self.hooks.get(hook_name)
+        if not hook or not hook.enabled:
+            return False
+
+        current = now or datetime.now(UTC)
+
+        # For daily/weekly/monthly, check if we haven't run in the current period
+        if hook.schedule == "daily" or hook.schedule.startswith("0 "):
+            if hook.last_run is None:
+                return True
+            # Check if last run was in a different period
+            if "daily" in hook_name or hook.schedule == "0 6 * * *":
+                return hook.last_run.date() < current.date()
+            elif "weekly" in hook_name or hook.schedule == "0 6 * * 1":
+                # Check if last run was before this week's Monday
+                last_monday = current - timedelta(days=current.weekday())
+                last_monday = last_monday.replace(hour=0, minute=0, second=0, microsecond=0)
+                return hook.last_run < last_monday
+            elif "monthly" in hook_name or hook.schedule == "0 6 1 * *":
+                # Check if last run was before this month's 1st
+                first_of_month = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                return hook.last_run < first_of_month
+
+        return False
+
+    def mark_run(self, hook_name: str, now: datetime | None = None) -> None:
+        """Mark a hook as having run."""
+        hook = self.hooks.get(hook_name)
+        if hook:
+            hook.last_run = now or datetime.now(UTC)
+
+
+# Default handler implementations (can be overridden by register_handler)
+
+def run_daily_report(db: Session, settings: Settings) -> dict[str, Any]:
+    """Generate daily report."""
+    from app.reporting_engine import ReportGenerator
+    generator = ReportGenerator(db, settings)
+    return generator.generate(period="daily")
+
+
+def run_weekly_report(db: Session, settings: Settings) -> dict[str, Any]:
+    """Generate weekly report."""
+    from app.reporting_engine import ReportGenerator
+    generator = ReportGenerator(db, settings)
+    return generator.generate(period="weekly")
+
+
+def run_monthly_report(db: Session, settings: Settings) -> dict[str, Any]:
+    """Generate monthly report."""
+    from app.reporting_engine import ReportGenerator
+    generator = ReportGenerator(db, settings)
+    return generator.generate(period="monthly")
+
+
+def run_improvement_cycle(db: Session, settings: Settings) -> dict[str, Any]:
+    """Run autocorrect improvement cycle."""
+    from app.autocorrect_loop import run_autocorrect_cycle
+    report = run_autocorrect_cycle(db)
+    return {
+        "timestamp": report.timestamp.isoformat(),
+        "dry_runs_captured": report.dry_run_sweep.runs_captured if report.dry_run_sweep else 0,
+        "failure_clusters": len(report.failure_clusters),
+        "candidates_synthesized": len(report.synthesized_candidates),
+        "adapters_assessed": len(report.adapter_readiness),
+    }
+
+
+def run_follow_up_check(db: Session, settings: Settings) -> dict[str, Any]:
+    """Check and process due follow-ups."""
+    from app.follow_up import get_due_follow_ups, process_due_follow_ups
+    from app.profile import verified_profile
+
+    profile = verified_profile(db)
+    due = get_due_follow_ups(db)
+    if due:
+        tasks = process_due_follow_ups(db, profile)
+        return {"due_count": len(due), "tasks_created": len(tasks)}
+    return {"due_count": 0, "tasks_created": 0}
+
+
+# Export the cadence hooks for external access
+cadence_hooks = {
+    "daily_report": run_daily_report,
+    "weekly_report": run_weekly_report,
+    "monthly_report": run_monthly_report,
+    "improvement_cycle": run_improvement_cycle,
+    "follow_up_check": run_follow_up_check,
+}

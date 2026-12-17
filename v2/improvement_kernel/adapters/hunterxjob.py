@@ -94,6 +94,74 @@ class HunterXJobAdapter:
                     f"Selected unverified answer '{selected_answer}' for '{question}'",
                 )
 
+    def trace_question_audit(
+        self,
+        ctx: RunContext,
+        audit_entry: dict[str, Any],
+    ) -> None:
+        """Record a QuestionAuditEntry span for form question tracking.
+
+        Expected keys in audit_entry:
+        - question_key: stable question identifier
+        - question_label: human-readable label
+        - answer_source: vault|knowledge_book|llm|policy
+        - answer_value: the answer provided (redacted if sensitive)
+        - truth_guard_verdict: pass|fail|warning
+        - dom_verified: bool
+        - selector_used: str (optional)
+        - field_type: text|select|boolean|date|file (optional)
+        """
+        with ctx.span("record_audit", "question_audit") as span:
+            span.set_attributes({
+                "question_key": audit_entry.get("question_key", ""),
+                "question_label": audit_entry.get("question_label", ""),
+                "answer_source": audit_entry.get("answer_source", ""),
+                "answer_value_length": len(str(audit_entry.get("answer_value", ""))),
+                "truth_guard_verdict": audit_entry.get("truth_guard_verdict", ""),
+                "dom_verified": audit_entry.get("dom_verified", False),
+                "selector_used": audit_entry.get("selector_used", ""),
+                "field_type": audit_entry.get("field_type", ""),
+            })
+            if audit_entry.get("truth_guard_verdict") == "fail":
+                span.record_error(
+                    "TRUTH_GUARD_FAILURE",
+                    f"Question '{audit_entry.get('question_key')}' failed truth guard",
+                )
+
+    def trace_portal_auth(
+        self,
+        ctx: RunContext,
+        auth_result: dict[str, Any],
+    ) -> None:
+        """Record a PortalAuthResult span for portal login/account events.
+
+        Expected keys in auth_result:
+        - portal: portal name (ashby, greenhouse, etc.)
+        - account_ref: redacted account reference (NOT credentials)
+        - auth_method: password|oauth|sso|mfa_token
+        - mfa_required: bool
+        - success: bool
+        - session_reused: bool
+        - error_code: str (optional)
+        - challenge_type: captcha|mfa|consent (optional)
+        """
+        with ctx.span("record_audit", "portal_auth") as span:
+            span.set_attributes({
+                "portal": auth_result.get("portal", ""),
+                "account_ref": auth_result.get("account_ref", ""),
+                "auth_method": auth_result.get("auth_method", ""),
+                "mfa_required": auth_result.get("mfa_required", False),
+                "success": auth_result.get("success", False),
+                "session_reused": auth_result.get("session_reused", False),
+                "error_code": auth_result.get("error_code", ""),
+                "challenge_type": auth_result.get("challenge_type", ""),
+            })
+            if not auth_result.get("success", True):
+                span.record_error(
+                    "PORTAL_AUTH_FAILURE",
+                    f"Portal auth failed: {auth_result.get('error_code', 'unknown')}",
+                )
+
     def complete_application_run(
         self,
         ctx: RunContext,
