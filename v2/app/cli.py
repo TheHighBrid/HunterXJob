@@ -158,7 +158,7 @@ def _cmd_autonomous_run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    is_live = env_allows_live
+    is_live = want_live and env_allows_live
     if is_live:
         with SessionLocal() as db:
             from app.flags import set_flag

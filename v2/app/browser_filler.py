@@ -34,6 +34,25 @@ from app.question_catalog import (
 logger = logging.getLogger(__name__)
 
 
+def _is_workday_application_url(url: str) -> bool:
+    """Return True when ``url`` targets a Workday careers host."""
+    try:
+        from urllib.parse import urlsplit
+
+        host = (urlsplit(url or "").hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return host.endswith("myworkdayjobs.com") or host.endswith("myworkday.com")
+
+
+WORKDAY_APPLY_MANUALLY_SELECTORS = (
+    '[data-automation-id="applyManually"]',
+    'a:has-text("Apply Manually")',
+    'button:has-text("Apply Manually")',
+    'a:has-text("Postuler manuellement")',
+)
+
+
 def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
     """Dynamically fetch the active champion agent harness config in real time without restarting the daemon.
 
@@ -1534,6 +1553,38 @@ async def fill_application_form(
                     nav_origin_blocked = True
                     submit_error = f"navigation_origin_blocked: {exc}"
                     logger.warning("Navigation origin blocked for %s: %s", url, exc)
+
+            # Workday apply chooser modal: click "Apply Manually" to advance to sign-in / Step 1
+            if not nav_origin_blocked and _is_workday_application_url(page.url or raw_url):
+                try:
+                    apply_manual = page.locator(", ".join(WORKDAY_APPLY_MANUALLY_SELECTORS)).first
+                    if await apply_manual.count() > 0:
+                        await apply_manual.click()
+                        try:
+                            await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Workday chooser domcontentloaded wait finished: %s", exc)
+                        try:
+                            await page.wait_for_load_state("networkidle", timeout=4000)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Workday chooser networkidle wait finished: %s", exc)
+                        if blocked_navigation_reason:
+                            nav_origin_blocked = True
+                            submit_error = f"navigation_origin_blocked: {blocked_navigation_reason}"
+                        else:
+                            try:
+                                _verify_page_origin(
+                                    page.url,
+                                    verified_nav_url,
+                                    verified_iframe_tenant=verified_iframe_tenant,
+                                    portal_key=portal_key,
+                                )
+                            except RedirectOriginError as exc:
+                                nav_origin_blocked = True
+                                submit_error = f"navigation_origin_blocked: {exc}"
+                                logger.warning("Workday chooser navigation origin blocked: %s", exc)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Workday apply-manually chooser skipped: %s", exc)
 
             # Optional Track A PortalAuthManager hook on login/signup walls
             if not nav_origin_blocked and portal_auth_manager is not None and portal_key:

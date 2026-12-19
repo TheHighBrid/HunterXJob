@@ -379,6 +379,17 @@ class TestCLIReports:
         except SystemExit as e:
             assert e.code == 0
 
+    def test_cli_default_report_output_dir_is_resolved_under_v2(self):
+        import argparse
+
+        from app import cli_reports
+
+        parser = argparse.ArgumentParser()
+        subparsers = parser.add_subparsers()
+        register(subparsers)
+        args = parser.parse_args(["report"])
+        assert args.out == Path(cli_reports.__file__).resolve().parent.parent / "reports"
+
     def test_cli_run_report_stdout(self, db_session: Session, settings: Settings, capsys, monkeypatch):
         """CLI should output to stdout when --stdout flag used."""
         import argparse

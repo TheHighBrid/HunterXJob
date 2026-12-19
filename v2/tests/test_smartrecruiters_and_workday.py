@@ -226,6 +226,59 @@ async def test_browser_filling_workday_form(tmp_path):
     assert result.files_attached[0].key == "resume"
 
 
+@pytest.mark.anyio
+async def test_workday_apply_manually_modal_advances_to_step1(tmp_path, monkeypatch):
+    from conftest import load_ats_fixture
+
+    from app import browser_filler
+
+    chooser = tmp_path / "workday_apply_chooser.html"
+    step1 = tmp_path / "workday_apply_step1.html"
+    chooser.write_text(load_ats_fixture("workday_apply_chooser.html"), encoding="utf-8")
+    step1.write_text(load_ats_fixture("workday_apply_step1.html"), encoding="utf-8")
+    resume_file = tmp_path / "resume.pdf"
+    resume_file.write_bytes(b"%PDF-1.4 workday resume")
+    monkeypatch.setattr(browser_filler, "_is_workday_application_url", lambda _url: True)
+
+    result = await fill_application_form(
+        url=f"file://{chooser}",
+        answers={
+            "first_name": "Jordan",
+            "last_name": "Lee",
+            "email": "jordan.lee@example.com",
+            "workAuth_authorized": "Yes",
+        },
+        files={"resume": resume_file},
+    )
+    assert result.success is True
+    assert result.field_reports["first_name"].matched is True
+    assert result.field_reports["last_name"].matched is True
+    assert result.field_reports["email"].matched is True
+    assert result.field_reports["resume"].matched is True
+    assert len(result.files_attached) == 1
+
+
+@pytest.mark.anyio
+async def test_workday_apply_manually_modal_advances_to_signin_wall(tmp_path, monkeypatch):
+    from conftest import load_ats_fixture
+
+    from app import browser_filler
+
+    chooser = tmp_path / "workday_apply_chooser_login.html"
+    login = tmp_path / "workday_login.html"
+    chooser.write_text(load_ats_fixture("workday_apply_chooser_login.html"), encoding="utf-8")
+    login.write_text(load_ats_fixture("workday_login.html"), encoding="utf-8")
+    monkeypatch.setattr(browser_filler, "_is_workday_application_url", lambda _url: True)
+
+    result = await fill_application_form(
+        url=f"file://{chooser}",
+        answers={"first_name": "Jordan"},
+    )
+    assert result.success is False
+    assert "portal_auth_blocked" in (result.error or "")
+    assert "login_required" in (result.error or "")
+
+
 def test_smartrecruiters_and_workday_separate_screening_questions_from_terms_consent():
     from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
     from app.form_engine import plan_fill

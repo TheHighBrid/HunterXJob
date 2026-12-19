@@ -114,6 +114,13 @@ role's roles responsibilities responsibility opportunity opportunities mission v
 contribute contributing contribution contributions bring bringing offer offering would like
 believe confident eager glad happy keen motivated passionate ready enjoy enjoyed
 following requirements posting match hold considering welcome chance discuss
+je j'ai en le la les un une des du de d' au aux et ou pour par avec dans sur chez que qui dont
+ce cette ces mon ma mes votre vos notre nos madame monsieur bonjour merci cordialement
+salutations distinguées poste candidature entreprise équipe recrutement expérience compétences
+travail collaboration intérêt entretien disponible bilingue français anglais souhaite rejoindre
+contribuer apporter exigences exigence annonce correspondent correspond plusieurs clés clé détiens
+considérer serais ravi ravie discuter discussion comprend comprenait éléments élément suivants suivant
+l'équipe l'annonce l'entreprise l'expérience l'intérêt l'entretien d'expérience d'entreprise
 """
 COMMON_WORDS = frozenset(_COMMON_TEXT.split())
 

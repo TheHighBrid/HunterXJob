@@ -12,6 +12,8 @@ from app.config import Settings
 from app.db import SessionLocal
 from app.reporting_engine import ReportGenerator
 
+DEFAULT_REPORT_DIR = Path(__file__).resolve().parent.parent / "reports"
+
 
 def register(subparsers: argparse._SubParsersAction) -> None:
     """Register the report subcommand."""
@@ -31,8 +33,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("v2/reports"),
-        help="Output directory (default: v2/reports)",
+        default=DEFAULT_REPORT_DIR,
+        help=f"Output directory (default: {DEFAULT_REPORT_DIR})",
     )
     parser.add_argument(
         "--stdout",

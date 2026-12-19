@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import MagicMock
 
 import pytest
@@ -806,6 +807,59 @@ def test_autonomous_browser_exception_releases_claimed_attempt(test_db, tmp_path
 
     attempt = test_db.execute(select(ApplicationAttempt).where(ApplicationAttempt.job_id == job.id)).scalar_one()
     assert attempt.claim_state == "unknown"
+
+
+@pytest.mark.parametrize("interrupt_cls", [KeyboardInterrupt, asyncio.CancelledError])
+def test_autonomous_browser_interrupt_releases_claimed_attempt_with_interrupted_error(
+    test_db, tmp_path, candidate_profile, monkeypatch, interrupt_cls
+):
+    from app.models import ApplicationAttempt
+
+    job = Job(
+        id="job-interrupt-1",
+        source="greenhouse",
+        external_id="req-interrupt-1",
+        url="https://boards.greenhouse.io/crashco/jobs/2",
+        company="CrashCo",
+        title="Reliability Engineer",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=92.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    mock_provider = MagicMock()
+    mock_provider.fetch.return_value = RealForm(
+        platform="greenhouse",
+        source="greenhouse",
+        url=job.url,
+        title=job.title,
+        controls=[
+            FormControl(key="first_name", label="First Name", control_type=ControlType.TEXT, required=True, name="first_name"),
+        ],
+    )
+
+    async def _interrupt(*_args, **_kwargs):
+        raise interrupt_cls()
+
+    monkeypatch.setattr("app.autonomous_loop.fill_application_form", _interrupt)
+
+    set_flag(test_db, "allow_live_submission", True, "test")
+    set_flag(test_db, "adapter.greenhouse", True, "enable")
+    settings = Settings(allow_live_submission=True, application_mode="autonomous", max_applications_per_day=5)
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=settings,
+        config=AutonomousConfig(allow_live_submission=True, min_score_threshold=70.0, profile_data=candidate_profile, output_dir=tmp_path),
+        form_provider=mock_provider,
+    )
+
+    with pytest.raises(interrupt_cls):
+        asyncio.run(runner.run_job_async(job))
+
+    attempt = test_db.execute(select(ApplicationAttempt).where(ApplicationAttempt.job_id == job.id)).scalar_one()
+    assert attempt.claim_state == "unknown"
+    assert attempt.last_error == "interrupted"
 
 
 def test_autonomous_unconfirmed_submit_with_success_slug_stays_submission_uncertain(

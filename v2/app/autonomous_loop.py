@@ -69,6 +69,8 @@ from app.truth_guard import check_cover_letter, check_resume
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_REPORT_DIR = Path(__file__).resolve().parent.parent / "reports"
+
 
 @dataclass(slots=True)
 class AutonomousConfig:
@@ -429,9 +431,42 @@ class AutonomousRunner:
                 self._shared_browser = None
                 self._shared_playwright = None
                 self._browser_stack = None
+                self._run_cycle_hooks()
 
         summary.finished_at = datetime.now(UTC).isoformat()
         return summary
+
+    def _run_cycle_hooks(self) -> None:
+        """Run configured end-of-cycle integration hooks once per autonomous cycle."""
+        if self.config.run_autocorrect:
+            try:
+                from app.autocorrect_loop import AutocorrectOrchestrator
+                orchestrator = AutocorrectOrchestrator(self.db, project="hunterxjob")
+                orchestrator.run_cycle()
+                logger.info("Autocorrect post-run hook completed")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Autocorrect post-run hook failed: %s", exc)
+
+        if self.config.generate_report:
+            try:
+                from app.reporting_engine import ReportGenerator
+                generator = ReportGenerator(self.db, self.settings)
+                report = generator.generate(period=self.config.report_period)
+                saved = generator.save_report(report, self.config.output_dir or DEFAULT_REPORT_DIR)
+                gen_report = GeneratedReport(
+                    period_type=self.config.report_period,
+                    period_start=datetime.fromisoformat(report.start_date),
+                    period_end=datetime.fromisoformat(report.end_date),
+                    markdown_path=str(saved.get("md")) if saved.get("md") else None,
+                    json_path=str(saved.get("json")) if saved.get("json") else None,
+                    html_path=str(saved.get("html")) if saved.get("html") else None,
+                    metrics_json=generator.to_json(report),
+                )
+                self.db.add(gen_report)
+                self.db.commit()
+                logger.info("Report generation post-run hook completed for period=%s", self.config.report_period)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Report generation post-run hook failed: %s", exc)
 
     async def _acquire_shared_browser(self) -> Any | None:
         """Lazily start or reconnect a shared browser session inside run_async."""
@@ -881,7 +916,7 @@ class AutonomousRunner:
                 "post_submit_screenshot_path": post_sc_path if can_submit_live else None,
                 "live_submit_fn": execute_live_submission if can_submit_live else None,
                 "captcha_solver": self.captcha_solver if can_submit_live else None,
-                "portal_key": portal_key,
+                "portal_key": portal_key or matched_portal_key,
                 "portal_account": portal_account,
                 "portal_sessions_dir": portal_auth_manager.sessions_dir,
                 "job_id": job.id,
@@ -897,7 +932,13 @@ class AutonomousRunner:
                 fill_kwargs["browser"] = shared_browser
             try:
                 fill_res = await fill_application_form(**fill_kwargs)
-            except Exception as exc:  # noqa: BLE001
+            except BaseException as exc:
+                if isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError)):
+                    if attempt is not None and getattr(attempt, "claim_state", None) == "claimed":
+                        _finalize_attempt(self.db, attempt, state="unknown", error="interrupted")
+                    raise
+                if not isinstance(exc, Exception):
+                    raise
                 err = f"Browser form execution failed: {exc}"
                 if attempt is not None:
                     _finalize_attempt(self.db, attempt, state="unknown", error=err)
@@ -1162,38 +1203,6 @@ class AutonomousRunner:
                         receipt_hash=proof_sha,
                         confirmation_screenshot_uri=str(post_sc_path) if post_sc_path.exists() else None,
                     )
-
-                    # Post-run hooks
-                    if self.config.run_autocorrect:
-                        try:
-                            from app.autocorrect_loop import AutocorrectOrchestrator
-                            orchestrator = AutocorrectOrchestrator(self.db, project="hunterxjob")
-                            orchestrator.run_cycle()
-                            logger.info("Autocorrect post-run hook completed")
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning("Autocorrect post-run hook failed: %s", exc)
-
-                    if self.config.generate_report:
-                        try:
-                            from app.reporting_engine import ReportGenerator
-                            generator = ReportGenerator(self.db, self.settings)
-                            report = generator.generate(period=self.config.report_period)
-                            saved = generator.save_report(report, self.config.output_dir or Path("v2/reports"))
-                            # Persist generated report metadata
-                            gen_report = GeneratedReport(
-                                period_type=self.config.report_period,
-                                period_start=datetime.fromisoformat(report.start_date),
-                                period_end=datetime.fromisoformat(report.end_date),
-                                markdown_path=str(saved.get("md")) if saved.get("md") else None,
-                                json_path=str(saved.get("json")) if saved.get("json") else None,
-                                html_path=str(saved.get("html")) if saved.get("html") else None,
-                                metrics_json=generator.to_json(report),
-                            )
-                            self.db.add(gen_report)
-                            self.db.commit()
-                            logger.info("Report generation post-run hook completed for period=%s", self.config.report_period)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning("Report generation post-run hook failed: %s", exc)
 
                     return AutonomousApplicationRecord(
                         job_id=job.id,
@@ -1488,38 +1497,6 @@ class AutonomousRunner:
                 job.stage = PipelineStage.ready_to_apply.value
             self.db.commit()
             record_success(self.db, real_form.platform)
-
-            # Post-run hooks
-            if self.config.run_autocorrect:
-                try:
-                    from app.autocorrect_loop import AutocorrectOrchestrator
-                    orchestrator = AutocorrectOrchestrator(self.db, project="hunterxjob")
-                    orchestrator.run_cycle()
-                    logger.info("Autocorrect post-run hook completed")
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Autocorrect post-run hook failed: %s", exc)
-
-            if self.config.generate_report:
-                try:
-                    from app.reporting_engine import ReportGenerator
-                    generator = ReportGenerator(self.db, self.settings)
-                    report = generator.generate(period=self.config.report_period)
-                    saved = generator.save_report(report, self.config.output_dir or Path("v2/reports"))
-                    # Persist generated report metadata
-                    gen_report = GeneratedReport(
-                        period_type=self.config.report_period,
-                        period_start=datetime.fromisoformat(report.start_date),
-                        period_end=datetime.fromisoformat(report.end_date),
-                        markdown_path=str(saved.get("md")) if saved.get("md") else None,
-                        json_path=str(saved.get("json")) if saved.get("json") else None,
-                        html_path=str(saved.get("html")) if saved.get("html") else None,
-                        metrics_json=generator.to_json(report),
-                    )
-                    self.db.add(gen_report)
-                    self.db.commit()
-                    logger.info("Report generation post-run hook completed for period=%s", self.config.report_period)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Report generation post-run hook failed: %s", exc)
 
             return AutonomousApplicationRecord(
                 job_id=job.id,
