@@ -20,16 +20,30 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.credential_store import redact_secrets
 from app.models import (
     Application,
+    ApplicationQuestionAudit,
     Job,
     PipelineEvent,
     PipelineStage,
+    PortalAccountEvent,
     ReviewTask,
     SubmissionEvidence,
 )
 
 logger = logging.getLogger(__name__)
+
+_QA_ANSWER_DISPLAY_LIMIT = 120
+
+
+def _format_qa_answer(value: str | None, limit: int = _QA_ANSWER_DISPLAY_LIMIT) -> str:
+    """Redact secrets and cleanly truncate a Q&A answer for Markdown display."""
+    redacted = redact_secrets(value or "")
+    cleaned = " ".join(redacted.split())
+    if len(cleaned) > limit:
+        cleaned = cleaned[: max(0, limit - 1)].rstrip() + "…"
+    return cleaned
 
 
 # ------------------------------------------------------------ data structures
@@ -181,10 +195,7 @@ class ReportGenerator:
 
         portals = list({app.adapter_name for app in apps if app.adapter_name})
 
-        # Sessions reused - count applications with same adapter as previous
-        sessions_reused = 0  # Placeholder
-
-        # New accounts created (from action_queue auth events)
+        # New accounts created (from action_queue auth events and v9 audit trail)
         auth_events = self.db.execute(select(PipelineEvent).where(
             PipelineEvent.created_at >= start,
             PipelineEvent.created_at < end,
@@ -200,57 +211,110 @@ class ReportGenerator:
         )).scalars().all()
         handoffs = len(handoff_events)
 
+        # v9 portal account lifecycle events
+        portal_events = self.db.execute(select(PortalAccountEvent).where(
+            PortalAccountEvent.created_at >= start,
+            PortalAccountEvent.created_at < end,
+        )).scalars().all()
+        sessions_reused = sum(1 for event in portal_events if event.action == "reused_session")
+        new_accounts += sum(1 for event in portal_events if event.action == "account_created")
+        handoffs += sum(1 for event in portal_events if event.action == "handoff_required")
+
         return portals, sessions_reused, new_accounts, handoffs
 
     def _get_application_qa_summaries(self, start: datetime, end: datetime) -> list[ApplicationQASummary]:
         """Get Q&A audit summaries for applications in period."""
         summaries = []
 
+        # v9 per-question audit rows in period, grouped by (application_id, job_id).
+        audits = self.db.execute(select(ApplicationQuestionAudit).where(
+            ApplicationQuestionAudit.created_at >= start,
+            ApplicationQuestionAudit.created_at < end,
+        ).order_by(ApplicationQuestionAudit.created_at.asc())).scalars().all()
+        audits_by_app: dict[str, list[ApplicationQuestionAudit]] = {}
+        for audit in audits:
+            app_id = audit.application_id
+            if not app_id:
+                linked_app = self.db.execute(
+                    select(Application).where(Application.job_id == audit.job_id)
+                ).scalar_one_or_none()
+                if linked_app is not None:
+                    app_id = linked_app.id
+            if not app_id:
+                continue
+            audits_by_app.setdefault(app_id, []).append(audit)
+
         apps = self.db.execute(select(Application).where(
             Application.updated_at >= start,
             Application.updated_at < end,
-            Application.stage.in_([PipelineStage.submitted.value, PipelineStage.confirmed.value, PipelineStage.form_filled.value]),
+            Application.stage.in_([
+                PipelineStage.submitted.value,
+                PipelineStage.confirmed.value,
+                PipelineStage.form_filled.value,
+                PipelineStage.ready_to_apply.value,
+            ]),
         )).scalars().all()
+        apps_by_id = {app.id: app for app in apps}
+        for app_id in audits_by_app:
+            if app_id not in apps_by_id:
+                linked = self.db.get(Application, app_id)
+                if linked is not None:
+                    apps_by_id[linked.id] = linked
 
-        for app in apps:
+        for app in apps_by_id.values():
             job = self.db.get(Job, app.job_id)
             if not job:
                 continue
 
-            # Get submission evidence
-            self.db.execute(select(SubmissionEvidence).where(
-                SubmissionEvidence.application_id == app.id,
-            )).scalars().all()
+            # Build QA entries from v9 audit rows; fall back to pipeline events
+            # only when this application has no ApplicationQuestionAudit rows.
+            qa_entries: list[QAEntry] = []
+            if app.id in audits_by_app:
+                for audit in audits_by_app[app.id]:
+                    qa_entries.append(QAEntry(
+                        application_id=app.id,
+                        job_id=job.id,
+                        job_title=job.title,
+                        company=job.company,
+                        question_key=audit.field_key,
+                        question_label=audit.question_label,
+                        answer_value=audit.answer_value or "",
+                        answer_source=audit.answer_source or "unknown",
+                        truth_guard_verdict=audit.truth_guard_status or "unknown",
+                        dom_verified=bool(audit.dom_verified),
+                    ))
+            else:
+                has_audit_rows = self.db.execute(
+                    select(ApplicationQuestionAudit.id)
+                    .where(ApplicationQuestionAudit.application_id == app.id)
+                    .limit(1)
+                ).first() is not None
+                if not has_audit_rows:
+                    form_events = self.db.execute(select(PipelineEvent).where(
+                        PipelineEvent.job_id == job.id,
+                        PipelineEvent.created_at >= start,
+                        PipelineEvent.created_at < end,
+                        PipelineEvent.message.like("%fill%") | PipelineEvent.message.like("%answer%"),
+                    )).scalars().all()
 
-            # Build QA entries from pipeline events and evidence
-            qa_entries = []
-
-            # From pipeline events (form fill steps)
-            form_events = self.db.execute(select(PipelineEvent).where(
-                PipelineEvent.job_id == job.id,
-                PipelineEvent.created_at >= start,
-                PipelineEvent.created_at < end,
-                PipelineEvent.message.like("%fill%") | PipelineEvent.message.like("%answer%"),
-            )).scalars().all()
-
-            for event in form_events:
-                if event.payload_json:
-                    try:
-                        payload = json.loads(event.payload_json)
-                        qa_entries.append(QAEntry(
-                            application_id=app.id,
-                            job_id=job.id,
-                            job_title=job.title,
-                            company=job.company,
-                            question_key=payload.get("question_key", ""),
-                            question_label=payload.get("question_label", ""),
-                            answer_value=payload.get("answer_value", ""),
-                            answer_source=payload.get("answer_source", "unknown"),
-                            truth_guard_verdict=payload.get("truth_guard_verdict", "unknown"),
-                            dom_verified=payload.get("dom_verified", False),
-                        ))
-                    except json.JSONDecodeError:
-                        pass
+                    for event in form_events:
+                        if event.payload_json:
+                            try:
+                                payload = json.loads(event.payload_json)
+                                qa_entries.append(QAEntry(
+                                    application_id=app.id,
+                                    job_id=job.id,
+                                    job_title=job.title,
+                                    company=job.company,
+                                    question_key=payload.get("question_key", ""),
+                                    question_label=payload.get("question_label", ""),
+                                    answer_value=payload.get("answer_value", ""),
+                                    answer_source=payload.get("answer_source", "unknown"),
+                                    truth_guard_verdict=payload.get("truth_guard_verdict", "unknown"),
+                                    dom_verified=payload.get("dom_verified", False),
+                                ))
+                            except json.JSONDecodeError:
+                                pass
 
             # Calculate resume ATS keyword match delta (placeholder)
             ats_delta = 0.0
@@ -470,7 +534,12 @@ class ReportGenerator:
             ])
 
             for entry in qa.qa_entries[:5]:  # Show first 5
-                lines.append(f"  - **{entry.question_label}** (`{entry.question_key}`): {entry.answer_source} | {entry.truth_guard_verdict} | DOM: {'✓' if entry.dom_verified else '✗'}")
+                answer_display = _format_qa_answer(entry.answer_value) or "(empty)"
+                lines.append(
+                    f"  - **{entry.question_label}** (`{entry.question_key}`): "
+                    f"Answer: {answer_display} | {entry.answer_source} | "
+                    f"{entry.truth_guard_verdict} | DOM: {'✓' if entry.dom_verified else '✗'}"
+                )
 
             if len(qa.qa_entries) > 5:
                 lines.append(f"  - ... and {len(qa.qa_entries) - 5} more entries")

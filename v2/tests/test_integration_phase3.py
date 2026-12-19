@@ -147,6 +147,107 @@ class TestMigrationV9:
         finally:
             db.close()
 
+    def test_report_generator_reads_v9_audit_and_portal_tables(self):
+        """Report Q&A and portal sections read v9 audit/event rows for dry-run apps."""
+        from app.reporting_engine import ReportGenerator
+
+        db, _ = _db_session()
+        try:
+            job, app = _job_app(db)
+            app.stage = PipelineStage.ready_to_apply.value
+            app.mode = "dry_run"
+            db.commit()
+
+            db.add(ApplicationQuestionAudit(
+                job_id=job.id,
+                application_id=app.id,
+                platform="greenhouse",
+                field_key="work_authorization",
+                question_label="Are you authorized to work in Canada?",
+                control_type="select",
+                required=True,
+                answer_value="Yes",
+                answer_source="vault",
+                truth_guard_status="pass",
+                dom_verified=True,
+                wizard_step=1,
+            ))
+            db.add_all([
+                PortalAccountEvent(portal_key="rbc", action="reused_session"),
+                PortalAccountEvent(portal_key="rbc", action="account_created", credential_ref_id="cred-ref-1"),
+                PortalAccountEvent(portal_key="rbc", action="handoff_required", handoff_reason="mfa"),
+            ])
+            db.commit()
+
+            generator = ReportGenerator(db, Settings(_env_file=None))
+            report = generator.generate(period="daily")
+
+            assert len(report.application_qa_summaries) == 1
+            summary = report.application_qa_summaries[0]
+            assert summary.application_id == app.id
+            assert summary.job_id == job.id
+            assert len(summary.qa_entries) == 1
+            entry = summary.qa_entries[0]
+            assert entry.question_key == "work_authorization"
+            assert entry.question_label == "Are you authorized to work in Canada?"
+            assert entry.answer_value == "Yes"
+            assert entry.answer_source == "vault"
+            assert entry.truth_guard_verdict == "pass"
+            assert entry.dom_verified is True
+
+            assert report.sessions_reused == 1
+            assert report.new_accounts_created == 1
+            assert report.mfa_captcha_handoffs == 1
+        finally:
+            db.close()
+
+    def test_qa_audit_rows_take_precedence_over_pipeline_events(self):
+        """Audit rows are used for an application instead of legacy fallback events."""
+        from app.models import PipelineEvent
+        from app.reporting_engine import ReportGenerator
+
+        db, _ = _db_session()
+        try:
+            job, app = _job_app(db)
+            app.stage = PipelineStage.ready_to_apply.value
+            db.commit()
+            db.add(ApplicationQuestionAudit(
+                job_id=job.id,
+                application_id=app.id,
+                platform="greenhouse",
+                field_key="from_audit",
+                question_label="Audit Question",
+                control_type="text",
+                required=True,
+                answer_value="audit answer",
+                answer_source="vault",
+                truth_guard_status="pass",
+                dom_verified=True,
+            ))
+            db.add(PipelineEvent(
+                job_id=job.id,
+                from_stage=job.stage,
+                to_stage=job.stage,
+                message="Form fill fallback",
+                payload_json=json.dumps({
+                    "question_key": "from_event",
+                    "question_label": "Event Question",
+                    "answer_value": "event answer",
+                    "answer_source": "llm",
+                    "truth_guard_verdict": "warning",
+                    "dom_verified": False,
+                }),
+            ))
+            db.commit()
+
+            report = ReportGenerator(db, Settings(_env_file=None)).generate(period="daily")
+
+            assert len(report.application_qa_summaries) == 1
+            entries = report.application_qa_summaries[0].qa_entries
+            assert [e.question_key for e in entries] == ["from_audit"]
+        finally:
+            db.close()
+
     def test_generated_report_table_accepts_rows(self, tmp_path):
         """generated_reports table should accept report rows."""
         db, _ = _db_session()

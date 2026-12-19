@@ -362,6 +362,41 @@ class TestFullQAAuditSection:
         assert len(report.application_qa_summaries) == 1
         assert report.application_qa_summaries[0].resume_ats_keyword_match_delta >= 0
 
+    def test_qa_audit_answer_value_is_redacted_and_truncated_in_markdown(
+        self, db_session: Session, settings: Settings
+    ):
+        """Markdown Q&A display includes answer values safely redacted and bounded."""
+        from app.models import ApplicationQuestionAudit
+
+        job = _sample_job(db_session)
+        app = _sample_application(db_session, job, stage=PipelineStage.ready_to_apply.value)
+        long_answer = "Bearer super-secret-token " + ("details " * 60)
+        db_session.add(ApplicationQuestionAudit(
+            job_id=job.id,
+            application_id=app.id,
+            platform="ashby",
+            field_key="why_this_role",
+            question_label="Why this role?",
+            control_type="textarea",
+            required=True,
+            answer_value=long_answer,
+            answer_source="llm",
+            truth_guard_status="pass",
+            dom_verified=True,
+        ))
+        db_session.commit()
+
+        generator = ReportGenerator(db_session, settings)
+        report = generator.generate(period="daily")
+        md = generator.to_markdown(report)
+
+        assert "Why this role?" in md
+        assert "llm" in md
+        assert "pass" in md
+        assert "super-secret-token" not in md
+        assert "[REDACTED]" in md
+        assert ("details " * 40) not in md
+
 
 class TestCLIReports:
     """Tests for CLI report command."""

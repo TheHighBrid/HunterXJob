@@ -188,13 +188,19 @@ class AutocorrectOrchestrator:
         summaries = []
         for cluster in clusters:
             summaries.append(FailureClusterSummary(
-                portal=cluster.portal,
-                schema_fingerprint=cluster.schema_fingerprint,
-                stage=cluster.stage,
-                error_code=cluster.error_code,
-                attempt_count=cluster.attempt_count,
-                retryable=cluster.retryable,
-                pattern_signature=cluster.pattern_signature,
+                portal=getattr(cluster, "portal", None) or getattr(cluster, "project", "hunterxjob"),
+                schema_fingerprint=(
+                    getattr(cluster, "schema_fingerprint", None)
+                    or getattr(cluster, "root_cause_span", "")
+                ),
+                stage=getattr(cluster, "stage", None) or getattr(cluster, "failure_category", ""),
+                error_code=getattr(cluster, "error_code", None) or getattr(cluster, "failure_code", ""),
+                attempt_count=(
+                    getattr(cluster, "attempt_count", None)
+                    or getattr(cluster, "occurrences_count", 1)
+                ),
+                retryable=bool(getattr(cluster, "retryable", True)),
+                pattern_signature=getattr(cluster, "pattern_signature", ""),
             ))
 
         logger.info("Found %d failure clusters", len(summaries))

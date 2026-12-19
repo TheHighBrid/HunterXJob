@@ -158,6 +158,64 @@ class TestAutocorrectOrchestrator:
         # The clusterer may or may not find clusters depending on implementation
         assert isinstance(clusters, list)
 
+    def test_cluster_failures_maps_kernel_defect_cluster(self, db_session: Session):
+        """Kernel DefectCluster rows map safely into FailureClusterSummary."""
+        from improvement_kernel.storage.models import DefectCluster
+
+        defect = DefectCluster(
+            project="hunterxjob",
+            failure_category="WORKFLOW",
+            failure_code="selector_not_found",
+            root_cause_span="apply_button_span",
+            pattern_signature="sig-kernel-1",
+            occurrences_count=3,
+            example_run_ids_json="[]",
+        )
+        orchestrator = AutocorrectOrchestrator(db_session)
+        orchestrator.improvement_loop.clusterer.cluster_recent_failures = (
+            lambda lookback_hours=48: [defect]
+        )
+
+        summaries = orchestrator.cluster_failures(lookback_hours=48)
+
+        assert len(summaries) == 1
+        summary = summaries[0]
+        assert summary.portal == "hunterxjob"
+        assert summary.schema_fingerprint == "apply_button_span"
+        assert summary.stage == "WORKFLOW"
+        assert summary.error_code == "selector_not_found"
+        assert summary.attempt_count == 3
+        assert summary.retryable is True
+        assert summary.pattern_signature == "sig-kernel-1"
+
+    def test_cluster_failures_maps_legacy_failure_cluster(self, db_session: Session):
+        """Legacy FailureCluster-shaped records keep their original fields."""
+        from app.models import FailureCluster
+
+        legacy = FailureCluster(
+            portal="ashby",
+            schema_fingerprint="schema-v1",
+            stage="form_fill",
+            error_code="timeout",
+            attempt_count=4,
+            retryable=False,
+        )
+        orchestrator = AutocorrectOrchestrator(db_session)
+        orchestrator.improvement_loop.clusterer.cluster_recent_failures = (
+            lambda lookback_hours=48: [legacy]
+        )
+
+        summaries = orchestrator.cluster_failures(lookback_hours=48)
+
+        assert len(summaries) == 1
+        summary = summaries[0]
+        assert summary.portal == "ashby"
+        assert summary.schema_fingerprint == "schema-v1"
+        assert summary.stage == "form_fill"
+        assert summary.error_code == "timeout"
+        assert summary.attempt_count == 4
+        assert summary.retryable is False
+
     def test_challenger_synthesis_and_sandbox_tournament(self, db_session: Session):
         """Challenger patches should be synthesized and benchmarked."""
         from improvement_kernel.loop import ContinuousImprovementLoop
