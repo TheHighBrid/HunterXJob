@@ -242,7 +242,7 @@ class TestReportGenerator:
         # Add event with sensitive data
         _sample_pipeline_event(db_session, job, "API call", payload_json=json.dumps({
             "api_key": "sk-12345secret",
-            "password": "hunter2",
+            "password": "hunter2",  # nosec B105
         }))
 
         generator = ReportGenerator(db_session, settings)
