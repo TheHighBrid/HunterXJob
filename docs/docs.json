@@ -1,0 +1,21 @@
+{
+  "$schema": "https://context7.com/schema/docs7.json",
+  "name": "My documents",
+  "colors": {
+    "primary": "#EC8D52"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Guide",
+        "pages": ["index"]
+      }
+    ]
+  }
+}
+---
+title: Introduction
+description: Welcome to my docs
+---
+
+Hello, world.
