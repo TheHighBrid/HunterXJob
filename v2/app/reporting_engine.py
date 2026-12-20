@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -35,6 +37,16 @@ from app.models import (
 logger = logging.getLogger(__name__)
 
 _QA_ANSWER_DISPLAY_LIMIT = 120
+
+
+@lru_cache(maxsize=8)
+def _zone(name: str) -> tzinfo:
+    """Resolve a configured IANA timezone, falling back to UTC."""
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning("unknown TIMEZONE %r; using UTC", name)
+        return UTC
 
 
 def _format_qa_answer(value: str | None, limit: int = _QA_ANSWER_DISPLAY_LIMIT) -> str:
@@ -140,7 +152,9 @@ class ReportGenerator:
     def _get_period_bounds(self, period: str, now: datetime | None = None) -> tuple[datetime, datetime]:
         """Get start and end bounds for a period."""
         current = now or datetime.now(UTC)
-        local_tz = current.astimezone()  # Use system timezone
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=UTC)
+        local_tz = current.astimezone(_zone(self.settings.timezone))
 
         if period == "daily":
             start = local_tz.replace(hour=0, minute=0, second=0, microsecond=0)
