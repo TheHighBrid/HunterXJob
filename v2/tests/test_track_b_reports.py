@@ -139,14 +139,15 @@ class TestReportGenerator:
 
     def test_generate_daily_report(self, db_session: Session, settings: Settings):
         """Generate daily report with all sections."""
-        # Setup test data
-        job = _sample_job(db_session, discovered_at=datetime.now(UTC) - timedelta(hours=2))
+        # Fixed noon EDT (= 16:00 UTC) keeps the daily window deterministic.
+        now = datetime(2026, 6, 15, 16, 0, tzinfo=UTC)
+        job = _sample_job(db_session, discovered_at=now - timedelta(hours=2))
         app = _sample_application(db_session, job, stage=PipelineStage.submitted.value, mode="dry_run")
-        _sample_submission_evidence(db_session, app, kind="dry_run")
-        _sample_pipeline_event(db_session, job, "Scheduled follow-up #1 review task")
+        _sample_submission_evidence(db_session, app, kind="dry_run", created_at=now - timedelta(hours=1))
+        _sample_pipeline_event(db_session, job, "Scheduled follow-up #1 review task", created_at=now)
 
         generator = ReportGenerator(db_session, settings)
-        report = generator.generate(period="daily")
+        report = generator.generate(period="daily", now=now)
 
         assert report.period == "daily"
         assert report.jobs_discovered >= 1
@@ -298,6 +299,28 @@ class TestDateWindowBoundaries:
         # 2026-06-15 00:00 EDT = 2026-06-15 04:00 UTC
         assert start.hour == 4  # UTC hour for midnight EDT
         assert start.date() == end.date() - timedelta(days=1)
+
+    def test_daily_window_uses_configured_timezone_not_utc_date(self, db_session: Session, settings: Settings):
+        """Early UTC morning is still the previous local day in America/Toronto."""
+        now = datetime(2026, 6, 15, 2, 0, 0, tzinfo=UTC)  # June 14, 22:00 EDT
+        generator = ReportGenerator(db_session, settings)
+
+        start, end = generator._get_period_bounds("daily", now)
+
+        assert start == datetime(2026, 6, 14, 4, 0, 0, tzinfo=UTC)
+        assert end == datetime(2026, 6, 15, 4, 0, 0, tzinfo=UTC)
+        assert start <= now < end
+
+    def test_daily_window_includes_jobs_before_utc_midnight(self, db_session: Session, settings: Settings):
+        """A job discovered in the current local day but before UTC midnight is counted."""
+        now = datetime(2026, 6, 15, 2, 0, 0, tzinfo=UTC)  # June 14, 22:00 EDT
+        discovered = now - timedelta(hours=2)  # June 15, 00:00 UTC = June 14, 20:00 EDT
+        _sample_job(db_session, discovered_at=discovered)
+
+        generator = ReportGenerator(db_session, settings)
+        report = generator.generate(period="daily", now=now)
+
+        assert report.jobs_discovered == 1
 
     def test_weekly_window_monday_start(self, db_session: Session, settings: Settings):
         """Weekly period should start on Monday (ISO week)."""
