@@ -32,6 +32,22 @@ from app.question_catalog import (
 
 logger = logging.getLogger(__name__)
 
+_FRENCH_INDICATOR_RE = re.compile(
+    r"[àâäéèêëîïôöùûüÿçœæ]|"
+    r"\b(?:quel|quelle|quelles|décris|votre|nous|avez|êtes|pouvez|pourquoi|"
+    r"salaire|rémunération|expérience|poste|travail|disponibilité|bilingue|français)\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_french(text: str) -> bool:
+    """Return True when a question prompt appears to be written in French."""
+    if not text:
+        return False
+    return len(_FRENCH_INDICATOR_RE.findall(text)) >= 2 or bool(
+        re.search(r"\b(?:salaire|rémunération|décris|votre\s+expérience|es-tu|avez-vous|êtes-vous)\b", text, re.IGNORECASE)
+    )
+
 _FILE_ANSWER_KEYS = frozenset({
     "resume",
     "_systemfield_resume",
@@ -831,13 +847,23 @@ class KnowledgeBook:
             else:
                 return val, "preference_relocation"
 
-        # 5. Salary expectation (only for open-ended text/number fields without custom choice options)
-        if not options and re.search(r"salary|compensation|expected\s+rate|annual\s+salary", text, re.IGNORECASE):
+        # 5. Salary expectation (EN/FR; only for open-ended text/number fields without custom choice options)
+        if not options and re.search(
+            r"salary|compensation|expected\s+rate|annual\s+salary|"
+            r"\bsalaire\b|r[ée]mun[ée]ration|pr[ée]tentions\s+salariales|attentes\s+salariales|taux\s+horaire",
+            text,
+            re.IGNORECASE,
+        ):
             desired = self.preferences.get("desired_salary", "") or "65000"
             return desired, "preference_salary"
 
-        # 6. Start date / availability
-        if re.search(r"start\s+date|earliest\s+date|notice\s+period|availability", text, re.IGNORECASE):
+        # 6. Start date / availability (EN/FR)
+        if re.search(
+            r"start\s+date|earliest\s+date|notice\s+period|availability|"
+            r"date\s+de\s+d[ée]but|pr[ée]avis|disponibilit[ée]",
+            text,
+            re.IGNORECASE,
+        ):
             avail = self.preferences.get("notice_period") or self.preferences.get("start_availability") or "Immediately"
             if options:
                 matched_opt = self._match_option(avail, options)
@@ -859,12 +885,24 @@ class KnowledgeBook:
             )
             return summary, "profile_client_facing_narrative"
 
-        if re.search(r"describe\s+your\s+experience.*(?:fintech|financial|banking|operations|risk|fraud|work)", text, re.IGNORECASE):
-            summary = (
-                f"Extensive financial operations and risk experience across {employers_phrase}. "
-                "Specialized in fraud prevention, risk assessment, compliance verification, dispute resolution, "
-                "and operational execution, consistently maintaining high regulatory standards and customer trust."
-            )
+        if re.search(
+            r"(?:describe\s+your\s+experience|d[ée]cris[\s-]+(?:nous\s+)?(?:ton|votre)\s+exp[ée]rience).*"
+            r"(?:fintech|financial|banking|operations|risk|fraud|work|financi[èe]res?|financiers?|bancaires?|fraude|risque)",
+            text,
+            re.IGNORECASE,
+        ):
+            if _looks_french(text):
+                summary = (
+                    f"J'ai une solide expérience en opérations financières et gestion du risque au sein de {employers_phrase}. "
+                    "Je me suis spécialisé en prévention de la fraude, évaluation des risques, conformité et résolution de litiges, "
+                    "tout en maintenant des normes élevées de qualité et de confiance client."
+                )
+            else:
+                summary = (
+                    f"Extensive financial operations and risk experience across {employers_phrase}. "
+                    "Specialized in fraud prevention, risk assessment, compliance verification, dispute resolution, "
+                    "and operational execution, consistently maintaining high regulatory standards and customer trust."
+                )
             return summary, "profile_experience_narrative"
 
         if re.search(r"why\s+(?:are\s+you\s+)?excited\s+about\s+(?:this\s+role|company|float|wealthsimple|cohere)", text, re.IGNORECASE) or re.search(r"why\s+do\s+you\s+want\s+to\s+work", text, re.IGNORECASE):
@@ -1060,11 +1098,26 @@ class KnowledgeBook:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Ollama narrative fallback (%s)", exc)
 
-            fallback_narrative = (
-                f"In my roles across {employers_phrase}, "
-                "I addressed high-stakes operational challenges by immediately containing risk exposure, reviewing root causes with team members "
-                "in a constructive setting, and updating standard operating checklists so the entire team prevented recurrence."
-            )
+            # Never stuff a behavioral narrative into a numeric/salary field that somehow reached fallback.
+            if re.search(
+                r"salary|compensation|\bsalaire\b|r[ée]mun[ée]ration|expected\s+rate|pr[ée]tentions\s+salariales",
+                text,
+                re.IGNORECASE,
+            ):
+                desired = str(self.preferences.get("desired_salary", "") or "65000")
+                return desired, "preference_salary"
+            if _looks_french(text):
+                fallback_narrative = (
+                    f"Au cours de mes expériences chez {employers_phrase}, "
+                    "j'ai géré des situations opérationnelles exigeantes en limitant immédiatement l'exposition au risque, "
+                    "en analysant les causes profondes de façon collaborative et en améliorant les procédures pour prévenir toute récurrence."
+                )
+            else:
+                fallback_narrative = (
+                    f"In my roles across {employers_phrase}, "
+                    "I addressed high-stakes operational challenges by immediately containing risk exposure, reviewing root causes with team members "
+                    "in a constructive setting, and updating standard operating checklists so the entire team prevented recurrence."
+                )
             fallback_narrative = enforce_length_constraints(fallback_narrative, min_length=min_length, max_length=max_length)
             return fallback_narrative, "heuristic_narrative_fallback"
 

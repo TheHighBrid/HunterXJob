@@ -313,6 +313,7 @@ def _build_question_audits(
 _WORKDAY_AUTOMATION_ALIASES: dict[str, tuple[str, ...]] = {
     "first_name": ("legalNameSection_firstName", "firstName"),
     "last_name": ("legalNameSection_lastName", "lastName"),
+    "email": ("email", "emailAddress", "primaryEmail", "contactInfoSection_email"),
     "phone": ("phone-number", "phoneNumber"),
     "address_line1": ("addressSection_addressLine1", "addressLine1"),
     "city": ("addressSection_city", "city"),
