@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -482,9 +482,14 @@ class ReportGenerator:
 
     def to_json(self, report: PeriodReport) -> str:
         """Convert report to JSON string."""
-        # Use dataclass asdict equivalent for frozen slotted dataclass
-        data = {field.name: getattr(report, field.name) for field in report.__dataclass_fields__.values()}
-        return json.dumps(data, default=str, indent=2)
+        def _default(value: Any) -> Any:
+            if is_dataclass(value) and not isinstance(value, type):
+                return asdict(value)
+            if isinstance(value, datetime):
+                return value.isoformat()
+            return str(value)
+
+        return json.dumps(asdict(report), default=_default, indent=2)
 
     def to_markdown(self, report: PeriodReport) -> str:
         """Convert report to Markdown string."""

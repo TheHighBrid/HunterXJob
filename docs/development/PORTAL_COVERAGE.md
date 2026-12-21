@@ -63,6 +63,31 @@ predate the rewrite); `icims`/`oracle`/`taleo` are `detect_only`. The three read
 adapters (LinkedIn/Indeed/Glassdoor) cannot autonomously submit natively — per the blueprint
 their journey completes by routing to the employer's submit-capable ATS.
 
+## HX-03 reproduction — Workday field-not-found (2026-12-21)
+
+Query of the local run database `data/hunterxjob-v2.db` (`application_question_audits`)
+reproduces the 2026-12-19 `DOM: ✗` entries with a single, consistent cause:
+
+| Platform | Audits | DOM verified | error_code |
+|---|---|---|---|
+| ashby | 76 | 69 | (matched) |
+| greenhouse | 15 | 14 | (matched) |
+| workday | 40 | **0** | `field_not_found` (30), `file_input_not_found` (10) |
+
+Every Workday audit is at `wizard_step: 1`, `control_type: unknown`, `truth_guard_status:
+not_evaluated`, with the correct answer present in the Knowledge Book (e.g. `first_name`
+= "Mohamed", `authorized_to_work` = "Yes", `resume`/`cover_letter` = tailored PDFs).
+So the answers are resolved but **the browser fill never locates the Workday controls or
+file inputs at runtime**. The offline fixtures (`workday_apply_step1.html`,
+`workday_container_wrapped_automation_ids_and_radios`) pass, so the selector resolver and
+read-back logic work on flat/nested HTML — the production trigger is not a selector syntax
+problem. Likely runtime causes to rule out next (do not repeat blind attempts): the form is
+not yet present/visible when filling starts, the apply flow lands on the chooser/login wall
+rather than Step 1, or the form lives in a frame not yet registered in `page.frames` at
+fill time. Next action: reproduce with a headed run on a real BMO/CIBC Workday posting with
+playwright tracing + per-frame logging, capture which frame/step holds the controls, then fix
+and add a regression fixture.
+
 ## HX-01 notes
 
 - The current build is `main` at `ecbb5a5` plus the HX-02 change on
@@ -89,3 +114,20 @@ their journey completes by routing to the employer's submit-capable ATS.
 | Remaining gap | No live Context.dev call has been made from current `main` (needs an owner-approved key and call budget). Recovery is wired at discovery time only (not for already-stored incomplete jobs). |
 | Next action | With owner-approved key and budget, run `discover_run` with `CONTEXT_DEV_ENABLED=true` on a known incomplete public posting, confirm fields are recovered and audited in `data/context_dev_retrievals.jsonl`, and record the evidence. The offline recovery integration test already passes; this last step only proves a live Context.dev call and key entitlement. |
 | Autonomy impact | Removes the manual step of repairing incomplete postings when the fallback is enabled. If the fallback cannot recover identity or requirements, the posting stays pending (never closed, never submitted). |
+
+## HX-03 / HX-06 / HX-07 fixes verified offline (2026-12-21)
+
+| Work item | Fix | Evidence |
+|---|---|---|
+| **HX-07** · Report JSON serialization | `v2/app/reporting_engine.py:to_json()` now serializes nested `ApplicationQASummary` / `QAEntry` slotted dataclasses via `dataclasses.asdict()` instead of Python `repr()` strings. | `tests/test_blueprint_hx_fixes.py::test_report_to_json_serializes_nested_qa_summaries` |
+| **HX-06** · French salary & bilingual narratives | `v2/app/knowledge_book.py` now recognizes French salary/compensation (`salaire`, `rémunération`, `prétentions salariales`, `taux horaire`), availability (`date de début`, `préavis`, `disponibilité`), and fintech experience prompts (`_looks_french()`), and prevents behavioral narrative fallback from populating salary fields. Fixes the 2026-12-19 Float bilingual dry-run defect. | `tests/test_blueprint_hx_fixes.py::test_knowledge_book_handles_french_salary_and_experience` |
+| **HX-03** · Workday automation alias | Added missing `"email"` (`email`, `emailAddress`, `primaryEmail`, `contactInfoSection_email`) to `_WORKDAY_AUTOMATION_ALIASES` in `v2/app/browser_filler.py`. Runtime Workday field-not-found diagnosis on live postings remains open pending headed trace. | `tests/test_blueprint_hx_fixes.py::test_workday_automation_aliases_include_email` |
+| **HX-03** · Aggregator external ATS routing | `LiveFormProvider._route_external_ats()` in `v2/app/real_forms.py` now routes LinkedIn, Indeed, and Glassdoor `external_ats_redirect` results directly to the destination submit-capable ATS fetcher, preserving `original_job_id`, `routed_from_platform`, `routed_from_url`, and `external_ats_url`, blocking aggregator-to-aggregator loops, and keeping the handoff on fetch failure. | `tests/test_blueprint_hx_fixes.py::test_aggregator_redirect_routes_to_destination_ats_and_preserves_identity`, `test_aggregator_redirect_blocks_loop_and_keeps_handoff_on_error` |
+
+Full `v2` suite verified on `feat/hx02-context-dev-recovery`: **1193 passed, 1 skipped, 8 deselected, 0 failed**.
+
+### Remaining gaps blocking Milestone 10 (Version 1.00 BETA) and Milestone 11 (100% autonomy)
+
+- **HX-03 (Workday live runtime)**: Headed Playwright trace on a real CIBC/TD/BMO Workday posting to confirm which frame/step holds controls after `_advance_workday_chooser`, then re-run dry-run + live confirmation under live controls.
+- **HX-02 (Context.dev live verification)**: Owner-approved API key and budget to execute one live `discover_run` with `CONTEXT_DEV_ENABLED=true` on a known incomplete posting.
+- **HX-04 / HX-08**: Freeze the dated beta roster of named employers/portals before test round one; verify credential/login persistence, email/OTP recovery, and profile read-back across Workday, government, and bank routes.
