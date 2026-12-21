@@ -1190,6 +1190,8 @@ class DiscoveryRun:
     complete_boards: list[tuple[str, str]] = field(default_factory=list)
     skipped_boards: list[tuple[str, str, str]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    #: Postings whose missing fields were filled by the opt-in Context.dev fallback.
+    recovered: list[dict[str, Any]] = field(default_factory=list)
 
 
 def configured_sources(settings: Settings) -> list[tuple[str, str]]:
@@ -1220,6 +1222,43 @@ _FETCHERS = {
     "glassdoor": glassdoor_jobs,
     "agora": agora_company_jobs,
 }
+
+
+def _context_dev_recover(run: DiscoveryRun, settings: Settings) -> None:
+    """Fill missing fields on incomplete postings within the configured budget.
+
+    ATS APIs stay the primary source: only empty fields are filled, the call
+    budget bounds cost, and any failure leaves the posting untouched and
+    unresolved (never closed, never authorized).
+    """
+    from app.context_dev import ContextDevError, append_audit, enrich_record, needs_recovery
+
+    if settings.context_dev_max_calls_per_run <= 0:
+        return
+    key = settings.context_dev_api_key or settings.context_api_key
+    if not key:
+        run.errors.append("context_dev: enabled but CONTEXT_DEV_API_KEY is not configured")
+        return
+    pending = [record for record in run.records if needs_recovery(record)]
+    for record in pending[: settings.context_dev_max_calls_per_run]:
+        try:
+            result = enrich_record(record, api_key=key, settings=settings)
+            append_audit(result, settings.context_dev_audit_path)
+        except (ContextDevError, ValueError, OSError) as exc:
+            # Transport, policy and account errors are NOT evidence a posting closed.
+            logger.warning("context_dev fallback unavailable for %s (%s)", record.url, type(exc).__name__)
+            run.errors.append(f"context_dev:{record.source}:{record.external_id}: {type(exc).__name__}")
+            continue
+        if result["recovered_fields"]:
+            run.recovered.append(
+                {
+                    "source": record.source,
+                    "external_id": record.external_id,
+                    "fields": result["recovered_fields"],
+                    "source_url": result["source_url"],
+                    "final_url": result["final_url"],
+                }
+            )
 
 
 def discover_run(
@@ -1311,6 +1350,8 @@ def discover_run(
             record_success(db, source, now=now)
             token = found[0].external_id if found else "empty:0"
             advance_cursor(db, cursor_key, cursor_token=token, success=True, now=now)
+    if settings.context_dev_enabled:
+        _context_dev_recover(run, settings)
     return run
 
 
