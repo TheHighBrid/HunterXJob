@@ -39,6 +39,30 @@ Status vocabulary follows the blueprint: **parsed form** (read-only extraction),
 | R-BANK-01 | Bank portals | RBC, BMO, Scotiabank, National Bank, Desjardins, Tangerine, EQ Bank, Wealthsimple, Payments Canada, Interac, Mastercard, Visa, Manulife, Sun Life, Canada Life | Discovery only through `portal_mappings.py` / `bank_portal_jobs`; no dedicated submission path verified | No run evidence | **Discovery only** | HX-03 | One coverage record per named bank route with account + submission test |
 | R-DETECT-01 | Company ATS | iCIMS, Oracle, Taleo | `DetectOnlyAdapter` — deliberately blocks submission | Fixture tests only | **Detected only** | HX-01 / HX-03 | Decide whether each is in the frozen beta roster or Milestone 11 backlog |
 
+## HX-03 trace — Workday and the three read-only adapters (2026-12-21)
+
+Inspection of `v2/app/adapter_runtime.py` (`ADAPTER_CATALOG`, `SnapshotAdapter.submit`)
+and the portal form modules, tracing the last recorded run (`v2/reports/2026-12-19.md`).
+
+**Live-submission gate** (`autonomous_loop.py:_live_submission_block_reason`): a platform can
+reach live submit only when global `allow_live_submission` (config + settings + DB flag) is on,
+kill switches/unattended/quiet-hours/daily-cap are clear, the adapter is not `detect_only`,
+and its feature flag is enabled. The actual browser fill + submit is
+`browser_filler.fill_application_form(allow_live_submit=..., live_submit_fn=execute_live_submission)`.
+
+| Platform | Catalog maturity | Actual submit path today | Evidence / gap |
+|---|---|---|---|
+| workday (CIBC, TD) | `human_reviewed_submit` | Browser fill path exists, but the recorded dry-runs used the **snapshot** `WorkdayAdapter` (offline HTML); live not reached. Workday Q&A entries showed `DOM: ✗` / `not_evaluated` (read-back did not confirm). | 2026-12-19: 6 dry-runs, 0 live. Fix Workday DOM read-back, then navigate+fill+attach+submit a distinct posting. |
+| indeed | `dry_run` | No native submit. External ATS redirect / SmartApply handoff only. | Fixture tests only. Must hand off to a submit-capable destination adapter preserving job identity. |
+| linkedin | `dry_run` | No native submit. Multi-step Easy Apply + auth/anti-bot fail-closed handoff only. | Fixture tests only. Hand off to destination ATS. |
+| glassdoor | `dry_run` | No native submit. Inline form / external ATS redirect handoff only. | Fixture tests only. Hand off to destination ATS. |
+
+Note: `workday`/`greenhouse`/`workable`/`breezy`/`recruitee`/`smartrecruiters` are
+`human_reviewed_submit`; `ashby`/`lever` are `dry_run` (ashby's historical live submissions
+predate the rewrite); `icims`/`oracle`/`taleo` are `detect_only`. The three read-only
+adapters (LinkedIn/Indeed/Glassdoor) cannot autonomously submit natively — per the blueprint
+their journey completes by routing to the employer's submit-capable ATS.
+
 ## HX-01 notes
 
 - The current build is `main` at `ecbb5a5` plus the HX-02 change on
