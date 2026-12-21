@@ -124,6 +124,9 @@ _KEY_ALIASES = {
     "eligible_to_work": "work_authorization",
     "right_to_work": "work_authorization",
     "canada_work_eligibility": "work_authorization",
+    "autorise_a_travailler": "work_authorization",
+    "autorisation_de_travail": "work_authorization",
+    "droit_de_travail": "work_authorization",
 
     # Sponsorship
     "sponsorshiprequired": "sponsorship",
@@ -133,15 +136,22 @@ _KEY_ALIASES = {
     "visa_sponsorship": "sponsorship",
     "require_sponsorship": "sponsorship",
     "need_sponsorship": "sponsorship",
+    "parrainage": "sponsorship",
+    "parrainage_visa": "sponsorship",
+    "besoin_parrainage": "sponsorship",
 
     # Citizenship & Residency
     "citizenshipstatus": "citizenship",
     "citizenship_residency": "citizenship",
     "country_of_citizenship": "citizenship",
+    "citoyennete": "citizenship",
+    "statut_citoyennete": "citizenship",
 
     # Security Clearance
     "securityclearance": "security_clearance",
     "clearance_level": "security_clearance",
+    "cote_de_securite": "security_clearance",
+    "habilitation_securite": "security_clearance",
 
     # Salary & Compensation
     "desired_salary": "salary_expectation",
@@ -153,8 +163,15 @@ _KEY_ALIASES = {
     "compensation_expectation": "salary_expectation",
     "desired_compensation": "salary_expectation",
     "base_salary_expectation": "salary_expectation",
+    "salaire": "salary_expectation",
+    "salaire_souhaite": "salary_expectation",
+    "salaire_annuel": "salary_expectation",
+    "attentes_salariales": "salary_expectation",
+    "pretentions_salariales": "salary_expectation",
+    "remuneration": "salary_expectation",
     "hourly_rate": "hourly_rate_expectation",
     "hourly_rate_expectation": "hourly_rate_expectation",
+    "taux_horaire": "hourly_rate_expectation",
 
     # Relocation & Commute
     "relocation": "willing_to_relocate",
@@ -171,6 +188,9 @@ _KEY_ALIASES = {
     "earliest_start_date": "start_date",
     "notice_period": "start_date",
     "when_can_you_start": "start_date",
+    "date_de_debut": "start_date",
+    "disponibilite": "start_date",
+    "preavis": "start_date",
 
     # Background checks & Consents
     "criminalrecord": "criminal_record",
@@ -187,12 +207,21 @@ _KEY_ALIASES = {
     "_systemfield_resume": "resume",
     "resume/cv": "resume",
     "cv": "resume",
+    "curriculum_vitae": "resume",
 
     # Standard / Identity
     "_systemfield_name": "full_name",
+    "prenom_nom": "full_name",
+    "nom_complet": "full_name",
     "_systemfield_email": "email",
+    "courriel": "email",
+    "adresse_courriel": "email",
     "_systemfield_phone": "phone",
+    "telephone": "phone",
+    "numero_de_telephone": "phone",
     "_systemfield_location": "location",
+    "ville": "location",
+    "lieu_de_residence": "location",
     "pronoun": "pronouns",
 
     # Remote Work
@@ -206,6 +235,9 @@ _KEY_ALIASES = {
     "bilingual_french": "language_french",
     "french_level": "language_french",
     "french": "language_french",
+    "bilingue": "language_french",
+    "francais": "language_french",
+    "maitrise_du_francais": "language_french",
     "languages": "language_proficiency",
     "spoken_languages": "language_proficiency",
 

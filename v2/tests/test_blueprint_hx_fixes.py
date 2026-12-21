@@ -5,13 +5,20 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.answer_vault import _canonical_key
 from app.browser_filler import _WORKDAY_AUTOMATION_ALIASES
 from app.config import Settings
 from app.greenhouse_form import FormFetchError, RealForm
 from app.knowledge_book import KnowledgeBook
 from app.profile import Fact, VerifiedProfile
 from app.real_forms import LiveFormProvider
-from app.reporting_engine import ApplicationQASummary, PeriodReport, QAEntry, ReportGenerator
+from app.reporting_engine import (
+    ApplicationQASummary,
+    PeriodReport,
+    QAEntry,
+    ReportGenerator,
+    compute_autonomy_metrics,
+)
 
 
 def test_report_to_json_serializes_nested_qa_summaries() -> None:
@@ -201,3 +208,35 @@ def test_aggregator_redirect_blocks_loop_and_keeps_handoff_on_error() -> None:
     assert kept is failing_form
     assert kept.handoff == "external_ats_redirect"
     assert any("keeping handoff" in w for w in kept.warnings)
+
+
+def test_answer_vault_maps_french_aliases_to_canonical_keys() -> None:
+    assert _canonical_key("salaire_annuel") == "salary_expectation"
+    assert _canonical_key("attentes_salariales") == "salary_expectation"
+    assert _canonical_key("remuneration") == "salary_expectation"
+    assert _canonical_key("taux_horaire") == "hourly_rate_expectation"
+    assert _canonical_key("autorise_a_travailler") == "work_authorization"
+    assert _canonical_key("parrainage_visa") == "sponsorship"
+    assert _canonical_key("cote_de_securite") == "security_clearance"
+    assert _canonical_key("disponibilite") == "start_date"
+    assert _canonical_key("bilingue") == "language_french"
+    assert _canonical_key("adresse_courriel") == "email"
+    assert _canonical_key("numero_de_telephone") == "phone"
+
+
+def test_compute_autonomy_metrics_untested_and_measured() -> None:
+    untested = compute_autonomy_metrics(confirmed_without_human=0, eligible_due=0)
+    assert untested["status"] == "untested"
+    assert untested["rate_pct"] is None
+
+    measured = compute_autonomy_metrics(
+        confirmed_without_human=3,
+        eligible_due=5,
+        human_assisted=1,
+        uncertain=1,
+        blocked_or_handoff=0,
+    )
+    assert measured["status"] == "measured"
+    assert measured["rate_pct"] == 60.0
+    assert measured["completed_without_human"] == 3
+    assert measured["eligible_due"] == 5

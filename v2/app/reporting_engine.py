@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,43 @@ from app.models import (
 logger = logging.getLogger(__name__)
 
 _QA_ANSWER_DISPLAY_LIMIT = 120
+
+
+def compute_autonomy_metrics(
+    *,
+    confirmed_without_human: int,
+    eligible_due: int,
+    human_assisted: int = 0,
+    uncertain: int = 0,
+    blocked_or_handoff: int = 0,
+) -> dict[str, Any]:
+    """Compute the blueprint Section 7 application autonomy rate.
+
+    A period with zero eligible journeys due is reported as ``untested``.
+    Blocked, abandoned, uncertain, and human-assisted journeys stay in the denominator.
+    """
+    denom = max(0, int(eligible_due))
+    num = max(0, int(confirmed_without_human))
+    if denom == 0:
+        return {
+            "status": "untested",
+            "rate_pct": None,
+            "completed_without_human": num,
+            "eligible_due": 0,
+            "human_assisted": max(0, int(human_assisted)),
+            "uncertain": max(0, int(uncertain)),
+            "blocked_or_handoff": max(0, int(blocked_or_handoff)),
+        }
+    rate_pct = round((min(num, denom) / denom) * 100.0, 2)
+    return {
+        "status": "measured",
+        "rate_pct": rate_pct,
+        "completed_without_human": num,
+        "eligible_due": denom,
+        "human_assisted": max(0, int(human_assisted)),
+        "uncertain": max(0, int(uncertain)),
+        "blocked_or_handoff": max(0, int(blocked_or_handoff)),
+    }
 
 
 def _format_qa_answer(value: str | None, limit: int = _QA_ANSWER_DISPLAY_LIMIT) -> str:
@@ -125,6 +162,7 @@ class PeriodReport:
     tournament_results: list[dict[str, Any]]
     promoted_champions: list[str]
     unresolved_question_gaps: list[str]
+    autonomy_metrics: dict[str, Any] = field(default_factory=dict)
 
 
 # ------------------------------------------------------------ report generator
@@ -448,6 +486,15 @@ class ReportGenerator:
 
         # Improvement log
         clusters_detected, patches, tournament_results, promoted, gaps = self._get_improvement_log(start, end)
+        eligible_due = submissions_confirmed + submissions_uncertain + active_handoff_items
+        completed_without_human = max(0, submissions_confirmed - handoffs)
+        autonomy_metrics = compute_autonomy_metrics(
+            confirmed_without_human=completed_without_human,
+            eligible_due=eligible_due,
+            human_assisted=handoffs,
+            uncertain=submissions_uncertain,
+            blocked_or_handoff=active_handoff_items,
+        )
 
         return PeriodReport(
             period=period,
@@ -478,6 +525,7 @@ class ReportGenerator:
             tournament_results=tournament_results,
             promoted_champions=promoted,
             unresolved_question_gaps=gaps,
+            autonomy_metrics=autonomy_metrics,
         )
 
     def to_json(self, report: PeriodReport) -> str:
@@ -519,6 +567,14 @@ class ReportGenerator:
             f"- **Follow-ups Dispatched:** {report.follow_ups_dispatched}",
             f"- **Active Review Tasks:** {report.active_review_tasks}",
             f"- **Active Handoff Items:** {report.active_handoff_items}",
+            (
+                f"- **Application Autonomy Rate:** untested (0 eligible due)"
+                if report.autonomy_metrics.get("status") != "measured"
+                else (
+                    f"- **Application Autonomy Rate:** {report.autonomy_metrics['rate_pct']:.2f}% "
+                    f"({report.autonomy_metrics['completed_without_human']}/{report.autonomy_metrics['eligible_due']} eligible due)"
+                )
+            ),
             "",
             "## Portal & Account Activity",
             f"- **Portals Navigated:** {', '.join(report.portals_navigated) if report.portals_navigated else 'none'}",
