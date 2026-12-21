@@ -279,6 +279,146 @@ async def test_workday_apply_manually_modal_advances_to_signin_wall(tmp_path, mo
     assert "login_required" in (result.error or "")
 
 
+@pytest.mark.anyio
+async def test_workday_security_check_fails_closed_without_field_audits(tmp_path):
+    from app.browser_filler import fill_application_form
+
+    widget = tmp_path / "challenges.cloudflare.com-widget.html"
+    widget.write_text("<html><body></body></html>", encoding="utf-8")
+    security = tmp_path / "workday_security_check.html"
+    security.write_text(
+        """
+        <html><body>
+          <h1>Security Check</h1>
+          <p>Verify you are human</p>
+          <iframe title="widget" src="challenges.cloudflare.com-widget.html"></iframe>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+
+    result = await fill_application_form(
+        url=f"file://{security}",
+        answers={"first_name": "Jordan", "email": "jordan.lee@example.com"},
+        required_fields=["first_name", "email"],
+    )
+    assert result.success is False
+    assert "captcha_detected" in (result.error or "")
+    assert result.fields_attempted == 0
+    assert result.question_audits == []
+
+
+@pytest.mark.anyio
+async def test_workday_chooser_rendered_late_still_advances(tmp_path, monkeypatch):
+    from conftest import load_ats_fixture
+
+    from app import browser_filler
+
+    chooser = tmp_path / "workday_late_chooser.html"
+    step1 = tmp_path / "workday_apply_step1.html"
+    step1.write_text(load_ats_fixture("workday_apply_step1.html"), encoding="utf-8")
+    chooser.write_text(
+        """
+        <html><body>
+          <div id="root"></div>
+          <script>
+            setTimeout(function () {
+              var link = document.createElement('a');
+              link.setAttribute('data-automation-id', 'applyManually');
+              link.href = 'workday_apply_step1.html';
+              link.textContent = 'Apply Manually';
+              document.getElementById('root').appendChild(link);
+            }, 350);
+          </script>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    resume_file = tmp_path / "resume.pdf"
+    resume_file.write_bytes(b"%PDF-1.4 workday resume")
+    monkeypatch.setattr(browser_filler, "_is_workday_application_url", lambda _url: True)
+
+    result = await browser_filler.fill_application_form(
+        url=f"file://{chooser}",
+        answers={
+            "first_name": "Jordan",
+            "last_name": "Lee",
+            "email": "jordan.lee@example.com",
+            "workAuth_authorized": "Yes",
+        },
+        files={"resume": resume_file},
+    )
+    assert result.success is True
+    assert result.field_reports["first_name"].matched is True
+    assert result.field_reports["resume"].matched is True
+
+
+@pytest.mark.anyio
+async def test_workday_chooser_opening_new_tab_is_followed(tmp_path, monkeypatch):
+    from conftest import load_ats_fixture
+
+    from app import browser_filler
+
+    chooser = tmp_path / "workday_popup_chooser.html"
+    step1 = tmp_path / "workday_apply_step1.html"
+    step1.write_text(load_ats_fixture("workday_apply_step1.html"), encoding="utf-8")
+    chooser.write_text(
+        """
+        <html><body>
+          <button type="button" data-automation-id="applyManually"
+            onclick="window.open('workday_apply_step1.html', '_blank')">Apply Manually</button>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(browser_filler, "_is_workday_application_url", lambda _url: True)
+    monkeypatch.setattr(browser_filler, "WORKDAY_CHOOSER_APPEAR_TIMEOUT_MS", 1500)
+    monkeypatch.setattr(browser_filler, "WORKDAY_CHOOSER_SETTLE_TIMEOUT_MS", 1500)
+
+    result = await browser_filler.fill_application_form(
+        url=f"file://{chooser}",
+        answers={
+            "first_name": "Jordan",
+            "last_name": "Lee",
+            "email": "jordan.lee@example.com",
+            "workAuth_authorized": "Yes",
+        },
+    )
+    assert result.success is True
+    assert result.field_reports["email"].matched is True
+
+
+@pytest.mark.anyio
+async def test_workday_chooser_that_never_advances_fails_closed(tmp_path, monkeypatch):
+    from app import browser_filler
+
+    chooser = tmp_path / "workday_stuck_chooser.html"
+    chooser.write_text(
+        """
+        <html><body>
+          <main data-automation-id="applyFlowPage">
+            <h1>Start Your Application</h1>
+            <button type="button" data-automation-id="applyManually">Apply Manually</button>
+          </main>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(browser_filler, "_is_workday_application_url", lambda _url: True)
+    monkeypatch.setattr(browser_filler, "WORKDAY_CHOOSER_APPEAR_TIMEOUT_MS", 600)
+    monkeypatch.setattr(browser_filler, "WORKDAY_CHOOSER_SETTLE_TIMEOUT_MS", 600)
+
+    result = await browser_filler.fill_application_form(
+        url=f"file://{chooser}",
+        answers={"first_name": "Jordan", "email": "jordan.lee@example.com"},
+        required_fields=["first_name", "email"],
+    )
+    assert result.success is False
+    assert "workday_apply_chooser_stuck" in (result.error or "")
+    assert result.fields_attempted == 0
+    assert result.question_audits == []
+
+
 def test_smartrecruiters_and_workday_separate_screening_questions_from_terms_consent():
     from app.answer_vault import AnswerRecord, AnswerSource, AnswerVault
     from app.form_engine import plan_fill

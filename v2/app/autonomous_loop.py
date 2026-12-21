@@ -1031,20 +1031,32 @@ class AutonomousRunner:
                 logger.info("Ignoring optional unmatched fields for %s: %s", job.title, optional_unmatched)
 
             auth_blocked = bool(fill_res.error and "portal_auth_blocked" in fill_res.error)
-            if auth_blocked or required_unmatched or fill_res.fields_attempted == 0:
+            captcha_blocked = bool(fill_res.error and "captcha_detected" in fill_res.error)
+            chooser_blocked = bool(fill_res.error and "workday_apply_chooser_stuck" in fill_res.error)
+            if (
+                auth_blocked
+                or captcha_blocked
+                or chooser_blocked
+                or required_unmatched
+                or fill_res.fields_attempted == 0
+            ):
                 from app.evidence import record_evidence
                 from app.models import ReviewTask
                 from app.review_queue import open_task
 
                 err = fill_res.error or (f"Unmatched required fields: {required_unmatched}" if required_unmatched else "No form fields detected or attempted on page")
                 err_lower = err.lower()
-                if auth_blocked:
+                if captcha_blocked:
+                    reason_code = "captcha_detected"
+                elif auth_blocked:
                     if "mfa" in err_lower or "2fa" in err_lower or "verification code" in err_lower:
                         reason_code = "mfa_required"
                     elif "captcha" in err_lower:
                         reason_code = "captcha_detected"
                     else:
                         reason_code = "login_required"
+                elif chooser_blocked:
+                    reason_code = "form_fetch_failed"
                 elif fill_res.unmatched_fields:
                     reason_code = "ambiguous_question"
                 else:
@@ -1089,11 +1101,24 @@ class AutonomousRunner:
                 ).scalars().first()
                 if existing_open is None:
                     detail_lines = [f"- [application] {b['label']} ({b['key']}, {'required' if b['required'] else 'optional'}): {b['reason']}" for b in blocked_items]
-                    if auth_blocked:
+                    if captcha_blocked:
+                        task_title = f"Verification challenge blocked application for {job.title}"
+                        task_detail = (
+                            f"An anti-bot or verification challenge blocked the form ({err}). "
+                            "Resolve it in a supervised session or configure an approved challenge handler; "
+                            "nothing was submitted."
+                        )
+                    elif auth_blocked:
                         task_title = f"Portal sign-in required for {job.title}"
                         task_detail = (
                             f"Portal authentication blocked ({err}). "
                             f"Enroll or refresh credentials for '{portal_key or real_form.platform}' in Settings > Portal Accounts."
+                        )
+                    elif chooser_blocked:
+                        task_title = f"Application form did not open for {job.title}"
+                        task_detail = (
+                            f"Workday apply chooser could not advance ({err}). "
+                            "Inspect the saved screenshot and open the application entry manually."
                         )
                     else:
                         task_title = f"Missing or unmatched fields on {job.title}"
@@ -1136,7 +1161,11 @@ class AutonomousRunner:
                     platform=real_form.platform,
                     score=float(job.final_score or 0.0),
                     stage=job.stage,
-                    status="portal_auth_blocked" if auth_blocked else "fill_failed",
+                    status=(
+                        "captcha_blocked"
+                        if captcha_blocked
+                        else ("portal_auth_blocked" if auth_blocked else "fill_failed")
+                    ),
                     submitted=False,
                     error=err,
                 )
@@ -1227,12 +1256,20 @@ class AutonomousRunner:
                         or "Unresolved CAPTCHA" in err
                         or "Live submission is locked" in err
                         or "navigation_origin_blocked" in err
+                        or "captcha_detected" in err_lower
+                        or "verification challenge" in err_lower
+                        or "workday_apply_chooser_stuck" in err_lower
                     )
                     if is_pre_submit_block:
                         target_stage = PipelineStage.needs_review.value
-                        if "unresolved captcha" in err_lower or "captcha" in err_lower:
+                        if (
+                            "unresolved captcha" in err_lower
+                            or "captcha_detected" in err_lower
+                            or "captcha" in err_lower
+                            or "verification challenge" in err_lower
+                        ):
                             review_reason = "captcha_detected"
-                        elif "navigation_origin_blocked" in err_lower:
+                        elif "navigation_origin_blocked" in err_lower or "workday_apply_chooser_stuck" in err_lower:
                             review_reason = "form_fetch_failed"
                         elif "blocked live submit" in err_lower or "could not locate" in err_lower:
                             review_reason = "ambiguous_question"

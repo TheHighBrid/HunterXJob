@@ -1043,6 +1043,91 @@ def test_autonomous_live_unresolved_captcha_routes_to_needs_review(test_db, tmp_
     assert ev.kind == "dry_run_review"
 
 
+def test_autonomous_dry_run_verification_challenge_routes_to_captcha_review(
+    test_db, tmp_path, candidate_profile, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.browser_filler import FormFillResult
+    from app.models import ApplicationQuestionAudit, SubmissionEvidence
+
+    job = Job(
+        id="job-workday-verification-1",
+        source="workday",
+        external_id="R_1001",
+        url="https://acme.wd3.myworkdayjobs.com/Acme_Careers/job/Ottawa/R_1001",
+        company="Acme Bank",
+        title="Senior Risk Analyst",
+        platform="workday",
+        stage=PipelineStage.ready_to_apply.value,
+        final_score=91.0,
+    )
+    test_db.add(job)
+    test_db.commit()
+
+    provider = MagicMock()
+    provider.fetch.return_value = RealForm(
+        platform="workday",
+        source="workday",
+        url=job.url,
+        title=job.title,
+        controls=[
+            FormControl(
+                key="first_name",
+                label="First Name",
+                control_type=ControlType.TEXT,
+                required=True,
+                name="firstName",
+            ),
+        ],
+    )
+    monkeypatch.setattr(
+        "app.autonomous_loop.fill_application_form",
+        AsyncMock(
+            return_value=FormFillResult(
+                url=job.url,
+                success=False,
+                fields_attempted=0,
+                fields_filled=0,
+                unmatched_fields=["first_name"],
+                error="captcha_detected: unresolved turnstile challenge blocks the application form",
+            )
+        ),
+    )
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None, application_mode="autonomous"),
+        config=AutonomousConfig(
+            allow_live_submission=False,
+            min_score_threshold=70.0,
+            profile_data=candidate_profile,
+            output_dir=tmp_path,
+        ),
+        form_provider=provider,
+    )
+
+    rec = runner.run_job(job)
+    assert rec.status == "captcha_blocked"
+    assert rec.submitted is False
+    assert "captcha_detected" in (rec.error or "")
+
+    test_db.refresh(job)
+    assert job.stage == PipelineStage.needs_review.value
+    task = test_db.execute(
+        select(ReviewTask).where(ReviewTask.job_id == job.id, ReviewTask.status == "open")
+    ).scalar_one()
+    assert task.reason_code == "captcha_detected"
+    assert "Verification challenge" in task.title
+    audits = test_db.execute(
+        select(ApplicationQuestionAudit).where(ApplicationQuestionAudit.job_id == job.id)
+    ).scalars().all()
+    assert audits == []
+    evidences = test_db.execute(
+        select(SubmissionEvidence).where(SubmissionEvidence.application_id == job.application.id)
+    ).scalars().all()
+    assert any(e.kind == "dry_run_review" and not e.sufficient for e in evidences)
+
+
 def test_autonomous_run_job_blocks_duplicates_closed_and_terminal_stages(test_db, tmp_path, candidate_profile):
     mock_provider = MagicMock()
     runner = AutonomousRunner(

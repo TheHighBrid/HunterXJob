@@ -52,6 +52,140 @@ WORKDAY_APPLY_MANUALLY_SELECTORS = (
     'a:has-text("Postuler manuellement")',
 )
 
+# Workday renders the apply chooser asynchronously and may open the application
+# in a new tab; allow both without hanging when the chooser is absent.
+WORKDAY_CHOOSER_APPEAR_TIMEOUT_MS = 8000
+WORKDAY_CHOOSER_SETTLE_TIMEOUT_MS = 4000
+
+_VERIFICATION_TEXT_MARKERS = (
+    "verify you are human",
+    "verify you are a human",
+    "checking your browser",
+    "complete the security check",
+    "just a moment...",
+    "please complete the security check",
+)
+
+
+async def _first_visible_locator(page: Any, selectors: tuple[str, ...]) -> Any | None:
+    """Return the first visible locator matching ``selectors`` across page frames."""
+    scopes: list[Any] = [page]
+    try:
+        main_frame = page.main_frame
+        scopes.extend(frame for frame in page.frames if frame != main_frame)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Workday frame enumeration skipped: %s", exc)
+    for scope in scopes:
+        for selector in selectors:
+            try:
+                locator = scope.locator(selector)
+                count = await locator.count()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Locator probe skipped for %s: %s", selector, exc)
+                continue
+            for index in range(count):
+                candidate = locator.nth(index)
+                try:
+                    if await candidate.is_visible():
+                        return candidate
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Visibility probe skipped: %s", exc)
+                    continue
+    return None
+
+
+async def _wait_for_visible_locator(
+    page: Any, selectors: tuple[str, ...], timeout_ms: int
+) -> Any | None:
+    attempts = max(1, int(max(timeout_ms, 0) / 150) + 1)
+    for attempt in range(attempts):
+        match = await _first_visible_locator(page, selectors)
+        if match is not None:
+            return match
+        if attempt + 1 < attempts:
+            await asyncio.sleep(0.15)
+    return None
+
+
+async def _advance_workday_chooser(page: Any, context: Any) -> tuple[Any, str | None]:
+    """Click Workday's "Apply Manually" chooser and follow the resulting page.
+
+    Returns ``(active_page, error)``. ``error`` is set when the chooser was
+    found but the application form did not open, so callers fail closed rather
+    than filling the chooser page itself.
+    """
+    appear_timeout_ms = WORKDAY_CHOOSER_APPEAR_TIMEOUT_MS
+    settle_timeout_ms = WORKDAY_CHOOSER_SETTLE_TIMEOUT_MS
+    target = await _wait_for_visible_locator(page, WORKDAY_APPLY_MANUALLY_SELECTORS, appear_timeout_ms)
+    if target is None:
+        return page, None
+    before_url = page.url
+    before_pages = list(context.pages)
+    try:
+        await target.click(timeout=max(1000, settle_timeout_ms))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Workday Apply Manually click did not complete: %s", exc)
+        return page, "workday_apply_chooser_stuck: Apply Manually click did not complete"
+    attempts = max(1, int(max(settle_timeout_ms, 0) / 150) + 1)
+    active_page = page
+    for attempt in range(attempts):
+        new_pages = [candidate for candidate in context.pages if candidate not in before_pages]
+        if new_pages:
+            active_page = new_pages[-1]
+            break
+        if active_page.url and active_page.url != before_url:
+            break
+        if await _first_visible_locator(active_page, WORKDAY_APPLY_MANUALLY_SELECTORS) is None:
+            break
+        if attempt + 1 == attempts:
+            return (
+                active_page,
+                "workday_apply_chooser_stuck: Apply Manually did not open the application form",
+            )
+        await asyncio.sleep(0.15)
+    new_pages = [candidate for candidate in context.pages if candidate not in before_pages]
+    if active_page is page and new_pages:
+        active_page = new_pages[-1]
+    for load_state in ("domcontentloaded", "networkidle"):
+        try:
+            await active_page.wait_for_load_state(load_state, timeout=max(1000, settle_timeout_ms))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Workday chooser %s wait finished: %s", load_state, exc)
+    return active_page, None
+
+
+async def _detect_verification_challenge(page: Any) -> str | None:
+    """Block form filling when an unresolved anti-bot challenge replaces the form.
+
+    Forms that merely embed a CAPTCHA widget beside real inputs are left for the
+    submit gate; full-page challenge/security-check screens are failed closed here.
+    """
+    try:
+        inputs = page.locator(
+            'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):visible, '
+            "select:visible, textarea:visible"
+        )
+        input_count = await inputs.count()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Verification probe could not count inputs: %s", exc)
+        return None
+    if input_count > 0:
+        return None
+    from app.captcha_bridge import detect_captcha_with_status
+
+    challenge, ok = await detect_captcha_with_status(page)
+    if ok and challenge.detected and not challenge.resolved:
+        kind = challenge.captcha_type or "verification"
+        return f"captcha_detected: unresolved {kind} challenge blocks the application form"
+    try:
+        body_text = ((await page.locator("body").inner_text(timeout=1500)) or "").lower()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Verification probe could not read body text: %s", exc)
+        return None
+    if any(marker in body_text for marker in _VERIFICATION_TEXT_MARKERS):
+        return "captcha_detected: unresolved anti-bot verification challenge blocks the application form"
+    return None
+
 
 def get_current_champion_harness(project: str = "hunterxjob") -> dict[str, Any]:
     """Dynamically fetch the active champion agent harness config in real time without restarting the daemon.
@@ -1321,6 +1455,8 @@ async def fill_application_form(
     portal_auth_blocked = False
     portal_auth_handled = False
     nav_origin_blocked = False
+    verification_blocked = False
+    chooser_blocked = False
     wizard_steps_completed = 1
     wizard_validation_errors: list[str] = []
     wizard_blocked = False
@@ -1557,32 +1693,26 @@ async def fill_application_form(
             # Workday apply chooser modal: click "Apply Manually" to advance to sign-in / Step 1
             if not nav_origin_blocked and _is_workday_application_url(page.url or raw_url):
                 try:
-                    apply_manual = page.locator(", ".join(WORKDAY_APPLY_MANUALLY_SELECTORS)).first
-                    if await apply_manual.count() > 0:
-                        await apply_manual.click()
+                    page, chooser_error = await _advance_workday_chooser(page, context)
+                    if chooser_error:
+                        chooser_blocked = True
+                        submit_error = submit_error or chooser_error
+                        logger.warning("Workday apply chooser blocked: %s", chooser_error)
+                    if blocked_navigation_reason:
+                        nav_origin_blocked = True
+                        submit_error = f"navigation_origin_blocked: {blocked_navigation_reason}"
+                    elif not chooser_error:
                         try:
-                            await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.debug("Workday chooser domcontentloaded wait finished: %s", exc)
-                        try:
-                            await page.wait_for_load_state("networkidle", timeout=4000)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.debug("Workday chooser networkidle wait finished: %s", exc)
-                        if blocked_navigation_reason:
+                            _verify_page_origin(
+                                page.url,
+                                verified_nav_url,
+                                verified_iframe_tenant=verified_iframe_tenant,
+                                portal_key=portal_key,
+                            )
+                        except RedirectOriginError as exc:
                             nav_origin_blocked = True
-                            submit_error = f"navigation_origin_blocked: {blocked_navigation_reason}"
-                        else:
-                            try:
-                                _verify_page_origin(
-                                    page.url,
-                                    verified_nav_url,
-                                    verified_iframe_tenant=verified_iframe_tenant,
-                                    portal_key=portal_key,
-                                )
-                            except RedirectOriginError as exc:
-                                nav_origin_blocked = True
-                                submit_error = f"navigation_origin_blocked: {exc}"
-                                logger.warning("Workday chooser navigation origin blocked: %s", exc)
+                            submit_error = f"navigation_origin_blocked: {exc}"
+                            logger.warning("Workday chooser navigation origin blocked: %s", exc)
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Workday apply-manually chooser skipped: %s", exc)
 
@@ -1712,7 +1842,19 @@ async def fill_application_form(
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Unauthenticated portal sign-in probe skipped: %s", exc)
 
-            if not portal_auth_blocked and not nav_origin_blocked:
+            if not portal_auth_blocked and not nav_origin_blocked and not chooser_blocked:
+                challenge_error = await _detect_verification_challenge(page)
+                if challenge_error:
+                    verification_blocked = True
+                    submit_error = submit_error or challenge_error
+                    logger.warning("Verification challenge blocked form fill: %s", challenge_error)
+
+            if (
+                not portal_auth_blocked
+                and not nav_origin_blocked
+                and not chooser_blocked
+                and not verification_blocked
+            ):
                 # Fetch latest promoted champion harness in real time for dynamic selector overrides
                 champion_harness = get_current_champion_harness("hunterxjob")
                 pending_answers = {
@@ -2031,9 +2173,17 @@ async def fill_application_form(
             blocking_unmatched = [
                 k for k in unmatched if required_fields is None or k in required_fields
             ]
-            if not portal_auth_blocked and not nav_origin_blocked and allow_live_submit and blocking_unmatched:
+            can_attempt_live_submit = (
+                allow_live_submit
+                and not portal_auth_blocked
+                and not nav_origin_blocked
+                and not verification_blocked
+                and not chooser_blocked
+                and not wizard_blocked
+            )
+            if can_attempt_live_submit and blocking_unmatched:
                 submit_error = f"Blocked live submit due to unmatched required fields: {blocking_unmatched}"
-            if not portal_auth_blocked and not nav_origin_blocked and allow_live_submit and not blocking_unmatched:
+            if can_attempt_live_submit and not blocking_unmatched:
                 try:
                     _verify_page_origin(
                         page.url,
@@ -2044,7 +2194,11 @@ async def fill_application_form(
                 except RedirectOriginError as exc:
                     nav_origin_blocked = True
                     submit_error = f"navigation_origin_blocked: {exc}"
-            if not portal_auth_blocked and not nav_origin_blocked and allow_live_submit and not blocking_unmatched:
+            if (
+                can_attempt_live_submit
+                and not nav_origin_blocked
+                and not blocking_unmatched
+            ):
                 from app.captcha_bridge import detect_captcha, inject_captcha_token
                 from app.submission_engine import execute_live_submission as _default_submit
 
@@ -2133,7 +2287,13 @@ async def fill_application_form(
 
     if allow_live_submit:
         success = success and submitted
-    if portal_auth_blocked or nav_origin_blocked or wizard_blocked:
+    if (
+        portal_auth_blocked
+        or nav_origin_blocked
+        or wizard_blocked
+        or verification_blocked
+        or chooser_blocked
+    ):
         success = False
 
     return FormFillResult(
