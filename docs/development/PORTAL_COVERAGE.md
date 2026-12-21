@@ -54,9 +54,9 @@ Status vocabulary follows the blueprint: **parsed form** (read-only extraction),
 | Field | Value |
 |---|---|
 | Work identity | HX-02 · Context.dev posting-recovery fallback · `feat/hx02-context-dev-recovery` (off `main` `ecbb5a5`) |
-| Current state | Implemented and offline-tested; live verification pending an API key and budget approval |
-| Last verified point | Offline tests `v2/tests/test_context_dev.py` (35 tests); full `v2` suite 1183 passed, 1 skipped |
-| What changed | Ported and hardened the verified `work/contextdev-discovery-fallback-20261123` branch: `v2/app/context_dev.py`, `Settings` fields in `v2/app/config.py`, wiring in `discover_run`, `.env.example` documentation, tests |
-| Remaining gap | No live call to Context.dev has been made from current `main`. Recovery is wired at discovery time only (not for already-stored incomplete jobs). |
-| Next action | With owner-approved key and budget, run `discover_run` with `CONTEXT_DEV_ENABLED=true` on a known incomplete public posting, confirm fields are recovered and audited in `data/context_dev_retrievals.jsonl`, and record the evidence |
+| Current state | Implemented, integrated and offline-verified. Recovery is wired end-to-end through `discover_run` (`_context_dev_recover` → `enrich_record` → `append_audit`); the full `v2` suite passes (1183 passed, 1 skipped) and `test_context_dev.py` passes 35/35 including the reproducible integration recovery, budget cap, outage and identity-mismatch cases. |
+| Last verified point | Offline tests `v2/tests/test_context_dev.py` (35 passed); full `v2` suite 1183 passed, 1 skipped |
+| What changed | Ported and hardened the verified `work/contextdev-discovery-fallback-20261123` branch onto `main`: `v2/app/context_dev.py`, `Settings` fields in `v2/app/config.py`, wiring in `discover_run`, `.env.example` documentation, tests. Merged main's later hardening (SSRF-safe fetch, retries/circuit breakers, extra ATS sources, SMTP config). |
+| Remaining gap | No live Context.dev call has been made from current `main` (needs an owner-approved key and call budget). Recovery is wired at discovery time only (not for already-stored incomplete jobs). |
+| Next action | With owner-approved key and budget, run `discover_run` with `CONTEXT_DEV_ENABLED=true` on a known incomplete public posting, confirm fields are recovered and audited in `data/context_dev_retrievals.jsonl`, and record the evidence. The offline recovery integration test already passes; this last step only proves a live Context.dev call and key entitlement. |
 | Autonomy impact | Removes the manual step of repairing incomplete postings when the fallback is enabled. If the fallback cannot recover identity or requirements, the posting stays pending (never closed, never submitted). |
