@@ -51,6 +51,14 @@ WORKDAY_APPLY_MANUALLY_SELECTORS = (
     'button:has-text("Apply Manually")',
     'a:has-text("Postuler manuellement")',
 )
+# Workday renders a visible honeypot input named "website" with data-automation-id="beecatcher".
+# Filling it flags the application as automated; always skip it.
+WORKDAY_HONEYPOT_SELECTORS = (
+    '[data-automation-id="beecatcher"]',
+)
+WORKDAY_START_APPLY_SELECTORS = (
+    '[data-automation-id="adventureButton"]',
+)
 
 # Workday renders the apply chooser asynchronously and may open the application
 # in a new tab; allow both without hanging when the chooser is absent.
@@ -116,6 +124,13 @@ async def _advance_workday_chooser(page: Any, context: Any) -> tuple[Any, str | 
     """
     appear_timeout_ms = WORKDAY_CHOOSER_APPEAR_TIMEOUT_MS
     settle_timeout_ms = WORKDAY_CHOOSER_SETTLE_TIMEOUT_MS
+    # If we landed on the Workday job detail page (live CIBC trace), click Apply first to open the chooser.
+    start_btn = await _first_visible_locator(page, WORKDAY_START_APPLY_SELECTORS)
+    if start_btn is not None:
+        try:
+            await start_btn.click(timeout=max(1000, settle_timeout_ms))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Workday start-apply button click skipped: %s", exc)
     target = await _wait_for_visible_locator(page, WORKDAY_APPLY_MANUALLY_SELECTORS, appear_timeout_ms)
     if target is None:
         return page, None

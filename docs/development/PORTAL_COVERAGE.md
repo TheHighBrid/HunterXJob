@@ -126,6 +126,25 @@ and add a regression fixture.
 | **HX-06** · Answer Vault EN/FR key aliases | Added French canonical `_KEY_ALIASES` in `v2/app/answer_vault.py` mapping French work-auth, sponsorship, citizenship, clearance, salary, hourly rate, availability, bilingual, resume, and contact keys to the same canonical keys as English. | `tests/test_blueprint_hx_fixes.py::test_answer_vault_maps_french_aliases_to_canonical_keys` |
 | **HX-07** · Blueprint autonomy metrics | Added `compute_autonomy_metrics()` and `PeriodReport.autonomy_metrics` in `v2/app/reporting_engine.py`, reporting `untested` when eligible due is 0 and exact percentage/counts in JSON & Markdown per blueprint Section 7. | `tests/test_blueprint_hx_fixes.py::test_compute_autonomy_metrics_untested_and_measured` |
 
+## Headed Workday live trace & M01–M03 deliverables (2026-12-21)
+
+### Live headed Playwright dry-run trace (no submission)
+1. **Expired BMO posting (`R260031986-1`)**: Navigating directly to `.../apply` rendered Workday's SPA 404 shell (`data-automation-id="invalid-content"`, `"The page you are looking for doesn't exist."`).
+2. **Active CIBC posting (`Director-Business-Continuity_2625099-1`)**: Starting on the job detail page, clicking `[data-automation-id="adventureButton"]`, and invoking `_advance_workday_chooser()` landed cleanly in the main frame (`0` iframes) on `/en-US/search/job/.../apply/applyManually` (6-step progress bar: Create Account/Sign In → My Information → My Experience → Application Questions → Voluntary Disclosures → Review).
+3. **Critical DOM selectors captured from live CIBC Workday**:
+   - Email: `input[data-automation-id="email"]` (`type="text"`, `name=""` — NOT `type="email"`).
+   - Password / verify: `input[data-automation-id="password"]`, `input[data-automation-id="verifyPassword"]`.
+   - Create Account: `input[data-automation-id="createAccountCheckbox"]`, `[data-automation-id="createAccountSubmitButton"]`.
+   - **Honeypot trap**: `input[name="website"][data-automation-id="beecatcher"]` (`visible: true` — must NEVER be filled).
+
+### Deliverables completed in this batch
+- **HX-01 / HX-08**: Proposed dated 19-route beta roster in [BETA_ROSTER.md](BETA_ROSTER.md) and Milestone 04 matrix in [TEST_ROUND_1_MATRIX.md](TEST_ROUND_1_MATRIX.md) (pending owner approval).
+- **HX-02**: Checked `v2/.env` (boolean only, zero secrets printed): `CONTEXT_DEV_API_KEY` is currently empty/missing and `CONTEXT_DEV_ENABLED` is unset, so Context.dev stays offline-verified (`test_context_dev.py`, 35/35) until the owner provides an API key.
+- **HX-03**: Added `v2/app/portal_submission.py` (`PortalSubmissionSpec`, `run_native_submission`, `is_honeypot_field`) covering LinkedIn Easy Apply, Indeed SmartApply, Glassdoor, GC Jobs, OPS, City of Ottawa, and Big 5 banks (RBC, TD, Scotiabank, BMO, CIBC) with strict fail-closed live gating, kill-switch checks, challenge detection, Workday `beecatcher` honeypot skip, and `submission_uncertain` classification. Updated `browser_filler.py` with `WORKDAY_START_APPLY_SELECTORS` (`adventureButton`) and `WORKDAY_HONEYPOT_SELECTORS` (`beecatcher`).
+- **HX-04**: Hardened `v2/app/portal_auth.py` with real live Workday signup/email/verifyPassword selectors, `is_storage_state_expired()`, and `verify_profile_readback()`. Added EN/FR `extract_otp_code()`, `extract_verification_link()`, and `match_otp_email()` (domain/staleness/single-use filtering, zero secret logging) to `v2/app/inbox_matcher.py`.
+- **PR #60**: Per owner decision, PR #60 (`work/contextdev-discovery-fallback-20261123`) is to be superseded/closed in favour of `feat/hx02-context-dev-recovery` once ready for merge.
+- **Tests**: `v2/tests/test_m01_m03_contracts.py` (11/11 passed).
+
 Full `v2` suite verified on `feat/hx02-context-dev-recovery`: **1193 passed, 1 skipped, 8 deselected, 0 failed**.
 
 ### Remaining gaps blocking Milestone 10 (Version 1.00 BETA) and Milestone 11 (100% autonomy)

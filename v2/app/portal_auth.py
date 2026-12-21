@@ -336,6 +336,7 @@ class PortalAuthManager:
             return True
         try:
             confirm = page.locator(
+                'input[data-automation-id="verifyPassword"], '
                 'input[name="confirm_password"], input[name*="confirm"], '
                 'input[id*="confirm"]'
             )
@@ -345,6 +346,7 @@ class PortalAuthManager:
             logger.debug("signup confirm-password probe failed", exc_info=True)
         try:
             btn = page.locator(
+                'button[data-automation-id="createAccountSubmitButton"], '
                 'button:has-text("Create account"), button:has-text("Create Account"), '
                 'button:has-text("Sign up"), button:has-text("Register")'
             )
@@ -378,6 +380,7 @@ class PortalAuthManager:
         selector = (
             'button[data-automation-id="signInSubmitButton"], '
             'input[data-automation-id="signInSubmitButton"], '
+            'button[data-automation-id="createAccountSubmitButton"], '
             'button[type="submit"], input[type="submit"], '
             'button:has-text("Create account"), button:has-text("Create Account"), '
             'button:has-text("Sign up"), button:has-text("Sign In"), '
@@ -402,7 +405,7 @@ class PortalAuthManager:
         fields = [
             ("first_name", first_name, 'input[name="first_name"], input[id="first_name"]'),
             ("last_name", contact.get("last_name") or "", 'input[name="last_name"], input[id="last_name"]'),
-            ("email", contact.get("email") or "", 'input[type="email"], input[name="email"], input[id="email"]'),
+            ("email", contact.get("email") or "", 'input[data-automation-id="email"], input[type="email"], input[name="email"], input[id="email"]'),
             ("phone", contact.get("phone") or "", 'input[type="tel"], input[name="phone"], input[id="phone"]'),
             (
                 "city",
@@ -667,12 +670,13 @@ class PortalAuthManager:
             )
             await self._fill(
                 page,
-                'input[name="password"], input[id="password"], input[type="password"]',
+                'input[data-automation-id="password"], input[name="password"], input[id="password"], input[type="password"]',
                 generated_password,
                 secret=True,
             )
             await self._fill(
                 page,
+                'input[data-automation-id="verifyPassword"], '
                 'input[name="confirm_password"], input[id="confirm_password"], '
                 'input[name*="confirm"], input[id*="confirm"], input[autocomplete="new-password"]',
                 generated_password,
@@ -770,8 +774,115 @@ class PortalAuthManager:
         )
 
 
+def is_storage_state_expired(state_path: Path | str, *, now_ts: float | None = None) -> bool:
+    """Return True when a Playwright ``storage_state.json`` is missing, unreadable, or has expired session cookies."""
+    import time
+
+    path = Path(state_path)
+    if path.is_symlink() or not path.is_file():
+        return True
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return True
+    if not isinstance(payload, dict):
+        return True
+    cookies = payload.get("cookies")
+    if not isinstance(cookies, list) or not cookies:
+        return True
+    ts = time.time() if now_ts is None else float(now_ts)
+    dated_cookies = [
+        float(c["expires"])
+        for c in cookies
+        if isinstance(c, dict) and isinstance(c.get("expires"), (int, float)) and c["expires"] > 0
+    ]
+    if not dated_cookies:
+        # Session-only cookies without explicit expiry are treated as reusable until portal challenges.
+        return False
+    return all(exp <= ts for exp in dated_cookies)
+
+
+async def verify_profile_readback(
+    page: Any,
+    profile: VerifiedProfile,
+    *,
+    expected_resume_name: str | None = None,
+) -> dict[str, Any]:
+    """Read back saved profile fields and uploaded resume name in a fresh session (HX-04 / M03)."""
+    contact = profile.contact
+    selectors: dict[str, tuple[str, str]] = {
+        "first_name": (
+            str(contact.get("first_name") or "").strip(),
+            'input[data-automation-id="legalNameSection_firstName"], input[name="first_name"], input[id="first_name"]',
+        ),
+        "last_name": (
+            str(contact.get("last_name") or "").strip(),
+            'input[data-automation-id="legalNameSection_lastName"], input[name="last_name"], input[id="last_name"]',
+        ),
+        "email": (
+            str(contact.get("email") or "").strip(),
+            'input[data-automation-id="email"], input[type="email"], input[name="email"], input[id="email"]',
+        ),
+        "phone": (
+            str(contact.get("phone") or "").strip(),
+            'input[data-automation-id="phone-number"], input[type="tel"], input[name="phone"], input[id="phone"]',
+        ),
+        "city": (
+            str(contact.get("city") or contact.get("location") or "").strip(),
+            'input[data-automation-id="addressSection_city"], input[name="city"], input[id="city"], input[name="location"], input[id="location"]',
+        ),
+    }
+    matched: list[str] = []
+    mismatched: list[str] = []
+    missing: list[str] = []
+
+    for field_name, (expected, selector) in selectors.items():
+        if not expected:
+            continue
+        try:
+            loc = page.locator(selector)
+            if await loc.count() == 0:
+                missing.append(field_name)
+                continue
+            actual = str(await loc.first.input_value() or "").strip()
+            if not actual:
+                missing.append(field_name)
+            elif field_name == "phone":
+                exp_digits = "".join(ch for ch in expected if ch.isdigit())
+                act_digits = "".join(ch for ch in actual if ch.isdigit())
+                if exp_digits and act_digits and exp_digits[-10:] == act_digits[-10:]:
+                    matched.append(field_name)
+                else:
+                    mismatched.append(field_name)
+            elif actual.lower() == expected.lower():
+                matched.append(field_name)
+            else:
+                mismatched.append(field_name)
+        except Exception:  # noqa: BLE001
+            missing.append(field_name)
+
+    resume_verified: bool | None = None
+    if expected_resume_name:
+        try:
+            body_text = str(await page.evaluate("() => document.body ? document.body.innerText : ''") or "")
+            resume_verified = expected_resume_name.lower() in body_text.lower()
+        except Exception:  # noqa: BLE001
+            resume_verified = False
+
+    verified = (not mismatched) and bool(matched) and (resume_verified is not False)
+    return {
+        "verified": verified,
+        "matched_fields": matched,
+        "mismatched_fields": mismatched,
+        "missing_fields": missing,
+        "resume_verified": resume_verified,
+    }
+
+
 __all__ = [
     "PortalAuthManager",
     "PortalAuthResult",
     "allowed_origins_for_portal",
+    "is_storage_state_expired",
+    "verify_profile_readback",
 ]
