@@ -797,12 +797,14 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
         if candidate is not None:
             return candidate, 'input[type="file"][data-automation-id*="file-upload"]'
 
-    # Fallback to first available file input if only one exists
-    all_file_inputs = page.locator('input[type="file"]')
-    if await all_file_inputs.count() == 1:
-        candidate = await _first_file_input_not_in_hidden_section(all_file_inputs)
-        if candidate is not None:
-            return candidate, "input[type=\"file\"]:only-one"
+    # Fallback to first available file input if only one exists (resume/cv only —
+    # never attach a cover_letter onto a lone resume file input).
+    if is_resume_key:
+        all_file_inputs = page.locator('input[type="file"]')
+        if await all_file_inputs.count() == 1:
+            candidate = await _first_file_input_not_in_hidden_section(all_file_inputs)
+            if candidate is not None:
+                return candidate, "input[type=\"file\"]:only-one"
 
     return None, ""
 
