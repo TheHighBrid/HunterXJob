@@ -784,3 +784,53 @@ async def test_workday_spa_delayed_step1_render_waits_before_fill(tmp_path):
             assert await page.locator('input[data-automation-id="legalNameSection_firstName"]').count() == 1
         finally:
             await browser.close()
+
+
+@pytest.mark.anyio
+async def test_workday_beecatcher_honeypot_is_skipped_and_ignored_by_readiness(tmp_path):
+    """A visible Workday beecatcher honeypot must never be filled or satisfy form readiness."""
+    from app.browser_filler import (
+        _detect_verification_challenge,
+        _fill_input_by_heuristics,
+        _wait_for_workday_form_or_auth_ready,
+    )
+    from playwright.async_api import async_playwright
+
+    html_file = tmp_path / "wd_honeypot.html"
+    html_file.write_text(
+        """
+        <html><body>
+          <h1>Verify you are human</h1>
+          <input type="text" name="website" data-automation-id="beecatcher" value="" />
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.goto(html_file.as_uri(), wait_until="domcontentloaded")
+
+            assert await _wait_for_workday_form_or_auth_ready(page, timeout_ms=400) is False
+            challenge = await _detect_verification_challenge(page)
+            assert challenge is not None
+
+            report = await _fill_input_by_heuristics(page, "website", "https://example.com")
+            assert report.control_type == "honeypot"
+            assert report.matched is False
+            assert report.error == "honeypot_field_skipped"
+            assert await page.locator('input[data-automation-id="beecatcher"]').input_value() == ""
+        finally:
+            await browser.close()
+
+
+def test_autonomous_loop_passes_wizard_state_path_for_workday():
+    """Confirm autonomous_loop.py wires wizard_state_path for Workday with symlink protection."""
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / "app" / "autonomous_loop.py"
+    text = source.read_text(encoding="utf-8")
+    assert 'wizard_state_path = job_dir / "workday_wizard_state.json"' in text
+    assert "wizard_state_path.is_symlink()" in text
+    assert 'fill_kwargs["wizard_state_path"] = wizard_state_path' in text

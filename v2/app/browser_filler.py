@@ -87,6 +87,21 @@ WORKDAY_START_APPLY_SELECTORS = (
     '[data-automation-id="adventureButton"]',
 )
 
+
+async def _is_honeypot_locator(locator: Any) -> bool:
+    """Return True when ``locator`` points to a known bot-trap honeypot input."""
+    from app.portal_submission import is_honeypot_field
+
+    try:
+        automation_id = (await locator.get_attribute("data-automation-id")) or ""
+    except Exception:  # noqa: BLE001
+        automation_id = ""
+    try:
+        name = (await locator.get_attribute("name")) or ""
+    except Exception:  # noqa: BLE001
+        name = ""
+    return is_honeypot_field("workday", automation_id=automation_id, name=name)
+
 # Workday renders the apply chooser asynchronously and may open the application
 # in a new tab; allow both without hanging when the chooser is absent.
 WORKDAY_CHOOSER_APPEAR_TIMEOUT_MS = 8000
@@ -95,7 +110,7 @@ WORKDAY_FORM_READY_TIMEOUT_MS = 6000
 
 WORKDAY_READY_SELECTORS = (
     'input[type="password"]:visible',
-    'input[data-automation-id]:visible',
+    'input[data-automation-id]:not([data-automation-id="beecatcher"]):visible',
     'select[data-automation-id]:visible',
     'textarea[data-automation-id]:visible',
     'input[type="file"]',
@@ -243,7 +258,8 @@ async def _detect_verification_challenge(page: Any) -> str | None:
     """
     try:
         inputs = page.locator(
-            'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):visible, '
+            'input:not([type="hidden"]):not([type="submit"]):not([type="button"])'
+            ':not([data-automation-id="beecatcher"]):visible, '
             "select:visible, textarea:visible"
         )
         input_count = await inputs.count()
@@ -944,6 +960,17 @@ async def _fill_input_by_heuristics(
             read_back_value=None,
             matched=False,
             error=f"Could not locate element for '{key}'",
+        )
+    if await _is_honeypot_locator(locator):
+        logger.warning("Skipping Workday honeypot field for key='%s' (%s)", key, selector_used)
+        return FieldFillReport(
+            key=key,
+            control_type="honeypot",
+            selector_used=selector_used,
+            attempted_value=None,
+            read_back_value=None,
+            matched=False,
+            error="honeypot_field_skipped",
         )
 
     tag = await locator.evaluate("el => el.tagName.toLowerCase()")

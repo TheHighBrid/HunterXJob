@@ -797,8 +797,9 @@ class AutonomousRunner:
             # 4. Resolve Portal Mapping & Enforce Live Safety + Idempotency Gates
             sc_path = job_dir / "pre_submit.png"
             post_sc_path = job_dir / "post_submit.png"
-            if sc_path.is_symlink() or post_sc_path.is_symlink():
-                err = "Refusing symlinked screenshot artifact path"
+            wizard_state_path = job_dir / "workday_wizard_state.json"
+            if sc_path.is_symlink() or post_sc_path.is_symlink() or wizard_state_path.is_symlink():
+                err = "Refusing symlinked screenshot or wizard-state artifact path"
                 run_ctx.fail_run("WORKFLOW_ARTIFACT_SYMLINK", err)
                 return AutonomousApplicationRecord(
                     job_id=job.id,
@@ -930,6 +931,8 @@ class AutonomousRunner:
             filler_params = inspect.signature(fill_application_form).parameters
             if shared_browser is not None and "browser" in filler_params:
                 fill_kwargs["browser"] = shared_browser
+            if real_form.platform == "workday" and "wizard_state_path" in filler_params:
+                fill_kwargs["wizard_state_path"] = wizard_state_path
             try:
                 fill_res = await fill_application_form(**fill_kwargs)
             except BaseException as exc:
