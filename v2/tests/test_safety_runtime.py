@@ -346,6 +346,53 @@ def test_cli_autonomous_live_gate_and_profile_symlink_guards(monkeypatch, tmp_pa
     assert cli.main(["materials", "preview", "--title", "Fraud Analyst", "--description-file", str(desc_link)]) == 1
 
 
+def test_cli_autonomous_run_without_live_flag_stays_dry_run_even_when_env_allows_live(
+    monkeypatch, tmp_path
+):
+    from app import cli, runtime_settings
+    from app import db as app_db
+    from app.autonomous_loop import AutonomousRunSummary
+    from app.flags import ensure_flags, is_enabled
+
+    db_path = tmp_path / "cli_live_gate.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session() as s:
+        ensure_flags(s)
+
+    settings = Settings(
+        _env_file=None,
+        database_file=str(db_path),
+        allow_live_submission=True,
+        application_mode="autonomous",
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(app_db, "SessionLocal", Session)
+    monkeypatch.setattr(app_db, "init_db", lambda: None)
+    monkeypatch.setattr(runtime_settings, "apply_stored_overrides", lambda db, s: None)
+
+    captured: list[object] = []
+
+    class _StubRunner:
+        def __init__(self, db, settings, config):
+            captured.append(config)
+
+        def run(self):
+            return AutonomousRunSummary(
+                started_at="2026-12-19T00:00:00+00:00",
+                finished_at="2026-12-19T00:00:01+00:00",
+            )
+
+    monkeypatch.setattr("app.autonomous_loop.AutonomousRunner", _StubRunner)
+
+    assert cli.main(["autonomous-run"]) == 0
+    assert captured
+    assert captured[-1].allow_live_submission is False
+    with Session() as s:
+        assert is_enabled(s, "allow_live_submission") is False
+
+
 def test_state_machine_rejects_unknown_stages_and_review_queue_protects_terminal_records():
     from app.models import Application, Job, PipelineStage, ReviewTask
     from app.review_queue import open_task

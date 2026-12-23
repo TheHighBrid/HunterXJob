@@ -362,6 +362,50 @@ class TestTailorCoverLetterForJob:
         violations = check_cover_letter(cover_letter, profile, job_description=job.description)
         assert violations == [], f"Truth Guard violations: {violations}"
 
+    def test_french_cover_letter_passes_truth_guard(self):
+        profile = _sample_profile()
+        job = JobContext(
+            title="Spécialiste du soutien aux produits (Bilingue)",
+            company="Banque du Nord",
+            location="Montréal, QC",
+            description=(
+                "Nous recherchons un spécialiste du soutien aux produits bilingue pour rejoindre "
+                "notre équipe. Vous développerez des solutions et accompagnerez les clients en "
+                "français et en anglais. Le poste exige une expérience en soutien, des compétences "
+                "en collaboration et une enquête approfondie en conformité. Nous souhaitons "
+                "contribuer à la mission de l'entreprise; votre intérêt pour l'entretien et la "
+                "candidature est important. Merci de votre collaboration."
+            ),
+        )
+        jd_profile = extract_jd_keywords(job.title, job.description, locale="fr")
+        resume = build_resume(profile, job)
+        keyword_report = compute_keyword_coverage(resume, jd_profile)
+        cover_letter = tailor_cover_letter_for_job(profile, job, keyword_report, llm_client=None)
+        violations = check_cover_letter(cover_letter, profile, job_description=job.description)
+        assert violations == [], f"Truth Guard violations: {violations}"
+
+    def test_french_cover_letter_still_rejects_fabricated_credentials(self):
+        profile = _sample_profile()
+        job = JobContext(
+            title="Spécialiste du soutien aux produits (Bilingue)",
+            company="Banque du Nord",
+            location="Montréal, QC",
+            description=(
+                "Nous recherchons un spécialiste du soutien aux produits bilingue pour rejoindre "
+                "notre équipe. Vous développerez des solutions et accompagnerez les clients en "
+                "français et en anglais."
+            ),
+        )
+        jd_profile = extract_jd_keywords(job.title, job.description, locale="fr")
+        resume = build_resume(profile, job)
+        keyword_report = compute_keyword_coverage(resume, jd_profile)
+        cover_letter = tailor_cover_letter_for_job(profile, job, keyword_report, llm_client=None)
+        cover_letter["paragraphs"][0]["text"] += " Je suis CPA et experte Kubernetes."
+        violations = check_cover_letter(cover_letter, profile, job_description=job.description)
+        joined = " ".join(violations).lower()
+        assert "cpa" in joined
+        assert "kubernetes" in joined
+
 
 def cover_letter_body(doc: dict[str, Any]) -> str:
     return "\n\n".join(paragraph["text"] for paragraph in doc["paragraphs"])

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 import httpx
@@ -59,6 +60,7 @@ from app.smartrecruiters_form import (
     fetch_smartrecruiters_form,
     smartrecruiters_ref_for_job,
 )
+from app.redirect_validator import extract_public_https_host
 from app.universal_portal_extractor import (
     AgoraJobRef,
     UniversalJobRef,
@@ -334,6 +336,51 @@ class LiveFormProvider:
             form.title = job_title
         return form
 
+    def _route_external_ats(self, form: RealForm, job: Any, source_platform: str) -> RealForm:
+        """Follow a verified external ATS redirect from an aggregator while preserving job identity."""
+        if form.handoff != "external_ats_redirect":
+            return form
+        metadata = dict(form.metadata or {})
+        external_url = str(metadata.get("external_ats_url") or "").strip()
+        external_platform = str(metadata.get("external_ats_platform") or "").strip().lower()
+        if not external_url or extract_public_https_host(external_url) is None:
+            return form
+        # Prevent self-redirects and aggregator-to-aggregator loops.
+        if external_platform in {"", "indeed", "linkedin", "glassdoor"}:
+            return form
+        if external_platform not in SUPPORTED_PLATFORMS:
+            return form
+        proxy_job = SimpleNamespace(
+            id=getattr(job, "id", ""),
+            url=external_url,
+            platform=external_platform,
+            source=external_platform,
+            title=getattr(job, "title", "") or form.title,
+            company=getattr(job, "company", ""),
+            location=getattr(job, "location", "") or "",
+            external_id="",
+        )
+        try:
+            routed = self.fetch(proxy_job)
+        except FormFetchError as exc:
+            form.warnings.append(
+                f"external ATS redirect to {external_platform} failed ({exc.reason_code}: {exc.detail}); keeping handoff"
+            )
+            return form
+        routed.metadata = {
+            **dict(routed.metadata or {}),
+            "routed_from_platform": source_platform,
+            "routed_from_url": form.url,
+            "external_ats_url": external_url,
+            "external_ats_platform": external_platform,
+            "original_job_id": getattr(job, "id", ""),
+        }
+        routed.warnings = [
+            f"routed from {source_platform} external redirect to {external_platform}",
+            *list(routed.warnings or []),
+        ]
+        return routed
+
     def _indeed(self, job: Any) -> RealForm:
         ref = indeed_ref_for_job(job)
         if ref is None:
@@ -341,7 +388,11 @@ class LiveFormProvider:
         form = fetch_indeed_form(
             ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
         )
-        return self._verify(self._apply_job_title(form, job), ref)
+        form = self._apply_job_title(form, job)
+        routed = self._route_external_ats(form, job, "indeed")
+        if routed is not form:
+            return routed
+        return self._verify(form, ref)
 
     def _linkedin(self, job: Any) -> RealForm:
         ref = linkedin_ref_for_job(job)
@@ -350,7 +401,11 @@ class LiveFormProvider:
         form = fetch_linkedin_form(
             ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
         )
-        return self._verify(self._apply_job_title(form, job), ref)
+        form = self._apply_job_title(form, job)
+        routed = self._route_external_ats(form, job, "linkedin")
+        if routed is not form:
+            return routed
+        return self._verify(form, ref)
 
     def _glassdoor(self, job: Any) -> RealForm:
         ref = glassdoor_ref_for_job(job)
@@ -359,7 +414,11 @@ class LiveFormProvider:
         form = fetch_glassdoor_form(
             ref, client=self.client, timeout=self.settings.greenhouse_form_timeout
         )
-        return self._verify(self._apply_job_title(form, job), ref)
+        form = self._apply_job_title(form, job)
+        routed = self._route_external_ats(form, job, "glassdoor")
+        if routed is not form:
+            return routed
+        return self._verify(form, ref)
 
     def _agora(self, job: Any) -> RealForm:
         ref = agora_ref_for_job(job)

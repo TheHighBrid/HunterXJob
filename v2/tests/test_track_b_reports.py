@@ -139,14 +139,18 @@ class TestReportGenerator:
 
     def test_generate_daily_report(self, db_session: Session, settings: Settings):
         """Generate daily report with all sections."""
-        # Setup test data
-        job = _sample_job(db_session, discovered_at=datetime.now(UTC) - timedelta(hours=2))
+        # Setup test data with explicit timestamp to ensure it falls in daily window
+        now = datetime.now(UTC)
+        # Ensure job discovered_at is within current daily window (after local midnight)
+        # Daily window starts at midnight in America/Toronto timezone
+        # Use now directly since it's guaranteed to be after window start
+        job = _sample_job(db_session, discovered_at=now)
         app = _sample_application(db_session, job, stage=PipelineStage.submitted.value, mode="dry_run")
         _sample_submission_evidence(db_session, app, kind="dry_run")
         _sample_pipeline_event(db_session, job, "Scheduled follow-up #1 review task")
 
         generator = ReportGenerator(db_session, settings)
-        report = generator.generate(period="daily")
+        report = generator.generate(period="daily", now=now)
 
         assert report.period == "daily"
         assert report.jobs_discovered >= 1
@@ -362,6 +366,41 @@ class TestFullQAAuditSection:
         assert len(report.application_qa_summaries) == 1
         assert report.application_qa_summaries[0].resume_ats_keyword_match_delta >= 0
 
+    def test_qa_audit_answer_value_is_redacted_and_truncated_in_markdown(
+        self, db_session: Session, settings: Settings
+    ):
+        """Markdown Q&A display includes answer values safely redacted and bounded."""
+        from app.models import ApplicationQuestionAudit
+
+        job = _sample_job(db_session)
+        app = _sample_application(db_session, job, stage=PipelineStage.ready_to_apply.value)
+        long_answer = "Bearer super-secret-token " + ("details " * 60)
+        db_session.add(ApplicationQuestionAudit(
+            job_id=job.id,
+            application_id=app.id,
+            platform="ashby",
+            field_key="why_this_role",
+            question_label="Why this role?",
+            control_type="textarea",
+            required=True,
+            answer_value=long_answer,
+            answer_source="llm",
+            truth_guard_status="pass",
+            dom_verified=True,
+        ))
+        db_session.commit()
+
+        generator = ReportGenerator(db_session, settings)
+        report = generator.generate(period="daily")
+        md = generator.to_markdown(report)
+
+        assert "Why this role?" in md
+        assert "llm" in md
+        assert "pass" in md
+        assert "super-secret-token" not in md
+        assert "[REDACTED]" in md
+        assert ("details " * 40) not in md
+
 
 class TestCLIReports:
     """Tests for CLI report command."""
@@ -378,6 +417,17 @@ class TestCLIReports:
             parser.parse_args(["report", "--help"])
         except SystemExit as e:
             assert e.code == 0
+
+    def test_cli_default_report_output_dir_is_resolved_under_v2(self):
+        import argparse
+
+        from app import cli_reports
+
+        parser = argparse.ArgumentParser()
+        subparsers = parser.add_subparsers()
+        register(subparsers)
+        args = parser.parse_args(["report"])
+        assert args.out == Path(cli_reports.__file__).resolve().parent.parent / "reports"
 
     def test_cli_run_report_stdout(self, db_session: Session, settings: Settings, capsys, monkeypatch):
         """CLI should output to stdout when --stdout flag used."""

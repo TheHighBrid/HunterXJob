@@ -37,6 +37,29 @@ logger = logging.getLogger(__name__)
 
 _HARD_MAX_POLL_TICKS = 660  # 5.5 minutes ceiling at 0.5s per tick
 
+
+def _activate_macos_browser_window() -> None:
+    """Best-effort activation of an installed Chrome/Chromium window on macOS."""
+    if sys.platform != "darwin":
+        return
+    for bundle, app_name in (
+        (Path("/Applications/Google Chrome.app"), "Google Chrome"),
+        (Path("/Applications/Chromium.app"), "Chromium"),
+    ):
+        try:
+            if not bundle.exists():
+                continue
+            subprocess.run(  # noqa: S603  # nosec B603
+                ["/usr/bin/osascript", "-e", f'tell application "{app_name}" to activate'],
+                check=False,
+                timeout=2,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Browser window activation skipped for %s: %s", app_name, exc)
+
+
 SUBMIT_BUTTON_SELECTORS = [
     "#btn-submit",
     ".template-btn-submit",
@@ -432,17 +455,7 @@ async def execute_live_submission(
                     max_ticks = min(_HARD_MAX_POLL_TICKS, max(max_ticks, tick + 600))  # Allow up to 5 minutes total
                     try:
                         await page.bring_to_front()
-                        if sys.platform == "darwin":
-                            subprocess.run(  # nosec B603
-                                ["/usr/bin/osascript", "-e", 'tell application "Google Chrome" to activate'],
-                                check=False,
-                                timeout=2,
-                            )
-                            subprocess.run(  # nosec B603
-                                ["/usr/bin/osascript", "-e", 'tell application "Chromium" to activate'],
-                                check=False,
-                                timeout=2,
-                            )
+                        _activate_macos_browser_window()
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("Browser window activation skipped: %s", exc)
                     print(

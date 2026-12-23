@@ -413,3 +413,107 @@ def process_inbox_email(db: Session, email: EmailMessage) -> EmailMatchResult:
             db.commit()
 
     return result
+
+
+_OTP_CONTEXT_RE = re.compile(
+    r"(?:verification|security|one[\s-]?time|passcode|otp|confirmation|code(?:\s+de\s+v[ée]rification)?)"
+    r"[^\d]{0,40}\b(\d{4,8})\b",
+    re.IGNORECASE,
+)
+_STANDALONE_6DIGIT_RE = re.compile(r"\b(\d{6})\b")
+_VERIFICATION_LINK_TOKENS = (
+    "verify",
+    "verification",
+    "confirm",
+    "activate",
+    "validate",
+    "vérifier",
+    "verifier",
+    "confirmer",
+)
+
+
+def extract_otp_code(subject: str, body: str) -> str | None:
+    """Extract a 4-8 digit OTP / verification code from an email without logging it."""
+    combined = f"{subject or ''}\n{body or ''}"
+    match = _OTP_CONTEXT_RE.search(combined)
+    if match:
+        return match.group(1)
+    # Conservative fallback: only accept a standalone 6-digit code when verification intent is present.
+    if any(tok in combined.lower() for tok in ("code", "otp", "passcode", "verify", "vérification", "verification")):
+        standalone = _STANDALONE_6DIGIT_RE.search(combined)
+        if standalone:
+            return standalone.group(1)
+    return None
+
+
+def extract_verification_link(body: str, *, allowed_domains: tuple[str, ...] = ()) -> str | None:
+    """Extract the first HTTPS email verification link matching ``allowed_domains``."""
+    for raw in URL_PATTERN.findall(body or ""):
+        cleaned = raw.rstrip(".,;:!?)\"'\\]")
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            continue
+        parsed = urlparse(cleaned)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            continue
+        host = parsed.hostname.lower().rstrip(".")
+        if allowed_domains and not any(host == d.lower() or host.endswith(f".{d.lower()}") for d in allowed_domains):
+            continue
+        if any(tok in cleaned.lower() for tok in _VERIFICATION_LINK_TOKENS):
+            return cleaned
+    return None
+
+
+def match_otp_email(
+    emails: list[EmailMessage],
+    *,
+    portal_domain: str,
+    requested_after: datetime | None = None,
+    used_codes: set[str] | None = None,
+) -> tuple[str | None, str | None]:
+    """Match the newest valid OTP code or verification link for ``portal_domain``.
+
+    Rejects messages from unrelated domains, messages older than ``requested_after``,
+    and codes already present in ``used_codes``. Returns ``(otp_code, verify_link)``.
+    """
+    domain_norm = (portal_domain or "").strip().lower().lstrip(".")
+    used = used_codes or set()
+    candidates = sorted(
+        emails,
+        key=lambda m: (m.date or datetime.min.replace(tzinfo=UTC)),
+        reverse=True,
+    )
+    for msg in candidates:
+        sender_domain = msg.sender.split("@", 1)[-1].strip().lower() if "@" in (msg.sender or "") else ""
+        if domain_norm and sender_domain and not (
+            sender_domain == domain_norm or sender_domain.endswith(f".{domain_norm}")
+        ):
+            continue
+        if requested_after is not None and msg.date is not None:
+            msg_dt = msg.date if msg.date.tzinfo else msg.date.replace(tzinfo=UTC)
+            req_dt = requested_after if requested_after.tzinfo else requested_after.replace(tzinfo=UTC)
+            if msg_dt < req_dt:
+                continue
+        code = extract_otp_code(msg.subject, msg.body)
+        if code and code not in used:
+            return code, None
+        link = extract_verification_link(
+            msg.body,
+            allowed_domains=(domain_norm,) if domain_norm else (),
+        )
+        if link:
+            return None, link
+    return None, None
+
+
+__all__ = [
+    "EmailIntent",
+    "EmailMatchResult",
+    "EmailMessage",
+    "classify_email_intent",
+    "extract_otp_code",
+    "extract_verification_link",
+    "match_email_to_application",
+    "match_otp_email",
+    "process_inbox_email",
+]

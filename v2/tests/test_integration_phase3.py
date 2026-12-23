@@ -12,7 +12,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.autocorrect_loop import AutocorrectOrchestrator
-from app.autonomous_loop import AutonomousConfig, AutonomousRunner
+from app.autonomous_loop import AutonomousApplicationRecord, AutonomousConfig, AutonomousRunner
 from app.config import Settings
 from app.db import Base
 from app.form_engine import ControlType, FormControl
@@ -144,6 +144,107 @@ class TestMigrationV9:
             db.add(event)
             db.commit()
             assert db.get(PortalAccountEvent, event.id) is not None
+        finally:
+            db.close()
+
+    def test_report_generator_reads_v9_audit_and_portal_tables(self):
+        """Report Q&A and portal sections read v9 audit/event rows for dry-run apps."""
+        from app.reporting_engine import ReportGenerator
+
+        db, _ = _db_session()
+        try:
+            job, app = _job_app(db)
+            app.stage = PipelineStage.ready_to_apply.value
+            app.mode = "dry_run"
+            db.commit()
+
+            db.add(ApplicationQuestionAudit(
+                job_id=job.id,
+                application_id=app.id,
+                platform="greenhouse",
+                field_key="work_authorization",
+                question_label="Are you authorized to work in Canada?",
+                control_type="select",
+                required=True,
+                answer_value="Yes",
+                answer_source="vault",
+                truth_guard_status="pass",
+                dom_verified=True,
+                wizard_step=1,
+            ))
+            db.add_all([
+                PortalAccountEvent(portal_key="rbc", action="reused_session"),
+                PortalAccountEvent(portal_key="rbc", action="account_created", credential_ref_id="cred-ref-1"),
+                PortalAccountEvent(portal_key="rbc", action="handoff_required", handoff_reason="mfa"),
+            ])
+            db.commit()
+
+            generator = ReportGenerator(db, Settings(_env_file=None))
+            report = generator.generate(period="daily")
+
+            assert len(report.application_qa_summaries) == 1
+            summary = report.application_qa_summaries[0]
+            assert summary.application_id == app.id
+            assert summary.job_id == job.id
+            assert len(summary.qa_entries) == 1
+            entry = summary.qa_entries[0]
+            assert entry.question_key == "work_authorization"
+            assert entry.question_label == "Are you authorized to work in Canada?"
+            assert entry.answer_value == "Yes"
+            assert entry.answer_source == "vault"
+            assert entry.truth_guard_verdict == "pass"
+            assert entry.dom_verified is True
+
+            assert report.sessions_reused == 1
+            assert report.new_accounts_created == 1
+            assert report.mfa_captcha_handoffs == 1
+        finally:
+            db.close()
+
+    def test_qa_audit_rows_take_precedence_over_pipeline_events(self):
+        """Audit rows are used for an application instead of legacy fallback events."""
+        from app.models import PipelineEvent
+        from app.reporting_engine import ReportGenerator
+
+        db, _ = _db_session()
+        try:
+            job, app = _job_app(db)
+            app.stage = PipelineStage.ready_to_apply.value
+            db.commit()
+            db.add(ApplicationQuestionAudit(
+                job_id=job.id,
+                application_id=app.id,
+                platform="greenhouse",
+                field_key="from_audit",
+                question_label="Audit Question",
+                control_type="text",
+                required=True,
+                answer_value="audit answer",
+                answer_source="vault",
+                truth_guard_status="pass",
+                dom_verified=True,
+            ))
+            db.add(PipelineEvent(
+                job_id=job.id,
+                from_stage=job.stage,
+                to_stage=job.stage,
+                message="Form fill fallback",
+                payload_json=json.dumps({
+                    "question_key": "from_event",
+                    "question_label": "Event Question",
+                    "answer_value": "event answer",
+                    "answer_source": "llm",
+                    "truth_guard_verdict": "warning",
+                    "dom_verified": False,
+                }),
+            ))
+            db.commit()
+
+            report = ReportGenerator(db, Settings(_env_file=None)).generate(period="daily")
+
+            assert len(report.application_qa_summaries) == 1
+            entries = report.application_qa_summaries[0].qa_entries
+            assert [e.question_key for e in entries] == ["from_audit"]
         finally:
             db.close()
 
@@ -549,3 +650,210 @@ class TestCLIReportCommand:
             assert "jobs_discovered" in parsed
         finally:
             db.close()
+
+
+def test_autonomous_passes_matched_portal_key_when_unenrolled(monkeypatch, tmp_path):
+    db, _Session = _db_session()
+    try:
+        from app.config import Settings
+
+        job, _ = _job_app(
+            db,
+            external_id="req-workday-cibc",
+            url="https://careers.cibc.com/en/job/12345/senior-fraud-analyst",
+            company="CIBC",
+        )
+        job.final_score = 85.0
+        db.commit()
+
+        monkeypatch.setattr("app.credentials_api.find_enrolled_credential", lambda *a, **k: None)
+
+        config = AutonomousConfig(
+            allow_live_submission=False,
+            min_score_threshold=0.0,
+            max_applications=1,
+            output_dir=tmp_path,
+        )
+        runner = AutonomousRunner(
+            db=db,
+            settings=Settings(_env_file=None, allow_live_submission=False),
+            config=config,
+        )
+        fill_result = SimpleNamespace(
+            success=True,
+            fields_attempted=5,
+            fields_filled=5,
+            field_reports={},
+            unmatched_fields=[],
+            files_attached=[],
+            screenshot_path=None,
+            screenshot_sha256=None,
+            trace_path=None,
+            trace_sha256=None,
+            submitted=False,
+            final_url=None,
+            confirmation_text=None,
+            candidate_id=None,
+            post_submit_screenshot_path=None,
+            post_submit_screenshot_sha256=None,
+            wizard_steps_completed=1,
+            error=None,
+            question_audits=[],
+            wizard_validation_errors=[],
+        )
+        mock_fill = AsyncMock(return_value=fill_result)
+        with patch.object(runner.form_provider, "fetch", return_value=_mock_real_form(job)), \
+             patch("app.autonomous_loop.fill_application_form", mock_fill), \
+             patch("app.autonomous_loop.render_pdf_bytes", side_effect=[b"%PDF-1.4 Resume", b"%PDF-1.4 Cover Letter"]):
+            record = runner.run_job(job)
+
+        assert record.status == "dry_run_verified"
+        assert mock_fill.call_args is not None
+        assert mock_fill.call_args.kwargs["portal_key"] == "cibc"
+        assert mock_fill.call_args.kwargs["portal_account"] is None
+    finally:
+        db.close()
+
+
+def test_cycle_hooks_run_once_even_when_process_job_fails(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from app import autocorrect_loop as autocorrect_module
+    from app import reporting_engine as reporting_module
+    from app.config import Settings
+
+    db, _Session = _db_session()
+    try:
+        job, _ = _job_app(db, external_id="hooks-1")
+        job.final_score = 85.0
+        db.commit()
+
+        calls: dict[str, object] = {"autocorrect": 0, "report_generate": 0, "report_save": []}
+
+        def fake_cycle(self):
+            calls["autocorrect"] = int(calls["autocorrect"]) + 1
+            return SimpleNamespace()
+
+        monkeypatch.setattr(autocorrect_module.AutocorrectOrchestrator, "run_cycle", fake_cycle)
+
+        original_generate = reporting_module.ReportGenerator.generate
+
+        def fake_generate(self, period="daily"):
+            calls["report_generate"] = int(calls["report_generate"]) + 1
+            return original_generate(self, period=period)
+
+        def fake_save(self, report, out_dir, formats=None):
+            calls["report_save"].append(Path(out_dir))
+            return {"md": None, "json": None, "html": None}
+
+        monkeypatch.setattr(reporting_module.ReportGenerator, "generate", fake_generate)
+        monkeypatch.setattr(reporting_module.ReportGenerator, "save_report", fake_save)
+
+        async def failing_process(self, job, book, out_dir):
+            return AutonomousApplicationRecord(
+                job_id=job.id,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform="greenhouse",
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="fill_failed",
+                submitted=False,
+                error="boom",
+            )
+
+        monkeypatch.setattr(AutonomousRunner, "_process_job", failing_process)
+        config = AutonomousConfig(
+            allow_live_submission=False,
+            min_score_threshold=0.0,
+            max_applications=5,
+            output_dir=tmp_path,
+            run_autocorrect=True,
+            generate_report=True,
+            report_period="daily",
+        )
+        runner = AutonomousRunner(
+            db=db,
+            settings=Settings(_env_file=None, allow_live_submission=False),
+            config=config,
+        )
+
+        summary = runner.run()
+        assert summary.errors == 1
+        assert calls["autocorrect"] == 1
+        assert calls["report_generate"] == 1
+        assert calls["report_save"] == [tmp_path]
+
+        calls["autocorrect"] = 0
+        calls["report_generate"] = 0
+        calls["report_save"] = []
+
+        async def raising_process(self, job, book, out_dir):
+            raise RuntimeError("process exploded")
+
+        monkeypatch.setattr(AutonomousRunner, "_process_job", raising_process)
+        with pytest.raises(RuntimeError, match="process exploded"):
+            runner.run()
+        assert calls["autocorrect"] == 1
+        assert calls["report_generate"] == 1
+        assert calls["report_save"] == [tmp_path]
+    finally:
+        db.close()
+
+
+def test_cycle_default_report_path_resolves_under_v2(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from app import autonomous_loop as autonomous_module
+    from app import reporting_engine as reporting_module
+    from app.config import Settings
+
+    db, _Session = _db_session()
+    try:
+        job, _ = _job_app(db, external_id="hooks-default-report-path")
+        job.final_score = 85.0
+        db.commit()
+
+        captured_dirs: list[Path] = []
+
+        def fake_save(self, report, out_dir, formats=None):
+            captured_dirs.append(Path(out_dir))
+            return {"md": None, "json": None, "html": None}
+
+        monkeypatch.setattr(reporting_module.ReportGenerator, "save_report", fake_save)
+
+        async def failing_process(self, job, book, out_dir):
+            return AutonomousApplicationRecord(
+                job_id=job.id,
+                company=job.company,
+                title=job.title,
+                url=job.url,
+                platform="greenhouse",
+                score=float(job.final_score or 0.0),
+                stage=job.stage,
+                status="fill_failed",
+                submitted=False,
+                error="boom",
+            )
+
+        monkeypatch.setattr(AutonomousRunner, "_process_job", failing_process)
+        settings = Settings(
+            _env_file=None,
+            allow_live_submission=False,
+            artifact_dir=str(tmp_path / "artifacts"),
+        )
+        config = AutonomousConfig(
+            allow_live_submission=False,
+            min_score_threshold=0.0,
+            max_applications=5,
+            output_dir=None,
+            generate_report=True,
+        )
+        runner = AutonomousRunner(db=db, settings=settings, config=config)
+        runner.run()
+
+        expected = Path(autonomous_module.__file__).resolve().parent.parent / "reports"
+        assert captured_dirs == [expected]
+    finally:
+        db.close()
