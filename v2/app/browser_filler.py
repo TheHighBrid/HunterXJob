@@ -91,6 +91,17 @@ WORKDAY_START_APPLY_SELECTORS = (
 # in a new tab; allow both without hanging when the chooser is absent.
 WORKDAY_CHOOSER_APPEAR_TIMEOUT_MS = 8000
 WORKDAY_CHOOSER_SETTLE_TIMEOUT_MS = 4000
+WORKDAY_FORM_READY_TIMEOUT_MS = 6000
+
+WORKDAY_READY_SELECTORS = (
+    'input[type="password"]:visible',
+    'input[data-automation-id]:visible',
+    'select[data-automation-id]:visible',
+    'textarea[data-automation-id]:visible',
+    'input[type="file"]',
+    'input[type="email"]:visible',
+    'input[name*="first_name" i]:visible',
+)
 
 _VERIFICATION_TEXT_MARKERS = (
     "verify you are human",
@@ -196,8 +207,32 @@ async def _advance_workday_chooser(page: Any, context: Any) -> tuple[Any, str | 
         try:
             await active_page.wait_for_load_state(load_state, timeout=max(1000, settle_timeout_ms))
         except Exception as exc:  # noqa: BLE001
+            if _is_browser_closed_error(exc):
+                raise
             logger.debug("Workday chooser %s wait finished: %s", load_state, exc)
+    await _wait_for_workday_form_or_auth_ready(active_page, WORKDAY_FORM_READY_TIMEOUT_MS)
     return active_page, None
+
+
+async def _wait_for_workday_form_or_auth_ready(page: Any, timeout_ms: int = WORKDAY_FORM_READY_TIMEOUT_MS) -> bool:
+    """Wait briefly for a Workday React SPA to mount Step 1 controls or a sign-in wall.
+
+    Returns ``True`` as soon as a form input, file input, or password wall appears
+    in the page or any iframe; returns ``False`` on timeout without throwing.
+    """
+    match = await _wait_for_visible_locator(page, WORKDAY_READY_SELECTORS, timeout_ms)
+    if match is not None:
+        return True
+    # Hidden file inputs (e.g. Workday dropzone) won't satisfy is_visible(); probe count too.
+    try:
+        file_loc = page.locator('input[type="file"]')
+        if await file_loc.count() > 0:
+            return True
+    except Exception as exc:  # noqa: BLE001
+        if _is_browser_closed_error(exc):
+            raise
+        logger.debug("Workday hidden file input ready check skipped: %s", exc)
+    return False
 
 
 async def _detect_verification_challenge(page: Any) -> str | None:

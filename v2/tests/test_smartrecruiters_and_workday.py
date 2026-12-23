@@ -747,3 +747,40 @@ async def test_workday_multistep_wizard_persists_state_and_blocks_loops(tmp_path
     raw_json = state_path.read_text(encoding="utf-8")
     assert "Avery" not in raw_json
     assert "Rivera" not in raw_json
+
+
+@pytest.mark.anyio
+async def test_workday_spa_delayed_step1_render_waits_before_fill(tmp_path):
+    """After Apply Manually, Workday SPA may render Step 1 asynchronously after networkidle."""
+    from app.browser_filler import _wait_for_workday_form_or_auth_ready
+    from playwright.async_api import async_playwright
+
+    html_file = tmp_path / "wd_delayed_spa.html"
+    html_file.write_text(
+        """
+        <html><body>
+          <div id="root">Loading application...</div>
+          <script>
+            setTimeout(() => {
+              document.getElementById('root').innerHTML = `
+                <form>
+                  <input type="text" data-automation-id="legalNameSection_firstName" name="first_name" />
+                  <input type="file" data-automation-id="file-upload-input-ref" name="resume" style="display:none" />
+                </form>
+              `;
+            }, 450);
+          </script>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.goto(html_file.as_uri(), wait_until="domcontentloaded")
+            ready = await _wait_for_workday_form_or_auth_ready(page, timeout_ms=3000)
+            assert ready is True
+            assert await page.locator('input[data-automation-id="legalNameSection_firstName"]').count() == 1
+        finally:
+            await browser.close()
