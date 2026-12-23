@@ -168,3 +168,25 @@ flowchart TD
 5. **Local LLM Model Optimization & Specialized Fine-Tuning**:
    - Benchmark local quantized models (`llama3.2:3b`, `qwen2.5:7b`, `mistral:7b`) on latency, memory footprint, and ATS situational response quality.
    - Fine-tune a specialized local LoRA adapter exclusively on verified candidate interview transcripts and domain narratives.
+
+---
+
+## 5. December 2026 Checkpoint (Verified Repository State)
+
+Updated: 2026-12-22 · Branch: `orch/agent-4-ui-docs` (base: `dae21ec`)
+
+Historical October 28 baseline above (**597 / 597** passing in `v2/tests/`, 17 live Ashby submissions) is preserved as historical evidence. Verified commits on the December 2026 integration line include:
+
+- `74e0774` (`feat/autonomous-v2-integration`) — `test(phase3): replace hardcoded /tmp paths with tmp_path and use pytest monkeypatch fixture`
+- `4ced048` — `feat(v2): port opt-in Context.dev recovery for incomplete public postings (HX-02)`
+- `2f19358` — `fix(v2): fail closed on Workday verification walls and chooser stalls (HX-03)`
+- `b0c2ac3` — `feat(v2): fix report JSON serialization, add aggregator ATS redirect routing, and record HX-03/06/07 verification`
+- `81e6db3` — `fix(v2): add Workday email alias and French salary/narrative handling in KnowledgeBook (HX-03, HX-06)`
+- `931dd15` — `feat(v2): add EN/FR Answer Vault aliases and Section 7 autonomy metrics (HX-06, HX-07)`
+- `dae21ec` — `feat(m01-m03): live Workday trace fixes, unified native portal submit contracts, HX-04 auth/OTP/readback, beta roster & R1 matrix`
+
+### Agent 4 (Helium) — Operator Visibility Slice
+- Added read-only **Reports & Evidence** tab (`#tab-reports`) to `v2/app/dashboard_template.py` consuming the existing `GET /api/reports/{period}` endpoint (`daily` | `weekly` | `monthly`), displaying Executive KPIs (dry-runs kept strictly distinct from `live_applications_submitted`, `submissions_confirmed`, and `submissions_uncertain`), Portal & Account Activity, Continuous Improvement & Challenger Log, and Application Q&A Audit Recap with DOM read-back counts.
+- No mutating HTTP routes added, no backend policy rules duplicated on the client, and no hardcoded applicant PII.
+- Mobile client remains **Expo / React Native** (`mobile/package.json` v`1.2.2`, `versionCode: 6`). Note: `releases/` tracks `HunterXJob-v1.0.0.apk.sha256` (no `.apk` binary is committed in-repo).
+- End-to-end autonomy across all beta routes remains **open** until Milestone 04–11 verification completes with repeatable evidence.

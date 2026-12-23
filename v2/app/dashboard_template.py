@@ -93,6 +93,10 @@ def get_dashboard_html() -> str:
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
           Knowledge Book
         </button>
+        <button onclick="switchTab('reports')" id="nav-reports" class="nav-btn px-3.5 py-1.5 rounded-lg transition-all text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Reports &amp; Evidence
+        </button>
         <button onclick="switchTab('ops')" id="nav-ops" class="nav-btn px-3.5 py-1.5 rounded-lg transition-all text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
           System Ops
@@ -689,6 +693,95 @@ def get_dashboard_html() -> str:
       </div>
     </section>
 
+    <!-- TAB: REPORTS & EVIDENCE VIEWER (READ-ONLY) -->
+    <section id="tab-reports" class="tab-pane hidden space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 class="text-lg font-bold text-white tracking-tight">Reports, Audit Recap &amp; Challenger Evidence</h2>
+          <p class="text-xs text-slate-400">Read-only view backed by <code class="text-slate-300">GET /api/reports/{period}</code>. Dry-runs and drafts are never counted as submitted or confirmed.</p>
+        </div>
+        <div class="flex items-center gap-2 self-start sm:self-auto">
+          <button onclick="loadPeriodReport('daily')" id="btn-report-daily" class="report-period-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-white border border-slate-700 transition-colors">Daily</button>
+          <button onclick="loadPeriodReport('weekly')" id="btn-report-weekly" class="report-period-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200 transition-colors">Weekly</button>
+          <button onclick="loadPeriodReport('monthly')" id="btn-report-monthly" class="report-period-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200 transition-colors">Monthly</button>
+        </div>
+      </div>
+
+      <div id="report-meta" class="text-[11px] text-slate-400 font-mono">Select a period to load authoritative report telemetry.</div>
+      <div id="report-error" class="hidden rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300"></div>
+
+      <!-- Executive KPIs -->
+      <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5" id="report-kpi-grid">
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Jobs Discovered</div>
+          <div id="rpt-discovered" class="mt-1 text-2xl font-bold text-white">--</div>
+        </div>
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Shortlisted</div>
+          <div id="rpt-shortlisted" class="mt-1 text-2xl font-bold text-sky-400">--</div>
+        </div>
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Vetoed</div>
+          <div id="rpt-vetoed" class="mt-1 text-2xl font-bold text-slate-300">--</div>
+        </div>
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Dry Runs Completed</div>
+          <div id="rpt-dryruns" class="mt-1 text-2xl font-bold text-cyan-400">--</div>
+        </div>
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Duplicates Blocked</div>
+          <div id="rpt-duplicates" class="mt-1 text-2xl font-bold text-purple-400">--</div>
+        </div>
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Live Submitted</div>
+          <div id="rpt-submitted" class="mt-1 text-2xl font-bold text-amber-400">--</div>
+        </div>
+        <div class="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4">
+          <div class="text-[10px] font-semibold text-emerald-300 uppercase tracking-wider">Submissions Confirmed</div>
+          <div id="rpt-confirmed" class="mt-1 text-2xl font-bold text-emerald-400">--</div>
+        </div>
+        <div class="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+          <div class="text-[10px] font-semibold text-amber-300 uppercase tracking-wider">Submissions Uncertain</div>
+          <div id="rpt-uncertain" class="mt-1 text-2xl font-bold text-amber-400">--</div>
+        </div>
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Active Review Tasks</div>
+          <div id="rpt-reviews" class="mt-1 text-2xl font-bold text-purple-300">--</div>
+        </div>
+        <div class="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+          <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Active Handoffs</div>
+          <div id="rpt-handoffs" class="mt-1 text-2xl font-bold text-amber-300">--</div>
+        </div>
+      </div>
+
+      <!-- Portal Activity & Continuous Improvement Grid -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-5 space-y-3">
+          <h3 class="text-sm font-bold text-white">Portal &amp; Account Activity</h3>
+          <div id="report-portals-body" class="space-y-2 text-xs text-slate-300">
+            <div class="text-slate-500">No report loaded yet.</div>
+          </div>
+        </div>
+        <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-5 space-y-3">
+          <h3 class="text-sm font-bold text-white">Continuous Improvement &amp; Challenger Log</h3>
+          <div id="report-improvement-body" class="space-y-2 text-xs text-slate-300">
+            <div class="text-slate-500">No report loaded yet.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Application Q&A Audit Recap -->
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-bold text-white">Application Q&amp;A Audit Recap</h3>
+          <span id="report-qa-count" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-xs">0 applications</span>
+        </div>
+        <div id="report-qa-body" class="space-y-3 max-h-[500px] overflow-y-auto pr-1 text-xs text-slate-300">
+          <div class="text-slate-500">No report loaded yet.</div>
+        </div>
+      </div>
+    </section>
+
     <!-- TAB 5: SYSTEM OPS -->
     <section id="tab-ops" class="tab-pane hidden space-y-6">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1114,7 +1207,128 @@ def get_dashboard_html() -> str:
         loadVault();
         loadAnswersVault();
       }
+      if (tab === 'reports') loadPeriodReport(currentReportPeriod);
       if (tab === 'ops') loadOps();
+    }
+
+    let currentReportPeriod = 'daily';
+
+    async function loadPeriodReport(period) {
+      const safePeriod = (period === 'weekly' || period === 'monthly') ? period : 'daily';
+      currentReportPeriod = safePeriod;
+      document.querySelectorAll('.report-period-btn').forEach(btn => {
+        btn.classList.remove('bg-slate-800', 'text-white', 'border-slate-700');
+        btn.classList.add('bg-slate-900', 'text-slate-400', 'border-slate-800');
+      });
+      const activeBtn = document.getElementById(`btn-report-${safePeriod}`);
+      if (activeBtn) {
+        activeBtn.classList.add('bg-slate-800', 'text-white', 'border-slate-700');
+        activeBtn.classList.remove('bg-slate-900', 'text-slate-400', 'border-slate-800');
+      }
+      const errBox = document.getElementById('report-error');
+      const metaEl = document.getElementById('report-meta');
+      if (errBox) {
+        errBox.classList.add('hidden');
+        errBox.textContent = '';
+      }
+      if (metaEl) metaEl.textContent = `Loading ${safePeriod} report...`;
+      try {
+        const res = await fetch(`/api/reports/${encodeURIComponent(safePeriod)}`, { headers: authHeaders() });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: unable to load ${safePeriod} report`);
+        }
+        const r = await res.json();
+        const setVal = (id, v) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = (v === null || v === undefined) ? '--' : String(v);
+        };
+        setVal('rpt-discovered', r.jobs_discovered);
+        setVal('rpt-shortlisted', r.jobs_shortlisted);
+        setVal('rpt-vetoed', r.jobs_vetoed);
+        setVal('rpt-dryruns', r.dry_runs_completed);
+        setVal('rpt-duplicates', r.duplicates_blocked);
+        setVal('rpt-submitted', r.live_applications_submitted);
+        setVal('rpt-confirmed', r.submissions_confirmed);
+        setVal('rpt-uncertain', r.submissions_uncertain);
+        setVal('rpt-reviews', r.active_review_tasks);
+        setVal('rpt-handoffs', r.active_handoff_items);
+        if (metaEl) {
+          metaEl.textContent = `Period: ${r.start_date || '?'} to ${r.end_date || '?'} (${r.timezone || 'UTC'}) | Generated: ${r.generated_at || '?'}`;
+        }
+
+        const portalsEl = document.getElementById('report-portals-body');
+        if (portalsEl) {
+          const portals = Array.isArray(r.portals_navigated) && r.portals_navigated.length
+            ? r.portals_navigated.map(p => `<span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 font-mono">${escapeHtml(p)}</span>`).join(' ')
+            : '<span class="text-slate-500">None in period</span>';
+          const vetoEntries = r.veto_reasons && typeof r.veto_reasons === 'object'
+            ? Object.entries(r.veto_reasons).map(([k, v]) => `<div class="flex justify-between"><span class="text-slate-400">${escapeHtml(k)}</span><span class="font-mono text-slate-200">${escapeHtml(v)}</span></div>`).join('')
+            : '';
+          portalsEl.innerHTML = `
+            <div class="flex flex-wrap gap-1.5 items-center"><span class="text-slate-400 mr-1">Portals:</span>${portals}</div>
+            <div class="flex justify-between"><span class="text-slate-400">Sessions Reused</span><span class="font-mono text-slate-200">${escapeHtml(r.sessions_reused ?? 0)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">New Accounts Created</span><span class="font-mono text-slate-200">${escapeHtml(r.new_accounts_created ?? 0)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">MFA / CAPTCHA Handoffs</span><span class="font-mono text-amber-300">${escapeHtml(r.mfa_captcha_handoffs ?? 0)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Follow-ups Scheduled / Dispatched</span><span class="font-mono text-slate-200">${escapeHtml(r.follow_ups_scheduled ?? 0)} / ${escapeHtml(r.follow_ups_dispatched ?? 0)}</span></div>
+            ${vetoEntries ? `<div class="pt-2 border-t border-slate-800 space-y-1"><div class="text-[11px] font-semibold text-slate-400 uppercase">Veto Reasons</div>${vetoEntries}</div>` : ''}
+          `;
+        }
+
+        const impEl = document.getElementById('report-improvement-body');
+        if (impEl) {
+          const champions = Array.isArray(r.promoted_champions) ? r.promoted_champions : [];
+          const tournaments = Array.isArray(r.tournament_results) ? r.tournament_results : [];
+          const gaps = Array.isArray(r.unresolved_question_gaps) ? r.unresolved_question_gaps : [];
+          impEl.innerHTML = `
+            <div class="flex justify-between"><span class="text-slate-400">Failure Clusters Detected</span><span class="font-mono text-slate-200">${escapeHtml(r.failure_clusters_detected ?? 0)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Patches Synthesized</span><span class="font-mono text-slate-200">${escapeHtml(r.patches_synthesized ?? 0)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Tournament Results</span><span class="font-mono text-slate-200">${escapeHtml(tournaments.length)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Champions Promoted</span><span class="font-mono text-emerald-300">${champions.length ? escapeHtml(champions.join(', ')) : 'none'}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Unresolved Question Gaps</span><span class="font-mono text-amber-300">${escapeHtml(gaps.length)}</span></div>
+          `;
+        }
+
+        const qaList = Array.isArray(r.application_qa_summaries) ? r.application_qa_summaries : [];
+        const qaCount = document.getElementById('report-qa-count');
+        if (qaCount) qaCount.textContent = `${qaList.length} application${qaList.length === 1 ? '' : 's'}`;
+        const qaEl = document.getElementById('report-qa-body');
+        if (qaEl) {
+          if (!qaList.length) {
+            qaEl.innerHTML = '<div class="text-slate-500">No application Q&amp;A audit entries in this period.</div>';
+          } else {
+            qaEl.innerHTML = qaList.map(item => {
+              if (typeof item === 'string') {
+                return `<div class="rounded-xl border border-slate-800 bg-slate-950/60 p-3 font-mono text-[11px] break-all text-slate-300">${escapeHtml(item)}</div>`;
+              }
+              const entries = Array.isArray(item.qa_entries) ? item.qa_entries : [];
+              const domVerifiedCount = entries.filter(e => e && e.dom_verified === true).length;
+              const deltaPct = typeof item.resume_ats_keyword_match_delta === 'number'
+                ? `${(item.resume_ats_keyword_match_delta * 100).toFixed(1)}%`
+                : 'n/a';
+              return `
+                <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="font-semibold text-slate-100">${escapeHtml(item.company || 'unknown')} — ${escapeHtml(item.job_title || 'untitled')}</div>
+                    <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-cyan-300">${escapeHtml(item.platform || 'unknown')}</span>
+                  </div>
+                  <div class="text-[11px] text-slate-400 flex flex-wrap gap-3">
+                    <span>App ID: <code class="text-slate-300">${escapeHtml(item.application_id || '?')}</code></span>
+                    <span>ATS Delta: <span class="text-slate-200">${escapeHtml(deltaPct)}</span></span>
+                    <span>Cover Letter: <span class="text-slate-200">${item.cover_letter_attached ? 'Attached' : 'No'}</span></span>
+                    <span>DOM Verified: <span class="${domVerifiedCount === entries.length && entries.length ? 'text-emerald-400' : 'text-amber-300'}">${domVerifiedCount} / ${entries.length}</span></span>
+                  </div>
+                </div>
+              `;
+            }).join('');
+          }
+        }
+      } catch (e) {
+        if (errBox) {
+          errBox.textContent = e && e.message ? e.message : String(e);
+          errBox.classList.remove('hidden');
+        }
+        if (metaEl) metaEl.textContent = `Failed to load ${safePeriod} report.`;
+      }
     }
 
     async function refreshAll() {
