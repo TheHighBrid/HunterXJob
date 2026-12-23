@@ -139,14 +139,18 @@ class TestReportGenerator:
 
     def test_generate_daily_report(self, db_session: Session, settings: Settings):
         """Generate daily report with all sections."""
-        # Setup test data
-        job = _sample_job(db_session, discovered_at=datetime.now(UTC) - timedelta(hours=2))
+        # Setup test data with explicit timestamp to ensure it falls in daily window
+        now = datetime.now(UTC)
+        # Ensure job discovered_at is within current daily window (after local midnight)
+        # Daily window starts at midnight in America/Toronto timezone
+        # Use now directly since it's guaranteed to be after window start
+        job = _sample_job(db_session, discovered_at=now)
         app = _sample_application(db_session, job, stage=PipelineStage.submitted.value, mode="dry_run")
         _sample_submission_evidence(db_session, app, kind="dry_run")
         _sample_pipeline_event(db_session, job, "Scheduled follow-up #1 review task")
 
         generator = ReportGenerator(db_session, settings)
-        report = generator.generate(period="daily")
+        report = generator.generate(period="daily", now=now)
 
         assert report.period == "daily"
         assert report.jobs_discovered >= 1
