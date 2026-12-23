@@ -480,3 +480,127 @@ def test_board_fetchers_fail_closed_on_bot_block_and_ref_guard():
     )
     with pytest.raises(FormFetchError):
         fetch_generic_form(generic_ref, client=blocked_client)
+
+
+@pytest.mark.parametrize(
+    ("tenant", "board", "posting_id", "host", "response", "expected_reason"),
+    [
+        (
+            "bmo",
+            "External",
+            "R260029761",
+            "bmo.wd3.myworkdayjobs.com",
+            httpx.Response(303, headers={"Location": "https://bmo.wd3.myworkdayjobs.com/en-US/External/error"}),
+            "form_unavailable",
+        ),
+        (
+            "bmo",
+            "External",
+            "R260030197-1",
+            "bmo.wd3.myworkdayjobs.com",
+            httpx.Response(303, headers={"Location": "https://bmo.wd3.myworkdayjobs.com/en-US/External/job-not-found"}),
+            "form_unavailable",
+        ),
+        (
+            "rbc",
+            "RBCGLOBAL1",
+            "R-0000189540-1",
+            "rbc.wd3.myworkdayjobs.com",
+            httpx.Response(403, text="<html><body>This job is no longer available</body></html>"),
+            "form_unavailable",
+        ),
+        (
+            "td",
+            "TD_Bank_Careers",
+            "R_1527449",
+            "td.wd3.myworkdayjobs.com",
+            httpx.Response(403, text="<html><body>Access denied</body></html>"),
+            "blocked_by_bot_check",
+        ),
+        (
+            "td",
+            "TD_Bank_Careers",
+            "R_1525381",
+            "td.wd3.myworkdayjobs.com",
+            httpx.Response(303, headers={"Location": "https://td.wd3.myworkdayjobs.com/en-US/TD_Bank_Careers/login"}),
+            "login_required",
+        ),
+        (
+            "td",
+            "TD_Bank_Careers",
+            "R_1525381",
+            "td.wd3.myworkdayjobs.com",
+            httpx.Response(303, headers={"Location": "https://td.wd3.myworkdayjobs.com/en-US/TD_Bank_Careers"}),
+            "form_unavailable",
+        ),
+        (
+            "rbc",
+            "RBCGLOBAL1",
+            "R-0000189540-1",
+            "rbc.wd3.myworkdayjobs.com",
+            httpx.Response(403, text="<html><body>Verify you are human captcha. Job is no longer available</body></html>"),
+            "blocked_by_bot_check",
+        ),
+    ],
+)
+def test_workday_303_and_403_liveness_classification(
+    tenant, board, posting_id, host, response, expected_reason
+):
+    from app.workday_form import WorkdayJobRef, fetch_workday_form
+
+    ref = WorkdayJobRef(tenant, board, posting_id, host=host)
+    with (
+        httpx.Client(transport=httpx.MockTransport(lambda request: response)) as client,
+        pytest.raises(FormFetchError) as excinfo,
+    ):
+        fetch_workday_form(ref, client=client)
+    assert excinfo.value.reason_code == expected_reason
+
+
+def test_track_a_extractors_classify_303_and_expired_403_fail_closed():
+    from app.workday_form import classify_http_liveness_error
+
+    assert classify_http_liveness_error(404, platform="Workday")[0] == "form_unavailable"
+    assert classify_http_liveness_error(410, platform="Workday")[0] == "form_unavailable"
+    assert classify_http_liveness_error(303, platform="Indeed", location="https://ca.indeed.com/viewjob")[0] == "form_unavailable"
+    assert classify_http_liveness_error(
+        302, platform="LinkedIn", location="https://www.linkedin.com/login"
+    )[0] == "login_required"
+    assert classify_http_liveness_error(
+        403, platform="Glassdoor", body_text="Position has been filled"
+    )[0] == "form_unavailable"
+    assert classify_http_liveness_error(
+        403, platform="generic", body_text="Access denied"
+    )[0] == "blocked_by_bot_check"
+
+    expired_403 = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(403, text="This job posting has expired"))
+    )
+    with pytest.raises(FormFetchError) as exc_indeed:
+        fetch_indeed_form(IndeedJobRef("a1b2c3d4e5f6a7b8"), client=expired_403)
+    assert exc_indeed.value.reason_code == "form_unavailable"
+
+    with pytest.raises(FormFetchError) as exc_linkedin:
+        fetch_linkedin_form(LinkedInJobRef("3976001234"), client=expired_403)
+    assert exc_linkedin.value.reason_code == "form_unavailable"
+
+    with pytest.raises(FormFetchError) as exc_gd:
+        fetch_glassdoor_form(GlassdoorJobRef("1001234"), client=expired_403)
+    assert exc_gd.value.reason_code == "form_unavailable"
+
+    redirect_303 = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(303, headers={"Location": "https://www.indeed.com/error"})
+        )
+    )
+    with pytest.raises(FormFetchError) as exc_303:
+        fetch_indeed_form(IndeedJobRef("a1b2c3d4e5f6a7b8"), client=redirect_303)
+    assert exc_303.value.reason_code == "form_unavailable"
+
+    generic_ref = generic_ref_for_job(
+        types.SimpleNamespace(url="https://jobs.northerncu.example/careers/senior-fraud-analyst", external_id="NCU-1")
+    )
+    assert generic_ref is not None
+    with pytest.raises(FormFetchError) as exc_generic:
+        fetch_generic_form(generic_ref, client=expired_403)
+    assert exc_generic.value.reason_code == "form_unavailable"

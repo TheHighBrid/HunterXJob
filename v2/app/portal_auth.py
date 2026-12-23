@@ -604,11 +604,14 @@ class PortalAuthManager:
                 page, profile, resume_path, origins
             )
             state_path = await self._save_state(page, portal, account)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            from app.browser_filler import _is_browser_closed_error
+
+            reason = "browser_disconnected" if _is_browser_closed_error(exc) else "portal_auth_error"
             return PortalAuthResult(
                 portal_key=portal,
                 action="handoff_required",
-                handoff_reason="portal_auth_error",
+                handoff_reason=reason,
             )
 
         ref = None
@@ -688,11 +691,14 @@ class PortalAuthManager:
                 action="handoff_required",
                 handoff_reason="portal_auth_error",
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            from app.browser_filler import _is_browser_closed_error
+
+            reason = "browser_disconnected" if _is_browser_closed_error(exc) else "portal_auth_error"
             return PortalAuthResult(
                 portal_key=portal,
                 action="handoff_required",
-                handoff_reason="portal_auth_error",
+                handoff_reason=reason,
             )
 
         # Persist the generated credential before submitting the signup form.
@@ -757,11 +763,14 @@ class PortalAuthManager:
             profile_completed = profile_completed or post_profile
             resume_uploaded = resume_uploaded or post_resume
             state_path = await self._save_state(page, portal, account)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            from app.browser_filler import _is_browser_closed_error
+
+            reason = "browser_disconnected" if _is_browser_closed_error(exc) else "portal_auth_error"
             return PortalAuthResult(
                 portal_key=portal,
                 action="handoff_required",
-                handoff_reason="portal_auth_error",
+                handoff_reason=reason,
             )
 
         return PortalAuthResult(

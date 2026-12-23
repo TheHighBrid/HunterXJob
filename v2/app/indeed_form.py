@@ -362,18 +362,24 @@ def fetch_indeed_form(
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
-        resp = safe_https_get(
+        from app.workday_form import classify_http_liveness_error, single_hop_https_get
+
+        resp = single_hop_https_get(
             http,
             ref.apply_url,
             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
             allowed_domains=INDEED_DOMAINS,
         )
-        if resp.status_code in (404, 410):
-            raise FormFetchError("form_unavailable", f"Indeed posting not found: HTTP {resp.status_code}")
-        if resp.status_code in (401, 403, 429):
+        classified = classify_http_liveness_error(
+            resp.status_code,
+            platform="Indeed",
+            location=resp.headers.get("location") or "",
+            body_text=resp.text or "",
+        )
+        if classified is not None:
+            raise FormFetchError(classified[0], classified[1])
+        if resp.status_code in (401, 429):
             raise FormFetchError("blocked_by_bot_check", f"Indeed blocked request: HTTP {resp.status_code}")
-        if resp.is_redirect:
-            raise FormFetchError("form_fetch_failed", f"Indeed redirected the apply page (HTTP {resp.status_code})")
         if resp.status_code >= 400:
             raise FormFetchError("form_fetch_failed", f"HTTP {resp.status_code} from Indeed")
         if len(resp.content) > MAX_PAGE_BYTES:

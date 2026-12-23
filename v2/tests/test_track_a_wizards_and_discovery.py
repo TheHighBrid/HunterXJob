@@ -577,3 +577,157 @@ def test_browser_filler_hooks_portal_auth_manager_on_login_wall(a3_server):
     assert handoff.success is False
     assert handoff.fields_filled == 0
     assert handoff.error and "portal_auth_blocked: mfa_required" in handoff.error
+
+
+def test_shared_browser_disconnect_fails_closed():
+    """Shared browser crashes/disconnects (e.g. midnite Ashby) return browser_disconnected fail-closed."""
+    from app.browser_filler import _is_browser_closed_error, fill_application_form
+
+    assert _is_browser_closed_error(
+        Exception("Locator.count: Target page, context or browser has been closed")
+    )
+    assert _is_browser_closed_error("Browser has been closed")
+    assert not _is_browser_closed_error("Timeout 5000ms exceeded")
+
+    class DeadContextBrowser:
+        def is_connected(self) -> bool:
+            return True
+
+        async def new_context(self, **kwargs):
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    res_init = asyncio.run(
+        fill_application_form(
+            url="https://jobs.ashbyhq.com/midnite/fraud-risk-payments-manager/application",
+            answers={"first_name": "Avery"},
+            required_fields={"first_name"},
+            headless=True,
+            headed_pause_ms=0,
+            browser=DeadContextBrowser(),
+        )
+    )
+    assert res_init.success is False
+    assert res_init.submitted is False
+    assert res_init.error and res_init.error.startswith("browser_disconnected: context_init:")
+
+    class MidFillClosedLocator:
+        async def count(self) -> int:
+            raise RuntimeError("Locator.count: Target page, context or browser has been closed")
+
+        @property
+        def first(self):
+            return self
+
+        def nth(self, idx: int):
+            return self
+
+    class MidFillClosedPage:
+        url = "https://jobs.ashbyhq.com/midnite/fraud-risk-payments-manager/application"
+        main_frame = None
+        frames = []
+
+        async def goto(self, *args, **kwargs):
+            return None
+
+        async def wait_for_load_state(self, *args, **kwargs):
+            return None
+
+        async def wait_for_timeout(self, *args, **kwargs):
+            return None
+
+        def locator(self, selector: str):
+            return MidFillClosedLocator()
+
+        def get_by_label(self, *args, **kwargs):
+            return MidFillClosedLocator()
+
+        def get_by_placeholder(self, *args, **kwargs):
+            return MidFillClosedLocator()
+
+        async def evaluate(self, *args, **kwargs):
+            return ""
+
+    class MidFillClosedContext:
+        async def add_init_script(self, *args, **kwargs):
+            return None
+
+        async def new_page(self):
+            return MidFillClosedPage()
+
+        async def close(self):
+            return None
+
+    class MidFillClosedBrowser:
+        def is_connected(self) -> bool:
+            return True
+
+        async def new_context(self, **kwargs):
+            return MidFillClosedContext()
+
+    res_mid = asyncio.run(
+        fill_application_form(
+            url="https://jobs.ashbyhq.com/midnite/fraud-risk-payments-manager/application",
+            answers={"first_name": "Avery"},
+            required_fields={"first_name"},
+            headless=True,
+            headed_pause_ms=0,
+            browser=MidFillClosedBrowser(),
+        )
+    )
+    assert res_mid.success is False
+    assert res_mid.submitted is False
+    assert res_mid.error and res_mid.error.startswith("browser_disconnected:")
+
+
+def test_ashby_optional_unmatched_cover_letter_does_not_fail_fill(tmp_path: Path):
+    """Optional unmatched cover_letter file is skipped when required_fields excludes it, and fails when required."""
+    from app.browser_filler import fill_application_form
+
+    html_file = tmp_path / "ashby_no_cover_letter.html"
+    html_file.write_text(
+        """
+        <html><body>
+          <form>
+            <label for="first_name">First Name</label>
+            <input id="first_name" name="first_name" type="text" required />
+            <label for="resume">Resume</label>
+            <input id="resume" name="resume" type="file" required />
+          </form>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF-1.4\n%test\n")
+    cover = tmp_path / "cover.pdf"
+    cover.write_bytes(b"%PDF-1.4\n%cover\n")
+
+    # Optional cover_letter not in required_fields -> does not mark unmatched or fail
+    res_opt = asyncio.run(
+        fill_application_form(
+            url=html_file.as_uri(),
+            answers={"first_name": "Avery"},
+            files={"resume": resume, "cover_letter": cover},
+            required_fields={"first_name", "resume"},
+            headless=True,
+            headed_pause_ms=0,
+        )
+    )
+    assert res_opt.success is True, res_opt.error
+    assert "cover_letter" not in res_opt.unmatched_fields
+    assert "cover_letter" not in res_opt.field_reports
+
+    # Required cover_letter missing input -> still fails closed
+    res_req = asyncio.run(
+        fill_application_form(
+            url=html_file.as_uri(),
+            answers={"first_name": "Avery"},
+            files={"resume": resume, "cover_letter": cover},
+            required_fields={"first_name", "resume", "cover_letter"},
+            headless=True,
+            headed_pause_ms=0,
+        )
+    )
+    assert res_req.success is False
+    assert "cover_letter" in res_req.unmatched_fields
+    assert res_req.field_reports["cover_letter"].error_code == "file_input_not_found"
