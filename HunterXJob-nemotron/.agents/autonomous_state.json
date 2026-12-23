@@ -1,0 +1,20 @@
+{
+  "active_task": "Harden browser extension PII isolation, Truth Guard fail-closed coverage, DOM/React form controls, and popup/HUD/options reliability",
+  "status": "done",
+  "issue_id": 9,
+  "branch": "fix/extension-pii-truthguard-dom-hud-safety",
+  "commit": "ee7d3546b01736328ef56bf27004398a6c9b897b",
+  "description": "Removed web-accessible exposure of extension/data/* in manifest.json, normalized trailing-dot loopback hosts in daemon_url.js, scoped daemon bundle sync in content.js to job/form pages and rejected tab-originated runtime control messages, expanded Truth Guard & sensitive/French EEO blocks and added React <select>/combobox/date/search/checkbox hardening in autofill_engine.js, fixed position:fixed modal detection and company selector precision in detectors.js, and hardened popup.js, options.js, and floating_hud.js error handling and viewport clamping.",
+  "started_at": "2026-12-11T00:38:00-05:00",
+  "last_updated": "2026-12-11T00:46:53-05:00",
+  "checkpoints": [
+    {
+      "timestamp": "2026-12-11T00:38:00-05:00",
+      "note": "Created branch fix/extension-pii-truthguard-dom-hud-safety from f19f0ab and audited extension/manifest.json, content/{daemon_url,detectors,autofill_engine,floating_hud,content}.js, popup/popup.js, and options/options.js."
+    },
+    {
+      "timestamp": "2026-12-11T00:46:53-05:00",
+      "note": "Landed ee7d354 on fix/extension-pii-truthguard-dom-hud-safety with regression tests in test_extension_safety_and_parity.py. Verified node -c across all extension/*.js, ruff check v2/ (All checks passed!), python -m compileall, targeted suite (50 passed), and full v2 pytest suite (1006 passed, 1 skipped, 8 deselected)."
+    }
+  ]
+}

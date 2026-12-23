@@ -1,0 +1,46 @@
+---
+# Codacy configuration. See docs/CODE_QUALITY.md for the reasoning.
+#
+# Note: Codacy does not allow enabling or disabling a tool from this file (that
+# is done on the Code patterns page), so tools that should not report findings
+# are silenced by excluding every analysed path from that tool.
+engines:
+  bandit:
+    # pytest asserts are flagged by Bandit B101 (assert_used). Test code is
+    # excluded from Bandit only; application code keeps every Bandit check,
+    # and Ruff's security rules (S*) still run on tests except S101.
+    exclude_paths:
+      - "**/tests/**"
+  # Lizard reports only size/complexity metrics (function and file NLOC) with
+  # no configurable threshold in Codacy. Several dispatch and form-heuristic
+  # functions are intentionally large, and complexity is reviewed in pull
+  # requests rather than gated here. Excluding every analysed path keeps the
+  # dashboard focused on correctness and security findings.
+  lizard:
+    exclude_paths:
+      - "backend/**"
+      - "docs/**"
+      - "extension/**"
+      - "mobile/**"
+      - "scripts/**"
+      - "v2/**"
+  # Prospector's only remaining contribution was its McCabe complexity report.
+  # Its pyflakes findings are already covered by Ruff (F401, F811, ...) and
+  # Pylint, so the engine is redundant for this repository.
+  prospector:
+    exclude_paths:
+      - "backend/**"
+      - "scripts/**"
+      - "v2/**"
+  biome:
+    # Biome is not the authoritative linter for the browser extension (ESLint
+    # is). On plain JavaScript it produces Qwik-specific false positives such
+    # as `useQwikValidLexicalScope`, so the extension is excluded from Biome.
+    exclude_paths:
+      - "extension/**"
+# Generated files: v2/openapi.json comes from `./hunterx openapi` and
+# mobile/src/api/schema.d.ts from `npm run api:generate`. CI checks both are in
+# sync with the server code, so they are not analysed by hand.
+exclude_paths:
+  - "v2/openapi.json"
+  - "mobile/src/api/schema.d.ts"
