@@ -43,6 +43,8 @@ def test_dashboard_renders_html(client_env):
     assert "Review Tasks" in response.text
     assert "Evidence Ledger" in response.text
     assert "Knowledge Book" in response.text
+    assert "Reports &amp; Evidence" in response.text
+    assert "GET /api/reports/{period}" in response.text
     assert "ATS Platform Adapters & Health Matrix" in response.text
     assert "Truth Guard Claims Inspector" in response.text
     assert "Re-evaluate Against Vault" in response.text

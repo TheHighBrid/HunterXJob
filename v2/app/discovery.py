@@ -810,8 +810,29 @@ def _safe_board_html_get(url: str, *, timeout: float, params: dict[str, Any] | N
         headers=_BOARD_HTML_HEADERS,
         max_redirects=0,
     )
+    if resp.status_code == 303:
+        from app.workday_form import classify_http_liveness_error
+
+        classified = classify_http_liveness_error(
+            resp.status_code,
+            platform="board",
+            location=resp.headers.get("location") or "",
+            body_text=getattr(resp, "text", "") or "",
+        )
+        reason = classified[0] if classified else "form_unavailable"
+        logger.warning("board fetch returned HTTP 303 (%s): %s", urlsplit(url).hostname, reason)
+        return None
     if resp.status_code in {403, 429} or resp.status_code >= 400:
-        logger.warning("board fetch blocked or failed (%s): HTTP %s", urlsplit(url).hostname, resp.status_code)
+        from app.workday_form import classify_http_liveness_error
+
+        classified = classify_http_liveness_error(
+            resp.status_code,
+            platform="board",
+            location=resp.headers.get("location") or "",
+            body_text=getattr(resp, "text", "") or "",
+        )
+        reason = classified[0] if classified else f"http_{resp.status_code}"
+        logger.warning("board fetch blocked or failed (%s): HTTP %s (%s)", urlsplit(url).hostname, resp.status_code, reason)
         return None
     text = getattr(resp, "text", "") or ""
     if len(text.encode("utf-8")) > MAX_DISCOVERY_BYTES:

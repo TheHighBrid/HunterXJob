@@ -33,6 +33,33 @@ from app.question_catalog import (
 
 logger = logging.getLogger(__name__)
 
+_BROWSER_CLOSED_MARKERS = (
+    "target page, context or browser has been closed",
+    "browser has been closed",
+    "context has been closed",
+    "page has been closed",
+    "target closed",
+    "connection closed",
+    "browser disconnected",
+    "websocket is closed",
+)
+
+
+def _is_browser_closed_error(exc: BaseException | str) -> bool:
+    """Return True when a Playwright exception indicates a closed page, context, or browser."""
+    if isinstance(exc, BaseException) and type(exc).__name__ == "TargetClosedError":
+        return True
+    msg = str(exc or "").lower()
+    return any(marker in msg for marker in _BROWSER_CLOSED_MARKERS)
+
+
+def _format_browser_disconnect_error(exc: BaseException, *, phase: str = "") -> str:
+    """Format a fail-closed, secret-redacted browser disconnect error string."""
+    from app.credential_store import redact_secrets
+
+    prefix = f"browser_disconnected: {phase}: " if phase else "browser_disconnected: "
+    return f"{prefix}{redact_secrets(str(exc))}"
+
 
 def _is_workday_application_url(url: str) -> bool:
     """Return True when ``url`` targets a Workday careers host."""
@@ -89,6 +116,8 @@ async def _first_visible_locator(page: Any, selectors: tuple[str, ...]) -> Any |
                 locator = scope.locator(selector)
                 count = await locator.count()
             except Exception as exc:  # noqa: BLE001
+                if _is_browser_closed_error(exc):
+                    raise
                 logger.debug("Locator probe skipped for %s: %s", selector, exc)
                 continue
             for index in range(count):
@@ -97,6 +126,8 @@ async def _first_visible_locator(page: Any, selectors: tuple[str, ...]) -> Any |
                     if await candidate.is_visible():
                         return candidate
                 except Exception as exc:  # noqa: BLE001
+                    if _is_browser_closed_error(exc):
+                        raise
                     logger.debug("Visibility probe skipped: %s", exc)
                     continue
     return None
@@ -766,12 +797,14 @@ async def _find_file_input_in_target(page: Any, key: str, harness: dict[str, Any
         if candidate is not None:
             return candidate, 'input[type="file"][data-automation-id*="file-upload"]'
 
-    # Fallback to first available file input if only one exists
-    all_file_inputs = page.locator('input[type="file"]')
-    if await all_file_inputs.count() == 1:
-        candidate = await _first_file_input_not_in_hidden_section(all_file_inputs)
-        if candidate is not None:
-            return candidate, "input[type=\"file\"]:only-one"
+    # Fallback to first available file input if only one exists (resume/cv only —
+    # never attach a cover_letter onto a lone resume file input).
+    if is_resume_key:
+        all_file_inputs = page.locator('input[type="file"]')
+        if await all_file_inputs.count() == 1:
+            candidate = await _first_file_input_not_in_hidden_section(all_file_inputs)
+            if candidate is not None:
+                return candidate, "input[type=\"file\"]:only-one"
 
     return None, ""
 
@@ -1243,6 +1276,8 @@ async def _fill_input_by_heuristics(
         )
 
     except Exception as exc:  # noqa: BLE001
+        if _is_browser_closed_error(exc):
+            raise
         return FieldFillReport(
             key=key,
             control_type=tag if tag in ("select", "textarea") else (control_type or "text"),
@@ -1525,26 +1560,57 @@ async def fill_application_form(
                     context_kwargs["storage_state"] = str(saved_state)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not load portal session state for %s: %s", portal_key, exc)
-        context = await browser.new_context(**context_kwargs)
-        await context.add_init_script(
-            """
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            window.chrome = window.chrome || { runtime: {} };
-            """
-        )
+        context: Any | None = None
+        page: Any | None = None
+        try:
+            context = await browser.new_context(**context_kwargs)
+            await context.add_init_script(
+                """
+                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+                window.chrome = window.chrome || { runtime: {} };
+                """
+            )
 
-        if trace_path:
-            trace_path = Path(trace_path)
-            if trace_path.is_symlink() or trace_path.parent.is_symlink():
-                return FormFillResult(
-                    url=url,
-                    success=False,
-                    fields_attempted=0,
-                    fields_filled=0,
-                    error=f"Refusing symlink trace path: {trace_path}",
-                )
-            trace_path.parent.mkdir(parents=True, exist_ok=True)
-            await context.tracing.start(screenshots=True, snapshots=True, sources=True)
+            if trace_path:
+                trace_path = Path(trace_path)
+                if trace_path.is_symlink() or trace_path.parent.is_symlink():
+                    await context.close()
+                    if owns_browser:
+                        await browser.close()
+                    return FormFillResult(
+                        url=url,
+                        success=False,
+                        fields_attempted=0,
+                        fields_filled=0,
+                        error=f"Refusing symlink trace path: {trace_path}",
+                    )
+                trace_path.parent.mkdir(parents=True, exist_ok=True)
+                await context.tracing.start(screenshots=True, snapshots=True, sources=True)
+        except Exception as exc:  # noqa: BLE001
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception as close_exc:  # noqa: BLE001
+                    logger.debug("Browser context close after init failure skipped: %s", close_exc)
+            if owns_browser:
+                try:
+                    await browser.close()
+                except Exception as close_exc:  # noqa: BLE001
+                    logger.debug("Browser close after init failure skipped: %s", close_exc)
+            from app.credential_store import redact_secrets
+
+            err_msg = (
+                _format_browser_disconnect_error(exc, phase="context_init")
+                if _is_browser_closed_error(exc)
+                else f"context_init_failed: {redact_secrets(str(exc))}"
+            )
+            return FormFillResult(
+                url=url,
+                success=False,
+                fields_attempted=0,
+                fields_filled=0,
+                error=err_msg,
+            )
 
         verified_nav_url = raw_url
         verified_iframe_tenant: str | None = None
@@ -1643,12 +1709,11 @@ async def fill_application_form(
 
             await route.continue_()
 
-        if hasattr(context, "route"):
-            await context.route("**/*", _route_guard)
-
-        page = await context.new_page()
-
         try:
+            if hasattr(context, "route"):
+                await context.route("**/*", _route_guard)
+
+            page = await context.new_page()
             try:
                 await page.goto(raw_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
@@ -2149,6 +2214,8 @@ async def fill_application_form(
                 for file_key, file_path in existing_target_files.items():
                     if file_key in attached_file_keys:
                         continue
+                    if required_fields is not None and file_key not in required_fields:
+                        continue
                     unmatched.append(file_key)
                     field_reports[file_key] = FieldFillReport(
                         key=file_key,
@@ -2247,6 +2314,11 @@ async def fill_application_form(
         except Exception as exc:  # noqa: BLE001
             from app.credential_store import redact_secrets
 
+            err_msg = (
+                _format_browser_disconnect_error(exc)
+                if _is_browser_closed_error(exc)
+                else redact_secrets(str(exc))
+            )
             return FormFillResult(
                 url=url,
                 success=False,
@@ -2256,7 +2328,7 @@ async def fill_application_form(
                 unmatched_fields=unmatched,
                 files_attached=files_attached,
                 wizard_steps_completed=wizard_steps_completed,
-                error=redact_secrets(str(exc)),
+                error=err_msg,
                 question_audits=_build_question_audits(
                     field_reports,
                     labels=labels,
@@ -2269,7 +2341,7 @@ async def fill_application_form(
                 wizard_validation_errors=list(wizard_validation_errors),
             )
         finally:
-            if not headless and headed_pause_ms > 0:
+            if not headless and headed_pause_ms > 0 and page is not None:
                 try:
                     await page.wait_for_timeout(headed_pause_ms)
                 except Exception as exc:  # noqa: BLE001

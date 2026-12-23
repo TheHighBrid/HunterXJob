@@ -537,6 +537,138 @@ def _decode_json_dict(resp: httpx.Response, source_label: str) -> dict[str, Any]
     return data
 
 
+_EXPIRED_REDIRECT_MARKERS = (
+    "error",
+    "notfound",
+    "not-found",
+    "jobnotfound",
+    "job-not-found",
+    "expired",
+    "closed",
+    "removed",
+    "unavailable",
+    "invalid",
+    "404",
+    "410",
+)
+_LOGIN_REDIRECT_MARKERS = ("login", "signin", "sign-in", "sso", "oauth", "/auth")
+_EXPIRED_BODY_MARKERS = (
+    "job is no longer available",
+    "job no longer available",
+    "position has been filled",
+    "position is closed",
+    "job posting has expired",
+    "posting has expired",
+    "no longer accepting applications",
+    "not accepting applications",
+    "page not found",
+    "job not found",
+    "does not exist",
+    "has been removed",
+    "n'est plus disponible",
+    "n'accepte plus",
+)
+_BOT_BODY_MARKERS = (
+    "captcha",
+    "verify you are human",
+    "cloudflare",
+    "unusual traffic",
+    "bot check",
+    "challenge-platform",
+)
+
+
+def classify_http_liveness_error(
+    status_code: int,
+    *,
+    platform: str,
+    location: str = "",
+    body_text: str = "",
+) -> tuple[str, str] | None:
+    """Classify 404/410, 403, and redirect (including HTTP 303) responses fail-closed."""
+    if status_code in (404, 410):
+        return ("form_unavailable", f"{platform} posting not found: HTTP {status_code}")
+
+    if status_code == 403:
+        lowered_body = (body_text or "").lower()
+        if any(m in lowered_body for m in _BOT_BODY_MARKERS):
+            return ("blocked_by_bot_check", f"{platform} blocked request: HTTP {status_code}")
+        if any(m in lowered_body for m in _EXPIRED_BODY_MARKERS):
+            return ("form_unavailable", f"{platform} posting unavailable: HTTP 403 expired marker")
+        return ("blocked_by_bot_check", f"{platform} blocked request: HTTP {status_code}")
+
+    if status_code in (301, 302, 303, 307, 308):
+        lowered_loc = (location or "").strip().lower()
+        if any(marker in lowered_loc for marker in _EXPIRED_REDIRECT_MARKERS):
+            return (
+                "form_unavailable",
+                f"{platform} posting unavailable (HTTP {status_code} redirect)",
+            )
+        if any(marker in lowered_loc for marker in _LOGIN_REDIRECT_MARKERS):
+            return (
+                "login_required",
+                f"{platform} redirected to sign-in (HTTP {status_code})",
+            )
+        if status_code == 303:
+            return (
+                "form_unavailable",
+                f"{platform} returned HTTP 303 redirect (posting may be closed or moved)",
+            )
+        return (
+            "form_fetch_failed",
+            f"{platform} redirected the apply page (HTTP {status_code})",
+        )
+
+    return None
+
+
+def validate_redirect_target_before_classify(
+    base_url: str,
+    resp: httpx.Response,
+    *,
+    allowed_domains: tuple[str, ...] | None = None,
+) -> None:
+    """Validate redirect ``Location`` for SSRF/domain safety before classifying HTTP 3xx."""
+    if not resp.is_redirect:
+        return
+    location = (resp.headers.get("location") or "").strip()
+    if not location:
+        return
+    from urllib.parse import urljoin, urlsplit
+
+    from app.redirect_validator import host_matches_domain, validate_public_https_url
+
+    target = urljoin((base_url or "").strip(), location)
+    validate_public_https_url(target, allow_loopback_http=False)
+    if allowed_domains:
+        host = (urlsplit(target).hostname or "").lower().rstrip(".")
+        if not any(host_matches_domain(host, domain) for domain in allowed_domains if domain):
+            raise RedirectOriginError(f"redirect host {host!r} outside allowed domains")
+
+
+def single_hop_https_get(
+    client: httpx.Client,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    allowed_domains: tuple[str, ...] | None = None,
+) -> httpx.Response:
+    """Issue a single-hop public-HTTPS GET and SSRF-validate any redirect target without following it."""
+    from urllib.parse import urlsplit
+
+    from app.redirect_validator import host_matches_domain, validate_public_https_url
+
+    current = (url or "").strip()
+    validate_public_https_url(current, allow_loopback_http=False)
+    if allowed_domains:
+        host = (urlsplit(current).hostname or "").lower().rstrip(".")
+        if not any(host_matches_domain(host, domain) for domain in allowed_domains if domain):
+            raise RedirectOriginError(f"host {host!r} outside allowed domains")
+    resp = client.get(current, headers=headers, follow_redirects=False)
+    validate_redirect_target_before_classify(current, resp, allowed_domains=allowed_domains)
+    return resp
+
+
 def fetch_workday_form(
     ref: WorkdayJobRef,
     *,
@@ -557,13 +689,15 @@ def fetch_workday_form(
     ref_host = extract_public_https_host(ref.apply_url)
     allowed_domains = tuple(dict.fromkeys([*WORKDAY_DOMAINS, *([ref_host] if ref_host else [])]))
     try:
-        resp = safe_https_get(http, ref.apply_url, allowed_domains=allowed_domains)
-        if resp.status_code in (404, 410):
-            raise FormFetchError("form_unavailable", f"posting not found: HTTP {resp.status_code}")
-        if resp.status_code == 403:
-            raise FormFetchError("blocked_by_bot_check", f"HTTP {resp.status_code} from Workday")
-        if resp.is_redirect:
-            raise FormFetchError("form_fetch_failed", f"Workday redirected the apply page (HTTP {resp.status_code})")
+        resp = single_hop_https_get(http, ref.apply_url, allowed_domains=allowed_domains)
+        classified = classify_http_liveness_error(
+            resp.status_code,
+            platform="Workday",
+            location=resp.headers.get("location") or "",
+            body_text=resp.text or "",
+        )
+        if classified is not None:
+            raise FormFetchError(classified[0], classified[1])
         if resp.status_code == 429:
             controls = default_workday_controls()
             tag_prior_employer(controls, ref.company)
