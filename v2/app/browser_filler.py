@@ -302,6 +302,7 @@ class FormFillResult:
     error: str | None = None
     question_audits: list[dict[str, Any]] = field(default_factory=list)
     wizard_validation_errors: list[str] = field(default_factory=list)
+    wizard_step_states: list[dict[str, Any]] = field(default_factory=list)
 
 
 #: Public alias used by Track A audit consumers.
@@ -1386,8 +1387,74 @@ async def _wizard_dom_signature(page: Any) -> str:
             }"""
         )
     except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+        if _is_browser_closed_error(exc):
+            raise
         logger.debug("Wizard DOM signature fallback: %s", exc)
         return getattr(page, "url", "") or ""
+
+
+async def _capture_wizard_step_snapshot(
+    page: Any,
+    *,
+    step_index: int,
+    dom_signature: str,
+    matched_keys: list[str],
+    validation_errors: list[str],
+) -> dict[str, Any]:
+    """Capture a non-PII Workday/ATS wizard step snapshot using ``data-automation-id`` metadata."""
+    from datetime import UTC, datetime
+    from urllib.parse import urlsplit
+
+    from playwright.async_api import Error as PlaywrightError
+
+    from app.workday_form import WizardStepSnapshot
+
+    step_label = ""
+    progress_id = ""
+    field_ids: list[str] = []
+    try:
+        meta = await page.evaluate(
+            """() => {
+              const isVis = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+              const activeStep = document.querySelector(
+                '[data-automation-id="progressBarActiveStep"], [aria-current="step"], [data-automation-id*="activeStep" i]'
+              );
+              const heading = document.querySelector('h1, h2, [data-automation-id*="header" i]');
+              const stepLabel = ((activeStep && activeStep.innerText) || (heading && heading.innerText) || '').trim().slice(0, 120);
+              const progressId = (activeStep && activeStep.getAttribute('data-automation-id')) || '';
+              const fieldIds = Array.from(document.querySelectorAll('input[data-automation-id], select[data-automation-id], textarea[data-automation-id]'))
+                .filter(isVis)
+                .map(el => (el.getAttribute('data-automation-id') || '').trim())
+                .filter(Boolean)
+                .slice(0, 60);
+              return { stepLabel, progressId, fieldIds };
+            }"""
+        )
+        if isinstance(meta, dict):
+            step_label = str(meta.get("stepLabel") or "")
+            progress_id = str(meta.get("progressId") or "")
+            field_ids = [str(x) for x in (meta.get("fieldIds") or [])]
+    except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+        if _is_browser_closed_error(exc):
+            raise
+        logger.debug("Wizard step snapshot metadata skipped: %s", exc)
+
+    try:
+        url_path = urlsplit(str(getattr(page, "url", "") or "")).path
+    except ValueError:
+        url_path = ""
+    snap = WizardStepSnapshot(
+        step_index=step_index,
+        step_label=step_label,
+        progress_automation_id=progress_id,
+        dom_signature=dom_signature,
+        field_automation_ids=field_ids,
+        matched_keys=sorted(matched_keys),
+        validation_errors=list(validation_errors),
+        url_path=url_path,
+        timestamp_utc=datetime.now(UTC).isoformat(),
+    )
+    return snap.to_dict()
 
 
 def _trusted_origins_for_target(
@@ -1476,6 +1543,7 @@ async def fill_application_form(
     portal_auth_manager: Any | None = None,
     profile: Any | None = None,
     resume_path: Path | str | None = None,
+    wizard_state_path: Path | str | None = None,
 ) -> FormFillResult:
     """Open the application page, fill in all answers, attach files, and verify read-backs."""
     from contextlib import AsyncExitStack
@@ -1510,6 +1578,8 @@ async def fill_application_form(
     chooser_blocked = False
     wizard_steps_completed = 1
     wizard_validation_errors: list[str] = []
+    wizard_step_states: list[dict[str, Any]] = []
+    seen_wizard_signatures: set[str] = set()
     wizard_blocked = False
     can_advance_wizard = bool(allow_live_submit if allow_multistep_advance is None else allow_multistep_advance)
 
@@ -2118,6 +2188,20 @@ async def fill_application_form(
                                     )
 
                     wizard_steps_completed = step_idx
+                    pre_sig = await _wizard_dom_signature(page)
+                    seen_wizard_signatures.add(pre_sig)
+                    step_matched_keys = [
+                        k for k, r in field_reports.items() if r.matched and r.wizard_step == step_idx
+                    ]
+                    wizard_step_states.append(
+                        await _capture_wizard_step_snapshot(
+                            page,
+                            step_index=step_idx,
+                            dom_signature=pre_sig,
+                            matched_keys=step_matched_keys,
+                            validation_errors=[],
+                        )
+                    )
 
                     if not can_advance_wizard or step_hard_failures:
                         break
@@ -2135,7 +2219,6 @@ async def fill_application_form(
                     from playwright.async_api import Error as PlaywrightError
 
                     next_btn, _next_sel, next_label = next_info
-                    pre_sig = await _wizard_dom_signature(page)
                     try:
                         await next_btn.scroll_into_view_if_needed()
                     except (PlaywrightError, TimeoutError, RuntimeError) as exc:
@@ -2172,6 +2255,12 @@ async def fill_application_form(
                         submit_error = submit_error or (
                             f"Wizard step {step_idx} did not advance after clicking '{next_label}'"
                         )
+                        break
+                    if post_sig in seen_wizard_signatures:
+                        submit_error = submit_error or (
+                            f"wizard_loop_detected: step {step_idx} cycled back to an already-visited DOM state"
+                        )
+                        wizard_blocked = True
                         break
                     try:
                         _verify_page_origin(
@@ -2384,6 +2473,29 @@ async def fill_application_form(
     ):
         success = False
 
+    if wizard_state_path and wizard_step_states:
+        try:
+            from urllib.parse import urlsplit
+
+            from app.workday_form import WizardStepSnapshot, WorkdayWizardState
+
+            parsed_origin = urlsplit(raw_url)
+            origin_str = (
+                f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+                if parsed_origin.scheme and parsed_origin.netloc
+                else ""
+            )
+            WorkdayWizardState(
+                url_origin=origin_str,
+                job_id=job_id or "",
+                platform=platform or portal_key or "workday",
+                steps=[WizardStepSnapshot.from_dict(s) for s in wizard_step_states],
+                completed=bool(success and not wizard_blocked),
+                blocked_reason=submit_error or "" if wizard_blocked else "",
+            ).save_json(wizard_state_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to persist wizard state to %s: %s", wizard_state_path, exc)
+
     return FormFillResult(
         url=url,
         success=success,
@@ -2414,4 +2526,5 @@ async def fill_application_form(
             truth_guard_statuses=truth_guard_statuses,
         ),
         wizard_validation_errors=list(wizard_validation_errors),
+        wizard_step_states=wizard_step_states,
     )

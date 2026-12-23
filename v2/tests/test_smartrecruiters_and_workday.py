@@ -644,3 +644,106 @@ def test_workday_smartrecruiters_and_medium_ats_domain_pinning_and_bounds():
                 fn(ref, client=empty_redir)
         with pytest.raises(FormFetchError, match="large"):
             fetch_smartrecruiters_form(SmartRecruitersJobRef("Acme", "12345"), client=sr_oversized_api)
+
+
+def test_workday_wizard_state_persistence_and_symlink_safety(tmp_path):
+    import os
+    import stat
+
+    from app.workday_form import WizardStepSnapshot, WorkdayWizardState
+
+    state = WorkdayWizardState(
+        url_origin="https://acme.wd3.myworkdayjobs.com",
+        job_id="R26001",
+        platform="workday",
+        steps=[
+            WizardStepSnapshot(
+                step_index=1,
+                step_label="My Information",
+                progress_automation_id="progressBarActiveStep",
+                dom_signature="sig-step-1",
+                field_automation_ids=["legalNameSection_firstName", "email"],
+                matched_keys=["first_name", "email"],
+                url_path="/en-US/External/job/R26001/apply",
+                timestamp_utc="2026-12-23T07:30:00+00:00",
+            )
+        ],
+        completed=True,
+    )
+    assert state.has_signature("sig-step-1") is True
+    assert state.has_signature("sig-step-2") is False
+
+    out_path = tmp_path / "wizard_state.json"
+    saved = state.save_json(out_path)
+    assert saved == out_path
+    assert stat.S_IMODE(os.stat(out_path).st_mode) == 0o600
+
+    loaded = WorkdayWizardState.load_json(out_path)
+    assert loaded.job_id == "R26001"
+    assert loaded.completed is True
+    assert loaded.steps[0].field_automation_ids == ["legalNameSection_firstName", "email"]
+    assert "values" not in loaded.to_dict()["steps"][0]
+
+    link_path = tmp_path / "wizard_link.json"
+    link_path.symlink_to(out_path)
+    with pytest.raises(ValueError, match="symlink"):
+        state.save_json(link_path)
+    with pytest.raises(ValueError, match="symlink"):
+        WorkdayWizardState.load_json(link_path)
+
+
+@pytest.mark.anyio
+async def test_workday_multistep_wizard_persists_state_and_blocks_loops(tmp_path):
+    from app.browser_filler import fill_application_form
+    from app.workday_form import WorkdayWizardState
+
+    html_file = tmp_path / "wd_multistep.html"
+    html_file.write_text(
+        """
+        <html><body>
+          <div data-automation-id="progressBarActiveStep">My Information</div>
+          <form id="step1">
+            <label for="fn">First Name</label>
+            <input id="fn" data-automation-id="legalNameSection_firstName" name="first_name" type="text" required />
+            <button type="button" data-automation-id="bottom-navigation-next-button"
+              onclick="document.getElementById('step1').style.display='none';document.getElementById('step2').style.display='block';document.querySelector('[data-automation-id=progressBarActiveStep]').innerText='My Experience';">
+              Save and Continue
+            </button>
+          </form>
+          <form id="step2" style="display:none">
+            <label for="ln">Last Name</label>
+            <input id="ln" data-automation-id="legalNameSection_lastName" name="last_name" type="text" required />
+          </form>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+    state_path = tmp_path / "wd_state.json"
+    result = await fill_application_form(
+        url=html_file.as_uri(),
+        answers={"first_name": "Avery", "last_name": "Rivera"},
+        required_fields={"first_name", "last_name"},
+        allow_multistep_advance=True,
+        max_wizard_steps=4,
+        job_id="R-WIZ-1",
+        platform="workday",
+        headless=True,
+        headed_pause_ms=0,
+        wizard_state_path=state_path,
+    )
+    assert result.success is True, result.error
+    assert result.wizard_steps_completed == 2
+    assert len(result.wizard_step_states) == 2
+    assert result.wizard_step_states[0]["step_label"] == "My Information"
+    assert "legalNameSection_firstName" in result.wizard_step_states[0]["field_automation_ids"]
+    assert result.wizard_step_states[1]["step_label"] == "My Experience"
+    assert "legalNameSection_lastName" in result.wizard_step_states[1]["field_automation_ids"]
+
+    persisted = WorkdayWizardState.load_json(state_path)
+    assert persisted.completed is True
+    assert persisted.job_id == "R-WIZ-1"
+    assert len(persisted.steps) == 2
+    # Ensure zero applicant field values leaked into persisted wizard state JSON
+    raw_json = state_path.read_text(encoding="utf-8")
+    assert "Avery" not in raw_json
+    assert "Rivera" not in raw_json

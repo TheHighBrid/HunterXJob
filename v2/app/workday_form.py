@@ -10,8 +10,9 @@ resume attachment, cover letter, work authorization questions, and terms agreeme
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse, urlunparse
 
@@ -727,4 +728,129 @@ def fetch_workday_form(
     finally:
         if owns_client:
             http.close()
+
+
+@dataclass
+class WizardStepSnapshot:
+    """Non-PII metadata snapshot of a single Workday/ATS multi-step wizard page."""
+
+    step_index: int
+    step_label: str = ""
+    progress_automation_id: str = ""
+    dom_signature: str = ""
+    field_automation_ids: list[str] = field(default_factory=list)
+    matched_keys: list[str] = field(default_factory=list)
+    validation_errors: list[str] = field(default_factory=list)
+    url_path: str = ""
+    timestamp_utc: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "step_index": int(self.step_index),
+            "step_label": str(self.step_label or "")[:120],
+            "progress_automation_id": str(self.progress_automation_id or "")[:120],
+            "dom_signature": str(self.dom_signature or "")[:512],
+            "field_automation_ids": [str(x)[:120] for x in self.field_automation_ids[:60]],
+            "matched_keys": [str(x)[:120] for x in self.matched_keys[:60]],
+            "validation_errors": [str(x)[:200] for x in self.validation_errors[:20]],
+            "url_path": str(self.url_path or "")[:240],
+            "timestamp_utc": str(self.timestamp_utc or "")[:64],
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> WizardStepSnapshot:
+        if not isinstance(raw, dict):
+            raise ValueError("WizardStepSnapshot payload must be a dict")
+        return cls(
+            step_index=int(raw.get("step_index", 1)),
+            step_label=str(raw.get("step_label") or ""),
+            progress_automation_id=str(raw.get("progress_automation_id") or ""),
+            dom_signature=str(raw.get("dom_signature") or ""),
+            field_automation_ids=[str(x) for x in (raw.get("field_automation_ids") or [])],
+            matched_keys=[str(x) for x in (raw.get("matched_keys") or [])],
+            validation_errors=[str(x) for x in (raw.get("validation_errors") or [])],
+            url_path=str(raw.get("url_path") or ""),
+            timestamp_utc=str(raw.get("timestamp_utc") or ""),
+        )
+
+
+@dataclass
+class WorkdayWizardState:
+    """Non-PII persisted state across multi-page Workday application wizard steps."""
+
+    url_origin: str = ""
+    job_id: str = ""
+    platform: str = "workday"
+    steps: list[WizardStepSnapshot] = field(default_factory=list)
+    completed: bool = False
+    blocked_reason: str = ""
+
+    def has_signature(self, dom_signature: str) -> bool:
+        sig = (dom_signature or "").strip()
+        if not sig:
+            return False
+        return any((step.dom_signature or "").strip() == sig for step in self.steps)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "url_origin": str(self.url_origin or "")[:200],
+            "job_id": str(self.job_id or "")[:120],
+            "platform": str(self.platform or "workday")[:40],
+            "steps": [step.to_dict() for step in self.steps],
+            "completed": bool(self.completed),
+            "blocked_reason": str(self.blocked_reason or "")[:240],
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> WorkdayWizardState:
+        if not isinstance(raw, dict):
+            raise ValueError("WorkdayWizardState payload must be a dict")
+        steps_raw = raw.get("steps") or []
+        if not isinstance(steps_raw, list):
+            raise ValueError("WorkdayWizardState.steps must be a list")
+        return cls(
+            url_origin=str(raw.get("url_origin") or ""),
+            job_id=str(raw.get("job_id") or ""),
+            platform=str(raw.get("platform") or "workday"),
+            steps=[WizardStepSnapshot.from_dict(item) for item in steps_raw],
+            completed=bool(raw.get("completed", False)),
+            blocked_reason=str(raw.get("blocked_reason") or ""),
+        )
+
+    def save_json(self, path: str | Path) -> Path:
+        """Atomically persist wizard state JSON with 0o600 permissions, refusing symlinks."""
+        import json
+        import os
+        import tempfile
+
+        target = Path(path)
+        if target.is_symlink() or target.parent.is_symlink():
+            raise ValueError(f"Refusing symlink wizard state path: {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
+        fd, tmp_name = tempfile.mkstemp(prefix=".wd_wizard_", suffix=".tmp", dir=str(target.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            os.chmod(tmp_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_path, target)
+            return target
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    @classmethod
+    def load_json(cls, path: str | Path) -> WorkdayWizardState:
+        """Load and validate a persisted wizard state JSON, refusing symlinks."""
+        import json
+
+        target = Path(path)
+        if target.is_symlink():
+            raise ValueError(f"Refusing symlink wizard state path: {target}")
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        return cls.from_dict(raw)
 
