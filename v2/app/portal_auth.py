@@ -605,9 +605,15 @@ class PortalAuthManager:
             )
             state_path = await self._save_state(page, portal, account)
         except Exception as exc:  # noqa: BLE001
-            from app.browser_filler import _is_browser_closed_error
+            from app.browser_filler import _classify_close_error, _is_browser_closed_error
 
             reason = "browser_disconnected" if _is_browser_closed_error(exc) else "portal_auth_error"
+            logger.warning(
+                "Portal auth page/context closed for portal %s: reason=%s close=%s",
+                portal,
+                reason,
+                _classify_close_error(exc),
+            )
             return PortalAuthResult(
                 portal_key=portal,
                 action="handoff_required",
@@ -692,9 +698,15 @@ class PortalAuthManager:
                 handoff_reason="portal_auth_error",
             )
         except Exception as exc:  # noqa: BLE001
-            from app.browser_filler import _is_browser_closed_error
+            from app.browser_filler import _classify_close_error, _is_browser_closed_error
 
             reason = "browser_disconnected" if _is_browser_closed_error(exc) else "portal_auth_error"
+            logger.warning(
+                "Portal auth page/context closed for portal %s: reason=%s close=%s",
+                portal,
+                reason,
+                _classify_close_error(exc),
+            )
             return PortalAuthResult(
                 portal_key=portal,
                 action="handoff_required",
@@ -764,9 +776,15 @@ class PortalAuthManager:
             resume_uploaded = resume_uploaded or post_resume
             state_path = await self._save_state(page, portal, account)
         except Exception as exc:  # noqa: BLE001
-            from app.browser_filler import _is_browser_closed_error
+            from app.browser_filler import _classify_close_error, _is_browser_closed_error
 
             reason = "browser_disconnected" if _is_browser_closed_error(exc) else "portal_auth_error"
+            logger.warning(
+                "Portal auth page/context closed for portal %s: reason=%s close=%s",
+                portal,
+                reason,
+                _classify_close_error(exc),
+            )
             return PortalAuthResult(
                 portal_key=portal,
                 action="handoff_required",

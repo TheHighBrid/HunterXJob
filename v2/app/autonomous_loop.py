@@ -31,6 +31,8 @@ from sqlalchemy.orm import Session
 from app.adapter_runtime import ADAPTER_CATALOG, platform_for_job
 from app.ats_keyword_tailor import JobContext, tailor_cover_letter_for_job, tailor_resume_for_job
 from app.browser_filler import (
+    _classify_close_error,
+    _is_browser_closed_error,
     fill_application_form,
     launch_playwright_browser,
 )
@@ -490,6 +492,57 @@ class AutonomousRunner:
             self._shared_browser = None
             return None
 
+    async def _fill_form_with_retry(
+        self,
+        fill_kwargs: dict[str, Any],
+        job: Job,
+    ) -> tuple[Any, str | None]:
+        """Fill the form with one clean retry on browser_disconnected before counting against the error limit.
+
+        Each attempt uses a short-lived browser+context (fill_application_form launches
+        and closes its own per job). On a browser_disconnected close the prior context is
+        already released by fill_application_form's finally; the retry launches a fresh
+        browser+context so the next job is never poisoned by a closed page/context.
+
+        Returns (fill_res, None) on success, or (None, error) when all attempts are exhausted.
+        """
+        last_error: str | None = None
+        for attempt_idx in range(2):
+            try:
+                fill_res = await fill_application_form(**fill_kwargs)
+            except BaseException as exc:  # noqa: BLE001
+                if isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError)):
+                    raise
+                if not isinstance(exc, Exception):
+                    raise
+                last_error = str(exc)
+                if not _is_browser_closed_error(exc):
+                    return None, last_error
+                logger.warning(
+                    "Browser disconnected during fill for %s (attempt %d, close=%s); retrying once with fresh context",
+                    job.title,
+                    attempt_idx + 1,
+                    _classify_close_error(exc),
+                )
+                if attempt_idx == 0:
+                    continue  # retry once with a fresh short-lived browser+context
+                return None, f"browser_disconnected_retry_exhausted: {last_error}"
+            # No exception: inspect the returned error for a disconnect (e.g. portal sign-in).
+            err = getattr(fill_res, "error", None) or ""
+            if err and "browser_disconnected" in err.lower():
+                last_error = err
+                logger.warning(
+                    "Browser disconnected in fill result for %s (attempt %d, close=%s); retrying once with fresh context",
+                    job.title,
+                    attempt_idx + 1,
+                    _classify_close_error(err),
+                )
+                if attempt_idx == 0:
+                    continue  # retry once with a fresh short-lived browser+context
+                return None, f"browser_disconnected_retry_exhausted: {last_error}"
+            return fill_res, None
+        return None, last_error or "browser_fill_failed"
+
     async def _process_job(
         self,
         job: Job,
@@ -902,8 +955,10 @@ class AutonomousRunner:
             profile = book.profile
             resume_path = resume_pdf
 
-            shared_browser = await self._acquire_shared_browser()
-
+            # Each job gets a short-lived browser+context: fill_application_form launches
+            # and closes its own browser per job (browser=None), so no state is reused
+            # across jobs and a closed page/context never poisons the next job. This caps
+            # RAM on the 8 GB M1 runner and avoids the shared-relaunch crashes.
             fill_kwargs: dict[str, Any] = {
                 "url": real_form.url,
                 "answers": answers,
@@ -929,12 +984,35 @@ class AutonomousRunner:
                 "resume_path": resume_path,
             }
             filler_params = inspect.signature(fill_application_form).parameters
-            if shared_browser is not None and "browser" in filler_params:
-                fill_kwargs["browser"] = shared_browser
             if real_form.platform == "workday" and "wizard_state_path" in filler_params:
                 fill_kwargs["wizard_state_path"] = wizard_state_path
             try:
-                fill_res = await fill_application_form(**fill_kwargs)
+                fill_res, fill_err = await self._fill_form_with_retry(fill_kwargs, job)
+                if fill_err is not None:
+                    err = f"Browser form execution failed: {fill_err}"
+                    if attempt is not None:
+                        _finalize_attempt(self.db, attempt, state="unknown", error=err)
+                    record_failure(
+                        self.db,
+                        real_form.platform,
+                        "browser_fill_exception",
+                        "submit" if can_submit_live else "dry_run",
+                        retryable=True,
+                        normalized_error=err,
+                    )
+                    run_ctx.fail_run("WORKFLOW_BROWSER_EXECUTION_FAILED", err)
+                    return AutonomousApplicationRecord(
+                        job_id=job.id,
+                        company=job.company,
+                        title=job.title,
+                        url=job.url,
+                        platform=real_form.platform,
+                        score=float(job.final_score or 0.0),
+                        stage=job.stage,
+                        status="fill_failed",
+                        submitted=False,
+                        error=err,
+                    )
             except BaseException as exc:
                 if isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError)):
                     if attempt is not None and getattr(attempt, "claim_state", None) == "claimed":

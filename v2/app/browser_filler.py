@@ -61,6 +61,41 @@ def _format_browser_disconnect_error(exc: BaseException, *, phase: str = "") -> 
     return f"{prefix}{redact_secrets(str(exc))}"
 
 
+def _classify_close_error(exc: BaseException | str) -> str:
+    """Classify a browser close/disconnect as oom, timeout, explicit_close, or unknown.
+
+    Used to diagnose why a page/context/browser closed on an 8 GB M1 runner so the
+    autonomous loop can log OOM vs explicit close vs timeout instead of a generic
+    browser_disconnected.
+    """
+    msg = str(exc or "").lower()
+    oom_markers = (
+        "out of memory",
+        "oom",
+        "memory limit",
+        "memory exceeded",
+        "allocation failed",
+    )
+    if any(marker in msg for marker in oom_markers):
+        return "oom"
+    timeout_markers = ("timeout", "timed out", "deadline exceeded", "navigation timeout")
+    if any(marker in msg for marker in timeout_markers):
+        return "timeout"
+    close_markers = (
+        "closed",
+        "close",
+        "target closed",
+        "context has been closed",
+        "page has been closed",
+        "disconnected",
+        "connection closed",
+        "websocket is closed",
+    )
+    if any(marker in msg for marker in close_markers):
+        return "explicit_close"
+    return "unknown"
+
+
 def _is_workday_application_url(url: str) -> bool:
     """Return True when ``url`` targets a Workday careers host."""
     try:
