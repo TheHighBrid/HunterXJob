@@ -22,7 +22,6 @@ from app.redirect_validator import (
     RedirectOriginError,
     extract_public_https_host,
     host_matches_domain,
-    safe_https_get,
     validate_public_https_url,
 )
 from app.universal_portal_extractor import (

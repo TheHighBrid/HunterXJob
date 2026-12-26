@@ -55,12 +55,12 @@ from app.medium_ats_forms import (
     medium_ats_ref_for_job,
 )
 from app.recruitee_form import RecruiteeJobRef, fetch_recruitee_form, recruitee_ref_for_job
+from app.redirect_validator import extract_public_https_host
 from app.smartrecruiters_form import (
     SmartRecruitersJobRef,
     fetch_smartrecruiters_form,
     smartrecruiters_ref_for_job,
 )
-from app.redirect_validator import extract_public_https_host
 from app.universal_portal_extractor import (
     AgoraJobRef,
     UniversalJobRef,

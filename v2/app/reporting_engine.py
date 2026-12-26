@@ -568,7 +568,7 @@ class ReportGenerator:
             f"- **Active Review Tasks:** {report.active_review_tasks}",
             f"- **Active Handoff Items:** {report.active_handoff_items}",
             (
-                f"- **Application Autonomy Rate:** untested (0 eligible due)"
+                "- **Application Autonomy Rate:** untested (0 eligible due)"
                 if report.autonomy_metrics.get("status") != "measured"
                 else (
                     f"- **Application Autonomy Rate:** {report.autonomy_metrics['rate_pct']:.2f}% "

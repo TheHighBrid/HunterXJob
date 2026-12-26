@@ -506,11 +506,23 @@ class AutonomousRunner:
 
         Returns (fill_res, None) on success, or (None, error) when all attempts are exhausted.
         """
+        live_submit_entered = False
+        orig_live_submit_fn = fill_kwargs.get("live_submit_fn")
+        call_kwargs = dict(fill_kwargs)
+        if orig_live_submit_fn is not None:
+
+            async def _tracked_live_submit(*args: Any, **kwargs: Any) -> Any:
+                nonlocal live_submit_entered
+                live_submit_entered = True
+                return await orig_live_submit_fn(*args, **kwargs)
+
+            call_kwargs["live_submit_fn"] = _tracked_live_submit
+
         last_error: str | None = None
         for attempt_idx in range(2):
             try:
-                fill_res = await fill_application_form(**fill_kwargs)
-            except BaseException as exc:  # noqa: BLE001
+                fill_res = await fill_application_form(**call_kwargs)
+            except BaseException as exc:
                 if isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError)):
                     raise
                 if not isinstance(exc, Exception):
@@ -518,6 +530,13 @@ class AutonomousRunner:
                 last_error = str(exc)
                 if not _is_browser_closed_error(exc):
                     return None, last_error
+                if live_submit_entered:
+                    logger.warning(
+                        "Browser disconnected after live submit entered for %s (close=%s); refusing retry to prevent duplicate submission",
+                        job.title,
+                        _classify_close_error(exc),
+                    )
+                    return None, f"browser_disconnected_after_submit_entered: {last_error}"
                 logger.warning(
                     "Browser disconnected during fill for %s (attempt %d, close=%s); retrying once with fresh context",
                     job.title,
@@ -530,6 +549,19 @@ class AutonomousRunner:
             # No exception: inspect the returned error for a disconnect (e.g. portal sign-in).
             err = getattr(fill_res, "error", None) or ""
             if err and "browser_disconnected" in err.lower():
+                submit_evidence_present = (
+                    live_submit_entered
+                    or bool(getattr(fill_res, "submitted", False))
+                    or bool(getattr(fill_res, "confirmation_text", None))
+                    or bool(getattr(fill_res, "post_submit_screenshot_path", None))
+                )
+                if submit_evidence_present:
+                    logger.warning(
+                        "Browser disconnected after submit activity for %s (close=%s); preserving result without retry",
+                        job.title,
+                        _classify_close_error(err),
+                    )
+                    return fill_res, None
                 last_error = err
                 logger.warning(
                     "Browser disconnected in fill result for %s (attempt %d, close=%s); retrying once with fresh context",

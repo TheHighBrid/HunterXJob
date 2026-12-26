@@ -9,6 +9,7 @@ resume attachment, cover letter, work authorization questions, and terms agreeme
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -37,7 +38,6 @@ from app.redirect_validator import (
     RedirectOriginError,
     extract_public_https_host,
     host_matches_domain,
-    safe_https_get,
 )
 
 WORKDAY_DOMAINS = ("myworkdayjobs.com",)
@@ -837,10 +837,8 @@ class WorkdayWizardState:
             os.replace(tmp_path, target)
             return target
         except Exception:
-            try:
+            with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
             raise
 
     @classmethod

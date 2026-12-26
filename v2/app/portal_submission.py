@@ -18,8 +18,11 @@ Every live submission is strictly fail-closed:
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,10 +270,7 @@ def get_submission_spec(platform: str) -> PortalSubmissionSpec | None:
 def is_honeypot_field(platform: str, *, automation_id: str = "", name: str = "") -> bool:
     """Return True when a DOM input is a known bot-trap honeypot (e.g. Workday ``beecatcher``)."""
     plat = (platform or "").strip().lower()
-    if plat in {"workday", *BIG5_BANK_PORTALS}:
-        if automation_id.strip().lower() == "beecatcher":
-            return True
-    return False
+    return plat in {"workday", *BIG5_BANK_PORTALS} and automation_id.strip().lower() == "beecatcher"
 
 
 def _has_confirmation_marker(spec: PortalSubmissionSpec, body_text: str) -> str | None:
@@ -297,7 +297,8 @@ async def _find_visible_button(page: Any, selectors: tuple[str, ...]) -> Any | N
                 first = loc.first
                 if await first.is_visible():
                     return first
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Button selector probe failed for %s: %s", selector, exc)
             continue
     return None
 
@@ -344,7 +345,8 @@ async def run_native_submission(
         try:
             if await page.locator(hp_sel).count() > 0:
                 honeypot_skipped.append(hp_sel)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Honeypot selector probe failed for %s: %s", hp_sel, exc)
             continue
 
     steps_walked = 0

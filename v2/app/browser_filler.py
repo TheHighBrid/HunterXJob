@@ -176,7 +176,7 @@ async def _first_visible_locator(page: Any, selectors: tuple[str, ...]) -> Any |
             try:
                 locator = scope.locator(selector)
                 count = await locator.count()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if _is_browser_closed_error(exc):
                     raise
                 logger.debug("Locator probe skipped for %s: %s", selector, exc)
@@ -186,7 +186,7 @@ async def _first_visible_locator(page: Any, selectors: tuple[str, ...]) -> Any |
                 try:
                     if await candidate.is_visible():
                         return candidate
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     if _is_browser_closed_error(exc):
                         raise
                     logger.debug("Visibility probe skipped: %s", exc)
@@ -256,7 +256,7 @@ async def _advance_workday_chooser(page: Any, context: Any) -> tuple[Any, str | 
     for load_state in ("domcontentloaded", "networkidle"):
         try:
             await active_page.wait_for_load_state(load_state, timeout=max(1000, settle_timeout_ms))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if _is_browser_closed_error(exc):
                 raise
             logger.debug("Workday chooser %s wait finished: %s", load_state, exc)
@@ -278,7 +278,7 @@ async def _wait_for_workday_form_or_auth_ready(page: Any, timeout_ms: int = WORK
         file_loc = page.locator('input[type="file"]')
         if await file_loc.count() > 0:
             return True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if _is_browser_closed_error(exc):
             raise
         logger.debug("Workday hidden file input ready check skipped: %s", exc)
@@ -1373,7 +1373,7 @@ async def _fill_input_by_heuristics(
             matched=matched,
         )
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if _is_browser_closed_error(exc):
             raise
         return FieldFillReport(

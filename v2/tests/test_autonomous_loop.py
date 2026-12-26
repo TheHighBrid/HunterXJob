@@ -1402,3 +1402,202 @@ def test_autonomous_blacklist_word_boundary_stage_guards_symlink_and_dry_run_fai
     assert rec_sym_pdf.status == "render_failed"
     assert outside_target.read_bytes() == b"KEEP_ME"
 
+
+def test_classify_close_error_categories():
+    from app.browser_filler import _classify_close_error
+
+    assert _classify_close_error("JavaScript heap out of memory") == "oom"
+    assert _classify_close_error("Memory limit exceeded") == "oom"
+    assert _classify_close_error("Navigation timeout of 30000 ms exceeded") == "timeout"
+    assert _classify_close_error("Target page, context or browser has been closed") == "explicit_close"
+    assert _classify_close_error("websocket is closed") == "explicit_close"
+    assert _classify_close_error("some unrelated failure") == "unknown"
+
+
+def test_fill_form_with_retry_retries_once_on_disconnect(test_db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app import autonomous_loop as loop_mod
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=False),
+    )
+    job = SimpleNamespace(title="Fraud Analyst")
+    calls = 0
+
+    async def fake_fill(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("Target page, context or browser has been closed")
+        return SimpleNamespace(error=None, submitted=False, success=True)
+
+    monkeypatch.setattr(loop_mod, "fill_application_form", fake_fill)
+    res, err = asyncio.run(runner._fill_form_with_retry({"url": "https://example.com"}, job))
+    assert calls == 2
+    assert err is None
+    assert res.success is True
+
+
+def test_fill_form_with_retry_exhausts_after_two_disconnects(test_db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app import autonomous_loop as loop_mod
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=False),
+    )
+    job = SimpleNamespace(title="Fraud Analyst")
+    calls = 0
+
+    async def fake_fill(**_kwargs):
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("browser has been closed")
+
+    monkeypatch.setattr(loop_mod, "fill_application_form", fake_fill)
+    res, err = asyncio.run(runner._fill_form_with_retry({"url": "https://example.com"}, job))
+    assert calls == 2
+    assert res is None
+    assert err is not None
+    assert err.startswith("browser_disconnected_retry_exhausted:")
+
+
+def test_fill_form_with_retry_retries_once_on_result_error(test_db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app import autonomous_loop as loop_mod
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=False),
+    )
+    job = SimpleNamespace(title="Fraud Analyst")
+    calls = 0
+
+    async def fake_fill(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return SimpleNamespace(
+                error="browser_disconnected: context_init: target closed",
+                submitted=False,
+                confirmation_text=None,
+                post_submit_screenshot_path=None,
+            )
+        return SimpleNamespace(error=None, submitted=False, success=True)
+
+    monkeypatch.setattr(loop_mod, "fill_application_form", fake_fill)
+    res, err = asyncio.run(runner._fill_form_with_retry({"url": "https://example.com"}, job))
+    assert calls == 2
+    assert err is None
+    assert res.success is True
+
+
+def test_fill_form_with_retry_no_retry_on_non_disconnect_error(test_db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app import autonomous_loop as loop_mod
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=False),
+    )
+    job = SimpleNamespace(title="Fraud Analyst")
+    calls = 0
+
+    async def fake_fill(**_kwargs):
+        nonlocal calls
+        calls += 1
+        raise ValueError("invalid selector syntax")
+
+    monkeypatch.setattr(loop_mod, "fill_application_form", fake_fill)
+    res, err = asyncio.run(runner._fill_form_with_retry({"url": "https://example.com"}, job))
+    assert calls == 1
+    assert res is None
+    assert err == "invalid selector syntax"
+
+
+def test_fill_form_with_retry_never_retries_after_live_submit_entered(test_db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app import autonomous_loop as loop_mod
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=True),
+    )
+    job = SimpleNamespace(title="Fraud Analyst")
+    calls = 0
+    submit_calls = 0
+
+    async def real_submit():
+        nonlocal submit_calls
+        submit_calls += 1
+        raise RuntimeError("Target page, context or browser has been closed")
+
+    async def fake_fill(**kwargs):
+        nonlocal calls
+        calls += 1
+        await kwargs["live_submit_fn"]()
+
+    monkeypatch.setattr(loop_mod, "fill_application_form", fake_fill)
+    res, err = asyncio.run(
+        runner._fill_form_with_retry(
+            {"url": "https://example.com", "allow_live_submit": True, "live_submit_fn": real_submit},
+            job,
+        )
+    )
+    assert calls == 1
+    assert submit_calls == 1
+    assert res is None
+    assert err is not None
+    assert err.startswith("browser_disconnected_after_submit_entered:")
+
+
+def test_fill_form_with_retry_preserves_submitted_result_on_disconnect(test_db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app import autonomous_loop as loop_mod
+
+    runner = AutonomousRunner(
+        db=test_db,
+        settings=Settings(_env_file=None),
+        config=AutonomousConfig(allow_live_submission=True),
+    )
+    job = SimpleNamespace(title="Fraud Analyst")
+    calls = 0
+
+    async def fake_fill(**_kwargs):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(
+            error="browser_disconnected: post_submit: target closed",
+            submitted=True,
+            confirmation_text="Thanks for applying!",
+            post_submit_screenshot_path=None,
+        )
+
+    monkeypatch.setattr(loop_mod, "fill_application_form", fake_fill)
+    res, err = asyncio.run(
+        runner._fill_form_with_retry({"url": "https://example.com", "allow_live_submit": True}, job)
+    )
+    assert calls == 1
+    assert err is None
+    assert res.submitted is True
+    assert res.confirmation_text == "Thanks for applying!"
+
+
