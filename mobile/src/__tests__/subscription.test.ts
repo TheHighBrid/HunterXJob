@@ -36,6 +36,18 @@ describe("Subscription & Monetization Tier Engine", () => {
     expect(useSubscription.getState().canApply()).toBe(false);
   });
 
+  test("resets yesterday's free quota before recording today's application", () => {
+    useSubscription.setState({
+      dailyApplicationCount: MAX_DAILY_FREE_APPLICATIONS,
+      lastApplicationDate: "2000-01-01",
+    });
+    const state = useSubscription.getState();
+    expect(state.canApply()).toBe(true);
+    expect(state.remainingToday()).toBe(MAX_DAILY_FREE_APPLICATIONS);
+    expect(state.recordApplication()).toBe(true);
+    expect(useSubscription.getState().remainingToday()).toBe(MAX_DAILY_FREE_APPLICATIONS - 1);
+  });
+
   test("activates HunterX Pro with valid license key and unlocks unlimited access", () => {
     const state = useSubscription.getState();
     

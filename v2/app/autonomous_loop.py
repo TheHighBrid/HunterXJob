@@ -106,6 +106,36 @@ class AutonomousApplicationRecord:
     error: str | None = None
 
 
+def _job_record(
+    job: Job,
+    platform: str,
+    *,
+    status: str,
+    submitted: bool = False,
+    job_id: str | None = None,
+    error: str | None = None,
+    confirmation_receipt: str | None = None,
+    candidate_id: str | None = None,
+    evidence_sha256: str | None = None,
+) -> AutonomousApplicationRecord:
+    """Snapshot the current job at the outcome, after any stage updates."""
+    return AutonomousApplicationRecord(
+        job_id=job.id if job_id is None else job_id,
+        company=job.company,
+        title=job.title,
+        url=job.url,
+        platform=platform,
+        score=float(job.final_score or 0.0),
+        stage=job.stage,
+        status=status,
+        submitted=submitted,
+        error=error,
+        confirmation_receipt=confirmation_receipt,
+        candidate_id=candidate_id,
+        evidence_sha256=evidence_sha256,
+    )
+
+
 @dataclass(slots=True)
 class AutonomousRunSummary:
     started_at: str
@@ -171,67 +201,28 @@ class AutonomousRunner:
             PipelineStage.submission_uncertain.value,
             PipelineStage.submission_unknown.value,
         }:
-            return AutonomousApplicationRecord(
-                job_id=job.id,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
-                status="duplicate_blocked",
-                submitted=False,
-                error=f"Job is already in terminal stage '{job.stage}'",
-            )
+            return _job_record(job, platform, status="duplicate_blocked", error=f"Job is already in terminal stage '{job.stage}'")
         if job.stage in {
             PipelineStage.closed.value,
             PipelineStage.withdrawn.value,
             PipelineStage.rejected.value,
             PipelineStage.failed.value,
         } or (getattr(job, "liveness", None) or "").lower() in {"closed", "gone"}:
-            return AutonomousApplicationRecord(
-                job_id=job.id,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
+            return _job_record(
+                job,
+                platform,
                 status="job_closed",
-                submitted=False,
                 error=f"Job is closed/inactive (stage={job.stage}, liveness={getattr(job, 'liveness', None)})",
             )
 
         dedup_reason = duplicate_guard(self.db, job, action="submit")
         if dedup_reason is not None:
-            return AutonomousApplicationRecord(
-                job_id=job.id,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
-                status="duplicate_blocked",
-                submitted=False,
-                error=dedup_reason,
-            )
+            return _job_record(job, platform, status="duplicate_blocked", error=dedup_reason)
 
         book = KnowledgeBook.from_database(self.db, profile_override=self.config.profile_data)
         out_dir = self.config.output_dir or Path(getattr(self.settings, "artifact_dir", None) or DEFAULT_ARTIFACT_DIR)
         if out_dir.is_symlink():
-            return AutonomousApplicationRecord(
-                job_id=job.id,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
-                status="fill_failed",
-                submitted=False,
-                error="Artifact output directory cannot be a symlink",
-            )
+            return _job_record(job, platform, status="fill_failed", error="Artifact output directory cannot be a symlink")
         out_dir.mkdir(parents=True, exist_ok=True)
         return await self._process_job(job, book, out_dir)
 
@@ -501,75 +492,44 @@ class AutonomousRunner:
         platform = platform_for_job(job)
         job_id_str = str(job.id or "")
         if not job_id_str or "/" in job_id_str or "\\" in job_id_str or ".." in job_id_str or "\x00" in job_id_str:
-            return AutonomousApplicationRecord(
+            return _job_record(
+                job,
+                platform,
                 job_id=job_id_str,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
                 status="fill_failed",
-                submitted=False,
                 error="Invalid job_id for artifact directory",
             )
         if out_dir.is_symlink():
-            return AutonomousApplicationRecord(
+            return _job_record(
+                job,
+                platform,
                 job_id=job_id_str,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
                 status="fill_failed",
-                submitted=False,
                 error="Artifact output directory cannot be a symlink",
             )
         out_root = out_dir.resolve()
         raw_job_dir = out_root / f"job_{job_id_str}"
         if raw_job_dir.is_symlink():
-            return AutonomousApplicationRecord(
+            return _job_record(
+                job,
+                platform,
                 job_id=job_id_str,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
                 status="fill_failed",
-                submitted=False,
                 error="Job artifact directory cannot be a symlink",
             )
         job_dir = raw_job_dir.resolve()
         if not job_dir.is_relative_to(out_root) or job_dir == out_root:
-            return AutonomousApplicationRecord(
+            return _job_record(
+                job,
+                platform,
                 job_id=job_id_str,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
                 status="fill_failed",
-                submitted=False,
                 error="Artifact directory escapes output root",
             )
         job_dir.mkdir(parents=True, exist_ok=True)
 
         if is_circuit_open(self.db, platform):
-            return AutonomousApplicationRecord(
-                job_id=job.id,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
-                status="circuit_open",
-                submitted=False,
-                error=f"circuit_open:{platform}",
-            )
+            return _job_record(job, platform, status="circuit_open", error=f"circuit_open:{platform}")
 
         live_requested = bool(
             self.config.allow_live_submission
@@ -590,18 +550,7 @@ class AutonomousRunner:
                 early_block = self._live_submission_block_reason(platform)
                 if early_block is not None:
                     run_ctx.fail_run("SAFETY_SUBMISSION_BLOCKED", early_block)
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
-                        status="submission_blocked",
-                        submitted=False,
-                        error=early_block,
-                    )
+                    return _job_record(job, platform, status="submission_blocked", error=early_block)
 
             # 1. Tailor materials with ATS keyword matching
             job_ctx = JobContext(
@@ -618,83 +567,27 @@ class AutonomousRunner:
 
             resume_doc = resume_bundle.resume_doc
             resume_pdf = job_dir / "tailored_resume.pdf"
-            if resume_pdf.is_symlink():
-                err = "Refusing symlinked resume artifact path"
-                run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
-                    status="render_failed",
-                    submitted=False,
-                    error=err,
-                )
-            try:
-                resume_bytes = render_pdf_bytes(resume_doc)
-                resume_pdf.write_bytes(resume_bytes)
-            except Exception as exc:  # noqa: BLE001
-                if can_submit_live:
-                    err = f"Failed to render PDF résumé for live submission: {exc}"
-                    run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
-                        status="render_failed",
-                        submitted=False,
-                        error=err,
-                    )
-                # Fallback only for minimal text dry-run test environments
-                logger.debug("PDF render fallback used: %s", exc)
-                resume_pdf.write_bytes(b"%PDF-1.4 Minimal Resume")
-
-            # Render cover letter PDF
             cover_letter_pdf = job_dir / "tailored_cover_letter.pdf"
-            if cover_letter_pdf.is_symlink():
-                err = "Refusing symlinked cover letter artifact path"
-                run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
-                    status="render_failed",
-                    submitted=False,
-                    error=err,
-                )
-            try:
-                cover_letter_bytes = render_pdf_bytes(cover_letter_doc)
-                cover_letter_pdf.write_bytes(cover_letter_bytes)
-            except Exception as exc:  # noqa: BLE001
-                if can_submit_live:
-                    err = f"Failed to render PDF cover letter for live submission: {exc}"
+            materials = (
+                (resume_doc, resume_pdf, "resume", "résumé", b"%PDF-1.4 Minimal Resume"),
+                (cover_letter_doc, cover_letter_pdf, "cover letter", "cover letter",
+                 b"%PDF-1.4 Minimal Cover Letter"),
+            )
+            for doc, path, artifact_label, live_label, dry_run_pdf in materials:
+                if path.is_symlink():
+                    err = f"Refusing symlinked {artifact_label} artifact path"
                     run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
-                        status="render_failed",
-                        submitted=False,
-                        error=err,
-                    )
-                # Fallback only for minimal text dry-run test environments
-                logger.debug("Cover letter PDF render fallback used: %s", exc)
-                cover_letter_pdf.write_bytes(b"%PDF-1.4 Minimal Cover Letter")
+                    return _job_record(job, platform, status="render_failed", error=err)
+                try:
+                    path.write_bytes(render_pdf_bytes(doc))
+                except Exception as exc:  # noqa: BLE001
+                    if can_submit_live:
+                        err = f"Failed to render PDF {live_label} for live submission: {exc}"
+                        run_ctx.fail_run("WORKFLOW_PDF_RENDER_FAILED", err)
+                        return _job_record(job, platform, status="render_failed", error=err)
+                    # Fallback only for minimal text dry-run test environments
+                    logger.debug("%s PDF render fallback used: %s", artifact_label, exc)
+                    path.write_bytes(dry_run_pdf)
 
             letter_doc = cover_letter_doc
 
@@ -711,18 +604,7 @@ class AutonomousRunner:
                     is_violation=True,
                 )
                 run_ctx.fail_run("SAFETY_TRUTH_GUARD_VIOLATION", f"Truth violations: {violations}")
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
-                    status="truth_guard_rejected",
-                    submitted=False,
-                    error=f"Truth violations: {violations}",
-                )
+                return _job_record(job, platform, status="truth_guard_rejected", error=f"Truth violations: {violations}")
 
             # 2. Fetch Real Form
             try:
@@ -737,18 +619,7 @@ class AutonomousRunner:
                     normalized_error=str(exc),
                 )
                 run_ctx.fail_run("WORKFLOW_FORM_FETCH_FAILED", str(exc))
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
-                    status="form_fetch_failed",
-                    submitted=False,
-                    error=str(exc),
-                )
+                return _job_record(job, platform, status="form_fetch_failed", error=str(exc))
 
             # 3. Resolve Answers from Knowledge Book
             answers = book.resolve_answers(real_form.controls)
@@ -781,18 +652,7 @@ class AutonomousRunner:
                     )
                     err = f"Truth Guard violations remain after sanitization: {remaining}"
                     run_ctx.fail_run("SAFETY_TRUTH_GUARD_VIOLATION", err)
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=real_form.platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
-                        status="truth_guard_rejected",
-                        submitted=False,
-                        error=err,
-                    )
+                    return _job_record(job, real_form.platform, status="truth_guard_rejected", error=err)
 
             # 4. Resolve Portal Mapping & Enforce Live Safety + Idempotency Gates
             sc_path = job_dir / "pre_submit.png"
@@ -800,18 +660,7 @@ class AutonomousRunner:
             if sc_path.is_symlink() or post_sc_path.is_symlink():
                 err = "Refusing symlinked screenshot artifact path"
                 run_ctx.fail_run("WORKFLOW_ARTIFACT_SYMLINK", err)
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=real_form.platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
-                    status="fill_failed",
-                    submitted=False,
-                    error=err,
-                )
+                return _job_record(job, real_form.platform, status="fill_failed", error=err)
 
             matched_portal_key: str | None = None
             portal_key: str | None = None
@@ -834,18 +683,7 @@ class AutonomousRunner:
                 live_block = self._live_submission_block_reason(real_form.platform, matched_portal_key or portal_key)
                 if live_block is not None:
                     run_ctx.fail_run("SAFETY_SUBMISSION_BLOCKED", live_block)
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=real_form.platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
-                        status="submission_blocked",
-                        submitted=False,
-                        error=live_block,
-                    )
+                    return _job_record(job, real_form.platform, status="submission_blocked", error=live_block)
 
             # Ensure an Application row exists before claiming an atomic live attempt key
             application = self.db.execute(select(Application).where(Application.job_id == job.id)).scalar_one_or_none()
@@ -883,18 +721,7 @@ class AutonomousRunner:
                     )
                 except RuntimeError as exc:
                     run_ctx.fail_run("SAFETY_DUPLICATE_ATTEMPT_BLOCKED", str(exc))
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=real_form.platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
-                        status="duplicate_blocked",
-                        submitted=False,
-                        error=str(exc),
-                    )
+                    return _job_record(job, real_form.platform, status="duplicate_blocked", error=str(exc))
 
             # Initialize PortalAuthManager for authentication handling
             portal_auth_manager = PortalAuthManager()
@@ -951,18 +778,7 @@ class AutonomousRunner:
                     normalized_error=err,
                 )
                 run_ctx.fail_run("WORKFLOW_BROWSER_EXECUTION_FAILED", err)
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=real_form.platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
-                    status="fill_failed",
-                    submitted=False,
-                    error=err,
-                )
+                return _job_record(job, real_form.platform, status="fill_failed", error=err)
 
             # Persist question_audits to application_question_audits
             if fill_res.question_audits:
@@ -1128,16 +944,10 @@ class AutonomousRunner:
                     is_dry_run=not can_submit_live,
                     error_msg=err,
                 )
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=real_form.platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
+                return _job_record(
+                    job,
+                    real_form.platform,
                     status="portal_auth_blocked" if auth_blocked else "fill_failed",
-                    submitted=False,
                     error=err,
                 )
 
@@ -1204,14 +1014,9 @@ class AutonomousRunner:
                         confirmation_screenshot_uri=str(post_sc_path) if post_sc_path.exists() else None,
                     )
 
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=real_form.platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
+                    return _job_record(
+                        job,
+                        real_form.platform,
                         status="submitted_live",
                         submitted=True,
                         confirmation_receipt=fill_res.confirmation_text,
@@ -1329,16 +1134,10 @@ class AutonomousRunner:
                         is_dry_run=False,
                         error_msg=err,
                     )
-                    return AutonomousApplicationRecord(
-                        job_id=job.id,
-                        company=job.company,
-                        title=job.title,
-                        url=job.url,
-                        platform=real_form.platform,
-                        score=float(job.final_score or 0.0),
-                        stage=job.stage,
+                    return _job_record(
+                        job,
+                        real_form.platform,
                         status="captcha_blocked" if review_reason == "captcha_detected" else ("submission_blocked" if is_pre_submit_block else "submission_failed"),
-                        submitted=False,
                         error=err,
                     )
             elif not fill_res.success:
@@ -1425,18 +1224,7 @@ class AutonomousRunner:
                     is_dry_run=True,
                     error_msg=err,
                 )
-                return AutonomousApplicationRecord(
-                    job_id=job.id,
-                    company=job.company,
-                    title=job.title,
-                    url=job.url,
-                    platform=real_form.platform,
-                    score=float(job.final_score or 0.0),
-                    stage=job.stage,
-                    status="fill_failed",
-                    submitted=False,
-                    error=err,
-                )
+                return _job_record(job, real_form.platform, status="fill_failed", error=err)
             else:
                 # Verified Dry-Run Mode
                 from app.evidence import record_evidence
@@ -1498,15 +1286,9 @@ class AutonomousRunner:
             self.db.commit()
             record_success(self.db, real_form.platform)
 
-            return AutonomousApplicationRecord(
-                job_id=job.id,
-                company=job.company,
-                title=job.title,
-                url=job.url,
-                platform=real_form.platform,
-                score=float(job.final_score or 0.0),
-                stage=job.stage,
+            return _job_record(
+                job,
+                real_form.platform,
                 status="dry_run_verified",
-                submitted=False,
                 evidence_sha256=fill_res.screenshot_sha256 or proof_hash,
             )
