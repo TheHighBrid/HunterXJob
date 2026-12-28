@@ -52,16 +52,13 @@ async function forgetConnection(): Promise<void> {
   useConnection.setState({ baseUrl: "", apiKey: "" });
 }
 
-async function hydrateKey(): Promise<void> {
-  let apiKey = "";
-  try {
-    apiKey = await loadApiKey();
-  } catch {
-    // Fail closed if secure storage is unavailable; never log key details.
-    apiKey = "";
-  } finally {
-    useConnection.setState({ apiKey, ready: true });
-  }
+function hydrateKey(): Promise<void> {
+  // A failed secure-store read must never restore a stale key.
+  return loadApiKey()
+    .catch(() => "")
+    .then((apiKey) => {
+      useConnection.setState({ apiKey, ready: true });
+    });
 }
 
 export function getConnection(): { baseUrl: string; apiKey: string } {

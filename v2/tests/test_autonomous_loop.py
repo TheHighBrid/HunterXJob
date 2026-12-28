@@ -1112,8 +1112,9 @@ def test_autonomous_run_job_blocks_duplicates_closed_and_terminal_stages(test_db
     assert mock_provider.fetch.call_count == 0
 
 
+@pytest.mark.parametrize("failed_material", ["résumé", "cover letter"])
 def test_autonomous_process_job_fails_closed_on_truth_violations_live_pdf_error_and_bad_id(
-    test_db, tmp_path, candidate_profile, monkeypatch
+    test_db, tmp_path, candidate_profile, monkeypatch, failed_material
 ):
     from unittest.mock import AsyncMock
 
@@ -1179,9 +1180,13 @@ def test_autonomous_process_job_fails_closed_on_truth_violations_live_pdf_error_
     )
     mock_fill = AsyncMock()
     monkeypatch.setattr("app.autonomous_loop.fill_application_form", mock_fill)
-    monkeypatch.setattr("app.autonomous_loop.render_pdf_bytes", MagicMock(side_effect=RuntimeError("reportlab crash")))
+    render_results = [RuntimeError("reportlab crash")]
+    if failed_material == "cover letter":
+        render_results.insert(0, b"%PDF-1.4 Test Resume")
+    monkeypatch.setattr("app.autonomous_loop.render_pdf_bytes", MagicMock(side_effect=render_results))
     rec_pdf = live_runner.run_job(job)
     assert rec_pdf.status == "render_failed"
+    assert f"PDF {failed_material} for live submission" in rec_pdf.error
     assert rec_pdf.submitted is False
     assert mock_fill.call_count == 0
 
