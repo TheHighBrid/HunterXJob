@@ -72,19 +72,12 @@ class LiveReadinessGate:
 
     def compute_overall_score(self) -> float:
         """Compute overall readiness score (0-1)."""
-        weights = {
-            "dry_run_pass_rate": 0.4,
-            "dom_verification_rate": 0.3,
-            "truth_guard_clean": 0.2,
-            "no_duplicates": 0.1,
-        }
-        score = (
-            weights["dry_run_pass_rate"] * self.dry_run_pass_rate +
-            weights["dom_verification_rate"] * self.dom_verification_rate +
-            weights["truth_guard_clean"] * (1.0 if self.truth_guard_violations == 0 else 0.0) +
-            weights["no_duplicates"] * (1.0 if self.duplicate_submissions == 0 else 0.0)
+        return (
+            0.4 * self.dry_run_pass_rate
+            + 0.3 * self.dom_verification_rate
+            + 0.2 * (1.0 if self.truth_guard_violations == 0 else 0.0)
+            + 0.1 * (1.0 if self.duplicate_submissions == 0 else 0.0)
         )
-        return score
 
 
 @dataclass(slots=True)

@@ -194,7 +194,13 @@ function useFactActions(fact: ProfileFact, refresh: Refresh) {
   }
 
   async function remove() {
-    if (await confirmAsync("Remove this fact?", factTitle(fact), "Remove", true)) await run(() => api.removeFact(fact.id));
+    try {
+      if (await confirmAsync("Remove this fact?", factTitle(fact), "Remove", true)) {
+        await run(() => api.removeFact(fact.id));
+      }
+    } catch (err) {
+      setError(describeError(err));
+    }
   }
   return { busy, error, toggle, remove };
 }

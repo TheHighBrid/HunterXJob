@@ -13,8 +13,8 @@ interface PrimaryButtonProps {
 export function PrimaryButton({
   title,
   onPress,
-  disabled,
-  loading,
+  disabled = false,
+  loading = false,
   variant = "primary",
 }: PrimaryButtonProps) {
   const theme = useTheme();

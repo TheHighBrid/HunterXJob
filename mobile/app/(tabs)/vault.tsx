@@ -50,7 +50,7 @@ export default function VaultScreen() {
   const [simQuestion, setSimQuestion] = useState(SIMULATOR_PRESETS[0].question);
   const [simOptions, setSimOptions] = useState(SIMULATOR_PRESETS[0].options);
   const [simRunning, setSimRunning] = useState(false);
-  const [simResult, setSimResult] = useState<VaultSimulationResult | null>(null);
+  const [simResult, setSimResult] = useState<VaultSimulationResult>();
 
   // Add/update policy state
   const [newKey, setNewKey] = useState("");

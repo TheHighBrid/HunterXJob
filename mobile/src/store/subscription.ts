@@ -11,8 +11,8 @@ export interface SubscriptionState {
   licenseKey: string;
   dailyApplicationCount: number;
   lastApplicationDate: string;
-  setPlan: (plan: PlanTier) => void;
-  activatePro: (licenseKey: string) => boolean;
+  setPlan(plan: PlanTier): void;
+  activatePro(licenseKey: string): boolean;
   recordApplication: () => boolean;
   canApply: () => boolean;
   canRunAutonomy: () => boolean;

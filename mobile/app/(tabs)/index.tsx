@@ -60,14 +60,18 @@ export default function DashboardScreen() {
   }
 
   async function toggleKillSwitch(engage: boolean) {
-    const confirmed = engage || (await confirmAsync(
-      "Disengage the kill switch?",
-      "Scheduled cycles and dry-runs can start again (live submission stays locked).",
-      "Disengage",
-      true
-    ));
-    const body = killSwitchRequest(engage, confirmed);
-    if (body) await act("kill", () => api.setKillSwitch(body));
+    try {
+      const confirmed = engage || (await confirmAsync(
+        "Disengage the kill switch?",
+        "Scheduled cycles and dry-runs can start again (live submission stays locked).",
+        "Disengage",
+        true
+      ));
+      const body = killSwitchRequest(engage, confirmed);
+      if (body) await act("kill", () => api.setKillSwitch(body));
+    } catch (err) {
+      notify("Couldn't change kill switch", describeError(err));
+    }
   }
 
   async function runNow() {
