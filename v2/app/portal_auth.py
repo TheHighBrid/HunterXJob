@@ -168,8 +168,8 @@ def _safe_ref_id(store: CredentialStore, portal_key: str, account: str, ref: Any
     if ref is not None:
         try:
             return store.hash_credential_ref(ref)
-        except Exception:
-            logger.debug("credential ref hashing failed for portal %s", portal_key, exc_info=True)
+        except (AttributeError, TypeError, ValueError):
+            logger.debug("Unable to hash portal reference; using fallback identifier")
     return hashlib.sha256(f"{portal_key}:{account}".encode()).hexdigest()[:32]
 
 

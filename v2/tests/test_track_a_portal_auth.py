@@ -611,3 +611,18 @@ def test_signup_fill_failure_never_leaks_generated_password(tmp_path):
     assert result.handoff_reason.startswith("portal_auth_error")
     assert generated not in repr(result)
     assert generated not in str(result)
+
+
+def test_ref_hash_failure_does_not_log_credential_data(caplog):
+    from app.portal_auth import _safe_ref_id
+
+    class FailingStore:
+        def hash_credential_ref(self, ref):
+            raise ValueError("private test account information")
+
+    with caplog.at_level("DEBUG"):
+        identifier = _safe_ref_id(FailingStore(), "test-portal", "private-account", object())
+    assert re.fullmatch(r"[a-f0-9]{32}", identifier)
+    assert "private test account information" not in caplog.text
+    assert "private-account" not in caplog.text
+    assert "using fallback identifier" in caplog.text

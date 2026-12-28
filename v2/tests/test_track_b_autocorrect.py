@@ -514,3 +514,18 @@ class TestCircuitBreaker:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize(
+    ("truth_violations", "duplicates", "expected"),
+    [(0, 0, 0.65), (1, 0, 0.45), (0, 1, 0.55), (1, 1, 0.35)],
+)
+def test_readiness_score_retains_weighting(truth_violations, duplicates, expected):
+    gate = LiveReadinessGate(
+        adapter_name="test",
+        dry_run_pass_rate=0.5,
+        dom_verification_rate=0.5,
+        truth_guard_violations=truth_violations,
+        duplicate_submissions=duplicates,
+    )
+    assert gate.compute_overall_score() == pytest.approx(expected)

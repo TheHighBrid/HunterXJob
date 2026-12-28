@@ -56,6 +56,9 @@ async function hydrateKey(): Promise<void> {
   let apiKey = "";
   try {
     apiKey = await loadApiKey();
+  } catch {
+    // Fail closed if secure storage is unavailable; never log key details.
+    apiKey = "";
   } finally {
     useConnection.setState({ apiKey, ready: true });
   }

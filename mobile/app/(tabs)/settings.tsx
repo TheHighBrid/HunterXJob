@@ -78,14 +78,14 @@ const LIST_FIELDS: ListField[] = [
 ];
 
 const SOURCE_FIELDS: ListField[] = [
-  { key: "greenhouse_board_tokens", label: "Greenhouse boards", hint: "board token from boards.greenhouse.io/<token>" },
-  { key: "lever_companies", label: "Lever companies", hint: "slug from jobs.lever.co/<slug>" },
-  { key: "ashby_orgs", label: "Ashby organizations", hint: "slug from jobs.ashbyhq.com/<slug>" },
-  { key: "workable_companies", label: "Workable companies", hint: "slug from apply.workable.com/<slug>" },
-  { key: "breezy_companies", label: "Breezy HR companies", hint: "subdomain from <slug>.breezy.hr" },
-  { key: "recruitee_companies", label: "Recruitee companies", hint: "subdomain from <slug>.recruitee.com" },
-  { key: "smartrecruiters_companies", label: "SmartRecruiters companies", hint: "slug from jobs.smartrecruiters.com/<slug>" },
-  { key: "workday_sites", label: "Workday sites", hint: "spec as <tenant>:wd<n>:<site> (e.g. rbc:wd3:RBCGLOBAL1)" },
+  { key: "greenhouse_board_tokens", label: "Greenhouse boards", hint: "board token from boards.greenhouse.io (token after /)" },
+  { key: "lever_companies", label: "Lever companies", hint: "company slug after jobs.lever.co/" },
+  { key: "ashby_orgs", label: "Ashby organizations", hint: "organization slug after jobs.ashbyhq.com/" },
+  { key: "workable_companies", label: "Workable companies", hint: "company slug after apply.workable.com/" },
+  { key: "breezy_companies", label: "Breezy HR companies", hint: "company subdomain before .breezy.hr" },
+  { key: "recruitee_companies", label: "Recruitee companies", hint: "company subdomain before .recruitee.com" },
+  { key: "smartrecruiters_companies", label: "SmartRecruiters companies", hint: "company slug after jobs.smartrecruiters.com/" },
+  { key: "workday_sites", label: "Workday sites", hint: "format: tenant:wdN:site (e.g. rbc:wd3:RBCGLOBAL1)" },
 ];
 
 type FormProps = { form: SettingsForm; set: ReturnType<typeof useSettingsEditor>["set"] };
@@ -376,7 +376,7 @@ function PortalAccountsCard({
           return (
             <Pressable
               key={p.portal_key}
-              onPress={() => setSelectedPortal(p.portal_key)}
+              onPress={() => { setSelectedPortal(p.portal_key); }}
               style={{
                 paddingHorizontal: 10,
                 paddingVertical: 6,
@@ -447,7 +447,7 @@ type Message = { tone: "info" | "danger"; text: string };
 function useSettingsEditor() {
   const resource = useApiResource(loadSettings);
   const { data, setData } = resource;
-  const [form, setForm] = useState<SettingsForm | null>(null);
+  const [form, setForm] = useState<SettingsForm>();
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<Message>();
 

@@ -24,7 +24,7 @@ import { ErrorView, LoadingView } from "@/components/StatusViews";
 import { useApiResource } from "@/hooks/useApiResource";
 import { confirmAsync, notify } from "@/lib/confirm";
 import { kindLabel, shortHash } from "@/materials";
-import { reviewActionCopy, type ReviewActionName } from "@/safety";
+import { reviewActionCopy, shouldSaveAnswerGlobally, type ReviewActionName } from "@/safety";
 import { stageColor, useTheme } from "@/theme";
 import { formatDateTime, formatScore, humanize } from "@/utils/format";
 
@@ -133,10 +133,10 @@ function InteractiveBlockedFieldsCard({
   onRevalidated: () => Promise<void>;
 }) {
   const theme = useTheme();
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [saveToVault, setSaveToVault] = useState<Record<string, boolean>>({});
-  const [savingKeys, setSavingKeys] = useState<Record<string, boolean>>({});
-  const [savedKeys, setSavedKeys] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState(() => new Map<string, string>());
+  const [saveToVault, setSaveToVault] = useState(() => new Map<string, boolean>());
+  const [savingKeys, setSavingKeys] = useState(() => new Map<string, boolean>());
+  const [savedKeys, setSavedKeys] = useState(() => new Map<string, string>());
   const [revalidating, setRevalidating] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -159,26 +159,26 @@ function InteractiveBlockedFieldsCard({
   if (!effectiveFields.length) return null;
 
   async function handleSaveAnswer(fieldKey: string, fieldLabel: string) {
-    const val = (answers[fieldKey] || "").trim();
+    const val = (answers.get(fieldKey) ?? "").trim();
     if (!val) {
       notify("Answer required", "Please type or pick an answer first.");
       return;
     }
-    setSavingKeys((prev) => ({ ...prev, [fieldKey]: true }));
+    setSavingKeys((prev) => new Map(prev).set(fieldKey, true));
     try {
       await api.saveAnswer({
         key: fieldKey,
         value: val,
-        scope: saveToVault[fieldKey] !== false ? "global" : "job",
+        scope: shouldSaveAnswerGlobally(saveToVault, fieldKey) ? "global" : "job",
         source: "user",
         note: `Answered in mobile review for ${fieldLabel || fieldKey}`,
       });
-      setSavedKeys((prev) => ({ ...prev, [fieldKey]: val }));
+      setSavedKeys((prev) => new Map(prev).set(fieldKey, val));
       notify("Answer Saved", `Saved "${val}" for ${fieldLabel || fieldKey} in Answer Vault.`);
     } catch (err) {
       notify("Failed to save", describeError(err));
     } finally {
-      setSavingKeys((prev) => ({ ...prev, [fieldKey]: false }));
+      setSavingKeys((prev) => new Map(prev).set(fieldKey, false));
     }
   }
 
@@ -224,10 +224,10 @@ function InteractiveBlockedFieldsCard({
       <View style={{ gap: 16, marginTop: 4 }}>
         {effectiveFields.map((field) => {
           const suggestions = getSuggestionChips(field.key, field.label || "", field.options);
-          const currentVal = answers[field.key] ?? "";
-          const isSaving = savingKeys[field.key];
-          const isSaved = savedKeys[field.key];
-          const shouldVault = saveToVault[field.key] !== false;
+          const currentVal = answers.get(field.key) ?? "";
+          const isSaving = savingKeys.get(field.key);
+          const isSaved = savedKeys.get(field.key);
+          const shouldVault = shouldSaveAnswerGlobally(saveToVault, field.key);
 
           return (
             <View
@@ -266,7 +266,7 @@ function InteractiveBlockedFieldsCard({
                 placeholder="Type or select an answer..."
                 placeholderTextColor={theme.textFaint}
                 onChangeText={(text) => {
-                  setAnswers((prev) => ({ ...prev, [field.key]: text }));
+                  setAnswers((prev) => new Map(prev).set(field.key, text));
                 }}
               />
 
@@ -277,7 +277,7 @@ function InteractiveBlockedFieldsCard({
                     label={suggestion}
                     selected={currentVal === suggestion}
                     onPress={() => {
-                      setAnswers((prev) => ({ ...prev, [field.key]: suggestion }));
+                      setAnswers((prev) => new Map(prev).set(field.key, suggestion));
                     }}
                   />
                 ))}
@@ -293,7 +293,7 @@ function InteractiveBlockedFieldsCard({
                 <Switch
                   value={shouldVault}
                   onValueChange={(val) => {
-                    setSaveToVault((prev) => ({ ...prev, [field.key]: val }));
+                    setSaveToVault((prev) => new Map(prev).set(field.key, val));
                   }}
                 />
               </View>

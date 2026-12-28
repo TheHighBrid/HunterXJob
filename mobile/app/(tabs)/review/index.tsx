@@ -98,12 +98,12 @@ export default function ReviewQueueScreen() {
           <Chip
             label={status === "open" && data ? `Open (${data.length})` : "Open"}
             selected={status === "open"}
-            onPress={() => setStatus("open")}
+            onPress={() => { setStatus("open"); }}
           />
           <Chip
             label={status === "closed" && data ? `Closed (${data.length})` : "Closed"}
             selected={status === "closed"}
-            onPress={() => setStatus("closed")}
+            onPress={() => { setStatus("closed"); }}
           />
         </View>
         {status === "open" && openCount > 0 ? (

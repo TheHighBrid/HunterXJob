@@ -47,3 +47,8 @@ export function reviewActionCopy(name: ReviewActionName) {
       return REVIEW_ACTION_COPY.resolve;
   }
 }
+
+/** An unanswered vault preference defaults to saving globally, as displayed in review. */
+export function shouldSaveAnswerGlobally(preferences: ReadonlyMap<string, boolean>, fieldKey: string): boolean {
+  return preferences.get(fieldKey) ?? true;
+}
